@@ -1,0 +1,210 @@
+"""Тесты PTY-регрессии (`demo/ptycheck.py`): её проверки на синтетических данных.
+
+Настоящий прогон требует собранного `dist/` и настоящего PTY, поэтому в наборе он не
+участвует. Здесь проверяется сам аппарат проверок: он обязан падать на битом кадре,
+видеть разницу «хранилище включено / выключено» в дереве песочницы и не расходиться со
+словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса).
+"""
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON
+from demo.ptycheck import (M_ABOUT, M_EXT, M_LIST, M_MCP, M_SETTINGS, M_STORE_CONFIRM,
+                           M_STORE_LINKED, M_STORE_OFF, M_STORE_ON, M_TRASH, ENV_PKG,
+                           EXIT_MARK, MAIN_PKG, fingerprint, make_fixture,
+                           store_linked_checks, store_off_checks, stream_checks, tab_checks)
+
+COLS, ROWS = 100, 32
+RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
+
+
+def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: int = 1,
+                cup_seq: str | None = None, exit_mark: bool = True) -> str:
+    """Похожий на правду поток: alt-screen, один полный кадр, пачка дифф-патчей, выход."""
+
+    cup = cup_seq or "\x1b[3;1H"
+    return (ALT_SCREEN_ON + "\x1b[2J" * clears + "\x1b[H"
+            + M_LIST + "│" + "│".join(markers) + "│" + cup * cups + ALT_SCREEN_OFF
+            + (EXIT_MARK if exit_mark else ""))
+
+
+def failures(checks: list[tuple[bool, str]]) -> list[str]:
+    return [label for ok, label in checks if not ok]
+
+
+def rm(path: Path) -> None:
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+class StreamChecksTest(unittest.TestCase):
+    def test_good_stream_passes(self):
+        checks: list[tuple[bool, str]] = []
+        stream_checks(checks, fake_stream(), COLS, ROWS, (M_STORE_CONFIRM, M_STORE_ON))
+        self.assertEqual(failures(checks), [])
+
+    def test_cup_outside_frame_fails(self):
+        checks: list[tuple[bool, str]] = []
+        stream_checks(checks, fake_stream(cup_seq=f"\x1b[{ROWS + 4};1H"), COLS, ROWS,
+                      (M_STORE_CONFIRM,))
+        self.assertTrue(any("CUP" in f for f in failures(checks)))
+
+    def test_missing_alt_screen_off_fails(self):
+        checks: list[tuple[bool, str]] = []
+        stream_checks(checks, fake_stream().replace(ALT_SCREEN_OFF, ""), COLS, ROWS,
+                      (M_STORE_CONFIRM,))
+        self.assertTrue(any("alt-screen" in f for f in failures(checks)))
+
+    def test_full_repaint_every_frame_fails(self):
+        """Дифф-отрисовка выключена: каждый репок начинается с очистки экрана."""
+
+        checks: list[tuple[bool, str]] = []
+        stream_checks(checks, fake_stream(clears=12, cups=0), COLS, ROWS, (M_STORE_CONFIRM,))
+        self.assertEqual(len(failures(checks)), 2)
+
+    def test_absent_marker_fails(self):
+        checks: list[tuple[bool, str]] = []
+        stream_checks(checks, fake_stream(), COLS, ROWS, (M_STORE_ON, "нет такой строки"))
+        self.assertTrue(any("нет такой строки" in f for f in failures(checks)))
+
+    def test_crash_text_fails(self):
+        checks: list[tuple[bool, str]] = []
+        stream_checks(checks, fake_stream() + "undefined", COLS, ROWS, (M_STORE_CONFIRM,))
+        self.assertTrue(any("undefined" in f for f in failures(checks)))
+
+    def test_exit_code_marker_required(self):
+        checks: list[tuple[bool, str]] = []
+        stream_checks(checks, fake_stream(exit_mark=False), COLS, ROWS, (M_STORE_CONFIRM,))
+        self.assertTrue(any("вышел с кодом" in f for f in failures(checks)))
+
+
+class TabChecksTest(unittest.TestCase):
+    def test_ordered_tabs_pass(self):
+        checks: list[tuple[bool, str]] = []
+        tab_checks(checks, " ".join([M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_LIST]))
+        self.assertEqual(failures(checks), [])
+
+    def test_reordered_tabs_fail(self):
+        checks: list[tuple[bool, str]] = []
+        tab_checks(checks, " ".join([M_LIST, M_MCP, M_EXT, M_SETTINGS, M_ABOUT, M_LIST]))
+        self.assertEqual(len(failures(checks)), 1)
+
+    def test_unclosed_cycle_fails(self):
+        checks: list[tuple[bool, str]] = []
+        tab_checks(checks, " ".join([M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT]))
+        self.assertTrue(any("цикл" in f for f in failures(checks)))
+
+
+class FingerprintTest(unittest.TestCase):
+    def test_symlink_dir_and_content_are_distinguished(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d) / "agent"
+            (base / "npm").mkdir(parents=True)
+            (base / "git").symlink_to(base / "npm", target_is_directory=True)
+            (base / "settings.json").write_text('{"packages": []}', encoding="utf-8")
+            (base / "mcp.json").write_text('{"servers": {}}', encoding="utf-8")
+
+            before = fingerprint([base])
+            self.assertEqual(before[f"{base}:npm"], "dir")
+            self.assertTrue(before[f"{base}:git"].startswith("symlink->"))
+            self.assertNotEqual(before[f"{base}:mcp.json"], "missing")
+
+            (base / "mcp.json").write_text('{"servers": {"x": 1}}', encoding="utf-8")
+            self.assertNotEqual(fingerprint([base])[f"{base}:mcp.json"],
+                                before[f"{base}:mcp.json"])
+
+            rm(base / "npm")
+            self.assertEqual(fingerprint([base])[f"{base}:npm"], "missing")
+
+
+class StoreChecksTest(unittest.TestCase):
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        return make_fixture(Path(tmp) / "sandbox")
+
+    def link(self, fx: dict[str, Path]) -> None:
+        """Состояние после включения: общие корни, симлинки окружения и основного агента."""
+
+        store, env, agent = fx["store"], fx["env"], fx["agent"]
+        for name in ("npm", "git"):
+            # содержимое общего корня как его кладёт pi: npm/node_modules/<имя>, git/<host>/<путь>
+            (store / name / ("node_modules/p" if name == "npm"
+                             else "github.com/acme/main-ext")).mkdir(parents=True, exist_ok=True)
+            rm(env / name)
+            (env / name).symlink_to(store / name, target_is_directory=True)
+            rm(agent / name)
+            (agent / name).symlink_to(store / name, target_is_directory=True)
+        (store / "models").mkdir(parents=True, exist_ok=True)
+        (store / "models" / "models.json").write_text('{"providers": {}}', encoding="utf-8")
+        (env / "models.json").unlink()
+        (env / "models.json").symlink_to(store / "models" / "models.json")
+        (store / "settings.json").write_text(
+            json.dumps({"packages": [ENV_PKG, MAIN_PKG]}), encoding="utf-8")
+        (fx["root"] / ".trash" / "files" / "e0--models.json@1").mkdir(parents=True)
+        (store / "npm.from-e0-1").mkdir()
+        (store / "git.from-e0-1").mkdir()
+
+    def test_linked_state_passes_linked_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.link(fx)
+            checks: list[tuple[bool, str]] = []
+            store_linked_checks(checks, fx)
+            self.assertEqual(failures(checks), [])
+
+    def test_off_checks_are_not_vacuous_on_linked_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.link(fx)
+            checks: list[tuple[bool, str]] = []
+            store_off_checks(checks, fx)
+            self.assertTrue(failures(checks))
+
+    def test_unlinked_state_passes_off_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.link(fx)
+            store, env = fx["store"], fx["env"]
+            for name in ("npm", "git"):
+                (env / name).unlink()
+                shutil.copytree(store / name, env / name)
+            (env / "models.json").unlink()
+            (env / "models.json").write_text('{"providers": {}}', encoding="utf-8")
+            checks: list[tuple[bool, str]] = []
+            store_off_checks(checks, fx)
+            self.assertEqual(failures(checks), [])
+
+
+class MarkerLocaleTest(unittest.TestCase):
+    """Маркеры кадра — строки русского словаря: проверка против его расхождения."""
+
+    def setUp(self):
+        self.ru = json.loads(RU.read_text(encoding="utf-8"))
+
+    def test_markers_match_locale(self):
+        ru = self.ru
+        self.assertEqual(M_LIST, ru["form.create"])
+        self.assertEqual(M_EXT, ru["ext.title.store"])
+        self.assertEqual(M_MCP, ru["mcp.title"])
+        self.assertEqual(M_SETTINGS, ru["settings.root"].replace(" {root}", ""))
+        self.assertEqual(M_ABOUT, ru["about.subtitle"])
+        self.assertEqual(M_TRASH, ru["hint.back"])
+        self.assertEqual(M_STORE_CONFIRM, ru["busy.store-confirm"])
+        self.assertEqual(M_STORE_ON, ru["status.store-enabled"])
+        self.assertEqual(M_STORE_OFF, ru["form.store"] + ru["store.off"])
+        self.assertEqual(M_STORE_LINKED, ru["form.store"] + ru["store.linked"])
+
+    def test_markers_are_distinct(self):
+        markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
+                   M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON)
+        self.assertEqual(len(set(markers)), len(markers))
+        self.assertNotIn("", markers)
+
+
+if __name__ == "__main__":
+    unittest.main()

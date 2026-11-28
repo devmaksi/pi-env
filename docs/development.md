@@ -88,8 +88,27 @@ asciinema cast, `demo/script.py` is the keyboard/marker script, `demo/capture.py
 pi-env language and renders the GIF through `agg` (`demo/bin/agg`, downloaded on first run,
 gitignored; so is `demo/out/`). The stand self-checks alt-screen handling with
 `python3 -m demo.capture --selftest`, and `python3 -m unittest demo.test_ptycast
-demo.test_capture` covers it. `demo/` is not in `files` in `package.json`, so it never
-reaches the npm tarball.
+demo.test_capture demo.test_ptycheck` covers it. `demo/` is not in `files` in `package.json`,
+so it never reaches the npm tarball.
+
+## PTY regression of the built binary
+
+```bash
+npm run build && python3 -m demo.ptycheck    # ~20 s, exit code 1 on the first failed check
+```
+
+`demo/ptycheck.py` runs `dist/index.js` in a real PTY against a throwaway sandbox: `--root`,
+`PI_CODING_AGENT_DIR` and `HOME` all point inside `demo/out/ptycheck/`, so the live agent
+directory of whoever runs the check is never touched — its snapshot (symlink-vs-directory state
+of `npm/` and `git/`, hashes of `settings.json`, `models.json`, `mcp.json`) is compared before
+and after instead. Two takes: storage turned on and turned off, from the environment edit form.
+The 52 checks cover the frame (alt-screen in and out, every cursor address inside the frame,
+one full repaint per take, no `undefined`/`NaN`/crash text), the keys (TAB across every tab and
+back, `Enter` into the Trash sub-screen, `Esc` out, exit code 0) and the store operation
+(symlinks `npm/`, `git/`, `models.json`, the `npm.from-e0-*` snapshot, the store registry,
+the file trash entry, an empty debug log). Each take is kept as `demo/out/ptycheck-<take>.cast`
+for post-mortems. Markers are strings from `src/locales/ru.json`; `demo/test_ptycheck.py`
+fails if they drift apart.
 
 A detailed description of the environments model, current status, and roadmap — in
 `AGENTS.md`.

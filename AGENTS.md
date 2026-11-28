@@ -299,16 +299,28 @@
 - `npm run demo` — пересъёмка `docs/demo.gif` и `docs/demo.ru.gif`
   (`python3 -m demo.capture --langs en,ru`; `--root`, `--cols/--rows`,
   `--font-*`, `--keep-cast`; `demo/bin/agg` и `demo/out/` в `.gitignore`)
-- `python3 -m unittest demo.test_ptycast demo.test_capture` — тесты Python-стенда
-  съёмки (cast, alt-screen-самопроверка, маркеры, закреплённые настройки)
+- `python3 -m unittest demo.test_ptycast demo.test_capture demo.test_ptycheck` — тесты
+  Python-стенда съёмки и PTY-регрессии (cast, alt-screen-самопроверка, маркеры, закреплённые
+  настройки; проверки `ptycheck` на синтетическом кадре и дереве песочницы)
 - `PI_ENV_NO_UPDATE_CHECK=1 npx tsx src/index.ts` — запуск без сетевого запроса о собственной версии (используется и в дубле GIF: `demo/capture.py` передаёт её всегда)
 - `PI_ENV_DEBUG=1 npx tsx src/index.ts` — запуск с журналом отладки `<root>/.pi-env.log`
   (проблемы конфигурации окружений и сбои фонового чтения; без переменной файлов не создаётся)
 - `python3 -m demo.capture --selftest` — проверка стенда на alt-screen без pi-env
-- PTY-проверка живого UI (вне git): `python3 pty_seq.py <root> '<json-последовательность клавиш>'`,
-  где в окружении ОБЯЗАТЕЛЬНО задан `PI_CODING_AGENT_DIR=<временный каталог>`. Без него `run()`
+- PTY-регрессия собранного бинаря: `npm run build && python3 -m demo.ptycheck` (~20 с) —
+  `dist/index.js` в настоящем PTY, песочница `demo/out/ptycheck/` (временные `--root`,
+  `PI_CODING_AGENT_DIR`, `HOME`), два прогона: включение и выключение общего хранилища.
+  52 проверки: alt-screen вход/выход, все CUP-координаты внутри кадра, дифф-репок (один
+  полный кадр за прогон), обход TAB по вкладкам, суб-экран «Корзина», симлинки `npm/`, `git/`
+  и `models.json`, снимок `npm.from-e0-*`, реестр `<store>/settings.json`, файловая корзина,
+  пустой `.pi-env.log` и неизменный снимок живых каталогов (`PI_CODING_AGENT_DIR`, `PI_ENV_ROOT`
+  вызывающего процесса). Касты каждого прогона — `demo/out/ptycheck-{on,off}.cast`,
+  сорванный прогон — `...-off-failed.cast`; флаги `--dist`, `--sandbox`, `--cols/--rows`,
+  `--marker-timeout`, `--keep`.
+  PTY-прогон всегда с закреплённым `PI_CODING_AGENT_DIR=<временный каталог>`: без него `run()`
   берёт `~/.pi/agent` (или каталог текущего агента), и диалог «Хранилища» переносит пакетные корни
-  ЖИВОГО каталога агента в `<root>/.store` — восстановление только ручным `mv` обратно
+  ЖИВОГО каталога агента в `<root>/.store` — восстановление только ручным `mv` обратно.
+  `demo/ptycheck.py` закрепляет его сам, живой каталог только сравнивается по снимку
+  (одноразовый ад-хок `pty_seq.py` больше не нужен)
 
 
 ## Публикация новой версии
@@ -635,8 +647,16 @@
   закрепление языка и `lastChangelogVersion` с восстановлением байт в байт,
   проверка «нет открытого pi-env», постмортем-каст сорванного дубля
   (`demo/test_capture.py`)
-- `demo/selftest.py` — самопроверка alt-screen-хука стенда; `demo/README.md` — как
-  пользоваться; `demo/bin/agg`, `demo/out/` — в `.gitignore`
+- `demo/ptycheck.py` — PTY-регрессия собранного бинаря: фикстура песочницы (`root/`,
+  `agent/`, окружение `e0` с своими `npm/`, `git/`, `models.json`, пакетным объявлением),
+  два прогона (`steps_on`/`steps_off`) через `ptycast.record`, чистые проверки
+  (`stream_checks`/`tab_checks`/`store_linked_checks`/`store_off_checks`/`fingerprint`) и
+  итог «проверок N, падений M» с кодом выхода 1 при падении. Живой каталог агента в прогоне
+  не участвует: `PI_CODING_AGENT_DIR` указывает на песочницу, живой сравнивается по снимку
+- `demo/test_ptycheck.py` — тесты этих проверок без PTY: битый кадр (CUP вне кадра, нет
+  alt-screen-выхода, полная перерисовка каждого кадра, текст краха, нет кода выхода),
+  порядок вкладок, различие «симлинк / каталог / файл» в снимке и несогласие маркеров кадра
+  со словарём `src/locales/ru.json`
 
 ## Конвенции
 
@@ -721,6 +741,11 @@
   (страхует `test/docs.test.ts`), вкладка «Обновление» читает их с `raw.githubusercontent.com/devmaksi/pi-env/master/…`.
 - Проверка собственной версии не должна становиться сетевой зависимостью тестов: `run(root, term, deps)` по умолчанию не делает запросов,
   настоящие `deps` собираются только в `src/index.ts`.
+- Маркеры PTY-регрессии (`demo/ptycheck.py`) — это живые строки интерфейса из
+  `src/locales/ru.json` (язык песочницы закреплён `language: ru` в `<root>/.pi-env.json`):
+  правка UI-строки обязана быть правкой и маркера, иначе прогон начнёт искать несуществующую
+  строку. Согласие маркеров со словарем страхует `demo/test_ptycheck.py`; счётчик корзины
+  в маркеры не встраивать (он растёт в ходе прогона).
 - Сквозные прогоны `run()` в тестах не зависят от локали: язык закрепляется настройкой
   в `<root>/.pi-env.json` (`tmpRootRu()` в `test/app-update.test.ts`, закрепление в `root()`
   в `test/app-cancel.test.ts`), а строки кадра/статуса тест ищет через `t('ru', key)`, а не

@@ -14,14 +14,45 @@ PTY и пишет поток как asciinema cast v2, который ренде
   `[Skills]` / `[Extensions]` → cast → GIF.
 - `demo/test_ptycast.py` — тесты формата cast, alt-фикса, ожидания по маркеру и рендера.
 - `demo/script.py`, `demo/capture.py` — сценарий дубля и CLI съёмки.
+- `demo/ptycheck.py` — PTY-регрессия собранного `dist/index.js` (не съёмка): песочница вместо
+  живых каталогов, два прогона хранилища, 52 проверки кадра, клавиш и файловой системы.
 
 ## Проверка стенда
 
 ```bash
-python3 -m unittest demo.test_ptycast demo.test_capture   # 36 тестов
+python3 -m unittest demo.test_ptycast demo.test_capture demo.test_ptycheck   # 53 теста
 python3 -m demo.selftest                        # demo/out/selftest.gif
 python3 -m demo.capture --selftest              # то же, через CLI
 ```
+
+## PTY-регрессия (`demo/ptycheck.py`)
+
+```bash
+npm run build && python3 -m demo.ptycheck       # ~20 с; код 1 — есть упавшая проверка
+```
+
+- Песочница `demo/out/ptycheck/`: `root/` (корень окружений с окружением `e0`), `agent/`
+  (каталог «основного агента» со своими `npm/`, `git/`, `models.json`), `home/`. Временными
+  делают и `--root`, и `PI_CODING_AGENT_DIR`, и `HOME`: прогон физически не может уйти в живой
+  каталог агента (именно так терялись пакетные корни живого `PI_CODING_AGENT_DIR`).
+- Два прогона одного бинаря: включение хранилища (и обход TAB, суб-экран «Корзина») и
+  выключение. Между ними проверки смотрят на диск: симлинки `npm/`, `git/`, `models.json`,
+  снимки `npm.from-e0-*`/`git.from-e0-*`, реестр `<store>/settings.json`, файловая корзина,
+  пустой `.pi-env.log`.
+- Живые каталоги (`PI_CODING_AGENT_DIR` и `PI_ENV_ROOT` запускающего) только сравниваются по
+  снимку до/после: `fingerprint()` — симлинк/каталог у пакетных корней и хеши конфигов.
+- Кадры проверяются по потоку: alt-screen вход/выход, все CUP-адреса внутри кадра, один полный
+  кадр за прогон (остальное — дифф), отсутствие `undefined`/`NaN`/`crash.terminal`, код выхода 0
+  (оболочка печатает `PIENV_EXIT=`).
+- Маркеры — строки `src/locales/ru.json`, язык песочницы закреплён (`language: ru` в
+  `<root>/.pi-env.json`). `demo/test_ptycheck.py` проверяет и сами проверки на битом кадре, и
+  то, что маркеры не разошлись со словарём.
+- Прогон рассчитан на широкий кадр (по умолчанию 100×32): в узком кадре правая колонка
+  с подсказками не рисуется, поэтому её маркеры не находятся и регрессия падает — это
+  ожидание раскладки, а не дефект; для узких терминалов нужен отдельный набор маркеров.
+- Касты прогонов: `demo/out/ptycheck-on.cast`, `ptycheck-off.cast`, сорванный —
+  `ptycheck-<прогон>-failed.cast`. Флаги: `--dist`, `--sandbox`, `--cols/--rows`,
+  `--marker-timeout`, `--cast`, `--keep` (не пересоздавать песочницу).
 
 ## Дубль
 

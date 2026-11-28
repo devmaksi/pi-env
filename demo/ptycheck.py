@@ -1,0 +1,472 @@
+"""PTY-регрессия собранного pi-env: настоящий `dist/index.js` в настоящем PTY.
+
+Сквозные тесты `test/*.test.ts` эмулируют и терминал, и файловую систему. Здесь
+и то и другое настоящее: бинарь из `dist/`, PTY вместо фейкового терминала и
+песочница вместо живых каталогов. Проверяются три вещи:
+
+* кадр рисуется — alt-screen, координаты курсора внутри кадра, дифф-репок вместо
+  полной перерисовки каждого кадра;
+* клавиши работают — TAB по вкладкам, ↓+Enter в суб-экран «Корзина», Esc назад;
+* операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
+  в песочнице и не трогает живой каталог агента.
+
+`PI_CODING_AGENT_DIR` всегда указывает на каталог агента внутри песочницы, а
+живой каталог агента и живой корень окружений сравниваются по снимку до и после
+прогона: именно так регрессия ловит возврат к дефекту, когда диалог «Хранилища»
+переносил npm/ и git/ настоящего агента в `<root>/.store`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from demo.ptycast import (ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB, UP, Step,
+                          record, write_cast)
+
+REPO = Path(__file__).resolve().parent.parent
+SANDBOX = REPO / "demo" / "out" / "ptycheck"
+CAST = REPO / "demo" / "out" / "ptycheck.cast"
+
+COLS, ROWS = 100, 32
+UP_CLAMP = 12
+ENV_NAME = "e0"
+MAIN_PKG = "npm:main-pkg@1.0.0"
+ENV_PKG = "npm:demo-pkg@1.0.0"
+EXIT_MARK = "PIENV_EXIT=0"
+
+# Маркеры кадра: русские строки из src/locales/ru.json (язык песочницы закреплен в
+# `<root>/.pi-env.json`, как это делает съёмка демо). Язык кадра здесь не проверяется.
+M_LIST = "Создать"                    # строка списка окружений: «Создать» есть только в нём
+M_EXT = "Расширения (общее хранилище)"
+M_MCP = "MCP (основной агент)"
+M_SETTINGS = "Корневой каталог:"
+M_ABOUT = "CLI для управления окружениями pi"
+M_TRASH = "Esc — назад"          # пустая корзина: подсказка суб-экрана
+M_STORE_OFF = "Хранилище: свои каталоги"
+M_STORE_LINKED = "Хранилище: общие каталоги"
+M_STORE_CONFIRM = "Сделать модели и пакеты общими?"
+M_STORE_ON = "Хранилище включено: модели и пакеты общие"
+
+CUP_RE = re.compile(r"\x1b\[(\d+);(\d+)[Hf]")
+FINGERPRINT_FILES = ("settings.json", "models.json", "models-store.json", "mcp.json")
+FINGERPRINT_DIRS = ("npm", "git")
+
+
+# ---------------------------------------------------------------- песочница
+
+def write_json(path: Path, obj: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def add_pkg(root: Path, name: str, version: str) -> None:
+    """Пакет как его кладёт pi: `<agent>/npm/node_modules/<имя>/package.json`.
+
+    Без `package.json` pi-env считает объявление «нет файлов», и фикстура
+    проверяла бы не то состояние.
+    """
+
+    write_json(root / "npm" / "node_modules" / name / "package.json",
+               {"name": name, "version": version})
+
+
+def make_fixture(sandbox: Path) -> dict[str, Path]:
+    """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`.
+
+    Оба каталога несут свои пакетные корни, чтобы первое включение хранилища
+    переезжало содержимое основного агента, а лишняя копия окружения уходила в
+    снимок внутри хранилища.
+    """
+
+    shutil.rmtree(sandbox, ignore_errors=True)
+    root = sandbox / "root"
+    agent = sandbox / "agent"
+    home = sandbox / "home"
+    env = root / ENV_NAME
+
+    # Язык кадра закреплен, чтобы маркеры не зависели от локали запуска.
+    write_json(root / ".pi-env.json", {"language": "ru"})
+
+    models = {"providers": {"p1": {"models": [{"id": "m1"}, {"id": "m2"}]}}}
+    write_json(agent / "settings.json", {"packages": [MAIN_PKG]})
+    write_json(agent / "models.json", models)
+    add_pkg(agent, "main-pkg", "1.0.0")
+    # git-корень с содержимым: тогда переезд в хранилище настоящий, а пустой git
+    # окружения — лишняя копия, которая обязана стать снимком `<root>.from-<окр>-<мс>`.
+    gitext = agent / "git" / "github.com" / "acme" / "main-ext"
+    write_json(gitext / "package.json", {"name": "main-ext", "version": "1.0.0"})
+
+    write_json(env / "settings.json",
+               {"defaultProvider": "p1", "defaultModel": "m1", "packages": [ENV_PKG]})
+    write_json(env / "models.json", models)
+    add_pkg(env, "demo-pkg", "1.0.0")
+    (env / "git").mkdir(parents=True)
+    (env / "extensions").mkdir(parents=True)
+    (env / "extensions" / "tool.ts").write_text("export default {};\n", encoding="utf-8")
+    (env / "skills" / "sk").mkdir(parents=True)
+    (env / "skills" / "sk" / "SKILL.md").write_text("# sk\n", encoding="utf-8")
+
+    home.mkdir(parents=True)
+    return {"root": root, "agent": agent, "env": env, "home": home,
+            "store": root / ".store"}
+
+
+def child_env(fx: dict[str, Path], root: Path) -> dict[str, str]:
+    """Окружение процесса: временные HOME и каталог агента, без сетевого запроса о версии."""
+
+    return {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(fx["home"]),
+        "USER": os.environ.get("USER", "user"),
+        "TERM": "xterm-256color",
+        "COLORTERM": "truecolor",
+        "LANG": "ru_RU.UTF-8",
+        "HISTFILE": "/dev/null",
+        "PI_CODING_AGENT_DIR": str(fx["agent"]),
+        "PI_ENV_NO_UPDATE_CHECK": "1",
+        "PI_ENV_DEBUG": "1",
+    }
+
+
+def launch(argv_root: Path, dist: Path) -> list[str]:
+    """Оболочка вокруг бинаря: код выхода pi-env печатается в поток и проверяется."""
+
+    return ["bash", "--norc", "--noprofile", "-c",
+            f"node {dist} --root {argv_root}; printf 'PIENV_EXIT=%s\\n' $?"]
+
+
+# ---------------------------------------------------------------- шаги клавиш
+
+def steps_on() -> list[Step]:
+    """Фаза 1: вкладки по TAB, суб-экран «Корзина», включение хранилища, выход.
+
+    `wait_for` шага читается ДО его клавиш (стенд ждёт состояние, потом набирает),
+    поэтому маркер шага — это кадр, из которого клавиши уходят: «я на «О программе»,
+    жму TAB». Что появился кадр каждой следующей вкладки, проверяет маркер следующего
+    шага, а итог по всему потоку — `stream_checks`.
+
+    Список перед каждым выбором прокручивается вверх запасом: курсор не должен
+    влиять на счёт шагов.
+    """
+
+    clamp = (UP,) * UP_CLAMP
+    return [
+        # Первый кадр: список окружений «Основной», «e0», «Создать», «Корзина (0)».
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        # TAB по вкладкам: заголовок печатается только на своей вкладке, а маркер шага —
+        # кадр ПРЕДЫДУЩЕЙ вкладки: первый TAB подтверждает «Расширения», а не ждёт его.
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_EXT, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_MCP, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_SETTINGS, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_ABOUT, per_key=0.0, after=0.4),
+        # ↓×3 → строка «Корзина (0)» → Enter: возврат на «Окружения» виден по строке списка.
+        Step(keys=clamp + (DOWN,) * 3 + (ENTER,), wait_for=M_LIST, per_key=0.08, after=0.5),
+        # Esc из суб-экрана пустой корзины (его подсказка — «Esc — назад»). 
+        Step(keys=(ESC,), wait_for=M_TRASH, per_key=0.0, after=0.5),
+        # E на окружении → форма (курсор на «Имя») → ↓×3 до строки «Хранилище».
+        Step(keys=clamp + (DOWN, "e"), wait_for=M_LIST, per_key=0.08, after=0.6),
+        Step(keys=(DOWN,) * 3, wait_for=M_STORE_OFF, per_key=0.08, after=0.4),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
+        Step(keys=(ENTER,), wait_for=M_STORE_CONFIRM, per_key=0.0, after=1.6),
+        # Esc — из формы в список, Esc — выход из pi-env; код выхода печатает оболочка.
+        Step(keys=(ESC, ESC), wait_for=M_STORE_ON, per_key=0.3, after=1.0),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
+def steps_off() -> list[Step]:
+    """Фаза 2: тот же бинарь, тот же корень — окружение уже «общие каталоги».
+
+    Проверка не только выключения: второй процесс перечитывает состояние связи с диска,
+    и строка формы обязана показать «общие каталоги».
+    """
+
+    clamp = (UP,) * UP_CLAMP
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.6),
+        # e на окружении → форма; что она открылась на связанном окружении, видно по строке
+        # «Хранилище: общие каталоги» — она же гейтит следующие клавиши.
+        Step(keys=clamp + (DOWN, "e"), wait_for=None, per_key=0.08, after=0.8),
+        Step(keys=(DOWN,) * 3, wait_for=M_STORE_LINKED, per_key=0.08, after=0.5),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
+        Step(keys=(ENTER,), wait_for=M_STORE_CONFIRM, per_key=0.0, after=1.6),
+        Step(keys=(ESC, ESC), wait_for=M_STORE_OFF, per_key=0.3, after=1.0),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
+# ---------------------------------------------------------------- проверки
+
+def expect(checks: list[tuple[bool, str]], ok: bool, label: str) -> None:
+    checks.append((bool(ok), label))
+
+
+def tag(checks: list[tuple[bool, str]], start: int, phase: str) -> None:
+    """Метка фазы прогона у проверок, добавленных начиная с `start`."""
+
+    for i in range(start, len(checks)):
+        ok, label = checks[i]
+        checks[i] = (ok, f"{phase}: {label}")
+
+
+def stream_checks(checks: list[tuple[bool, str]], text: str, cols: int, rows: int,
+                  needles: Sequence[str]) -> None:
+    expect(checks, ALT_SCREEN_ON in text, "alt-screen включён (вход в кадре)")
+    expect(checks, ALT_SCREEN_OFF in text, "alt-screen выключен по Esc (терминал восстановлен)")
+    outside = [(int(r), int(c)) for r, c in CUP_RE.findall(text)
+               if not (1 <= int(r) <= rows and 1 <= int(c) <= cols)]
+    expect(checks, not outside,
+           f"все CUP-координаты внутри кадра {cols}×{rows}"
+           + ("" if not outside else f": вне {outside[:5]}"))
+    clears = text.count("\x1b[2J")
+    cups = len(CUP_RE.findall(text))
+    expect(checks, cups > 20, f"дифф-репок: {cups} позиционирующих последовательностей")
+    expect(checks, clears <= 5, f"полная перерисовка не чаще старта: {clears} раз(а) экр. очищен")
+    for needle in needles:
+        expect(checks, needle in text, f"в потоке кадр/строка «{needle}»")
+    for bad in ("undefined", "NaN", "crash.terminal"):
+        expect(checks, bad not in text, f"в кадре нет «{bad}»")
+    expect(checks, EXIT_MARK in text, "pi-env вышел с кодом 0")
+
+
+def tab_checks(checks: list[tuple[bool, str]], text: str) -> None:
+    """Обход TAB: порядок первой встречи заголовков вкладок и замкнутый цикл.
+
+    Порядок — не просто «все заголовки где-то были»: перепутанные вкладки или пропущенный
+    TAB дают другой порядок первой встречи.
+    """
+
+    tabs = (M_EXT, M_MCP, M_SETTINGS, M_ABOUT)
+    order = [text.find(x) for x in tabs]
+    expect(checks, all(i >= 0 for i in order) and order == sorted(order),
+           f"TAB проходит вкладки по порядку «{' → '.join(tabs)}»")
+    back = text.find(M_LIST, (order[-1] if order[-1] >= 0 else 0) + 1)
+    expect(checks, back != -1, "TAB замкнул цикл: список окружений перерисовался после «О программе»")
+
+
+def link_target(path: Path) -> str | None:
+    if not path.is_symlink():
+        return None
+    return os.readlink(path)
+
+
+def store_linked_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
+    """Состояние после включения: общие корни, симлинки окружения и подключённый основной агент."""
+
+    store, env, agent = fx["store"], fx["env"], fx["agent"]
+
+    for name in ("npm", "git"):
+        expect(checks, (store / name).is_dir() and not (store / name).is_symlink(),
+               f"общий корень {store / name} — обычный каталог")
+        expect(checks, (env / name).is_symlink()
+               and (store / name).resolve() == (env / name).resolve(),
+               f"{env / name} — симлинк на общий корень (→ {link_target(env / name)})")
+        expect(checks, (agent / name).is_symlink()
+               and (store / name).resolve() == (agent / name).resolve(),
+               f"первое включение подключило основного агента: {agent / name} → "
+               f"{link_target(agent / name)}")
+
+    models = store / "models" / "models.json"
+    expect(checks, models.is_file(), f"общий каталог моделей создан: {models}")
+    expect(checks, (env / "models.json").is_symlink()
+           and models.resolve() == (env / "models.json").resolve(),
+           f"{env / 'models.json'} — симлинк на общий файл (→ {link_target(env / 'models.json')})")
+    expect(checks, (agent / "models.json").is_file() and not (agent / "models.json").is_symlink(),
+           "models.json основного агента остался своей копией")
+
+    trash = sorted(p.name for p in (fx["root"] / ".trash" / "files").glob("*")
+                   ) if (fx["root"] / ".trash" / "files").is_dir() else []
+    expect(checks, any("e0--models.json" in name for name in trash),
+           f"своя копия моделей окружения ушла в файловую корзину: {trash}")
+
+    snapshots = sorted(p.name for p in store.glob("*.from-e0-*"))
+    expect(checks, any(name.startswith("npm.from-e0") for name in snapshots)
+           and any(name.startswith("git.from-e0") for name in snapshots),
+           f"лишние свои копии пакетных корней окружения — снимки в хранилище: {snapshots}")
+
+    registry = {}
+    try:
+        registry = json.loads((store / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    declared = registry.get("packages") if isinstance(registry, dict) else None
+    expect(checks, isinstance(declared, list) and ENV_PKG in declared and MAIN_PKG in declared,
+           f"реестр хранилища дописан объявлениями окружения и основного агента: {declared}")
+
+
+def store_off_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
+    """Состояние после выключения: у окружения свои копии, хранилище и основной агент целы."""
+
+    store, env, agent = fx["store"], fx["env"], fx["agent"]
+
+    for name in ("npm", "git"):
+        expect(checks, (env / name).is_dir() and not (env / name).is_symlink(),
+               f"выключение вернуло окружению свой каталог {env / name} "
+               f"(→ {link_target(env / name)})")
+        expect(checks, (store / name).is_dir() and any((store / name).iterdir()),
+               f"общий корень после выключения цел: {store / name}")
+        expect(checks, (agent / name).is_symlink(),
+               f"основной агент остался в хранилище: {agent / name} → {link_target(agent / name)}")
+    expect(checks, (env / "npm" / "node_modules").is_dir()
+           and (env / "git" / "github.com" / "acme" / "main-ext").is_dir(),
+           "свои копии пакетных деревьев не пустые: в npm есть node_modules, в git — пакет "
+           "из хранилища")
+    expect(checks, (env / "models.json").is_file() and not (env / "models.json").is_symlink(),
+           "models.json окружения снова обычный файл")
+
+
+def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
+    log = fx["root"] / ".pi-env.log"
+    lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+    expect(checks, not lines, f"журнал отладки пуст (скан песочницы без проблем): {lines[:3]}")
+
+
+def fingerprint(dirs: Sequence[Path]) -> dict[str, str]:
+    """Дешёвый снимок каталога агента: симлинки пакетных корней и хеши конфигов.
+
+    Именно эти артефакты портятся, если операция хранилища уходит в живой каталог.
+    """
+
+    out: dict[str, str] = {}
+    for base in dirs:
+        for name in FINGERPRINT_DIRS:
+            path = base / name
+            try:
+                st = path.lstat()
+            except OSError:
+                out[f"{base}:{name}"] = "missing"
+                continue
+            if path.is_symlink():
+                out[f"{base}:{name}"] = f"symlink->{os.readlink(path)}"
+            elif stat.S_ISDIR(st.st_mode):
+                out[f"{base}:{name}"] = "dir"
+            else:
+                out[f"{base}:{name}"] = "other"
+        for name in FINGERPRINT_FILES:
+            path = base / name
+            try:
+                out[f"{base}:{name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                out[f"{base}:{name}"] = "missing"
+    return out
+
+
+def live_dirs() -> list[Path]:
+    """Живые каталоги, которые прогон не имеет права трогать."""
+
+    agent = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
+    root = Path(os.environ.get("PI_ENV_ROOT") or (Path.home() / ".pi-env"))
+    return [d for d in (agent, root) if d.is_dir()]
+
+
+# ---------------------------------------------------------------- прогон
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="PTY-регрессия собранного pi-env")
+    parser.add_argument("--dist", default=str(REPO / "dist" / "index.js"),
+                        help="проверяемый бинарь (по умолчанию dist/index.js)")
+    parser.add_argument("--sandbox", default=str(SANDBOX), help="каталог песочницы")
+    parser.add_argument("--cols", type=int, default=COLS)
+    parser.add_argument("--rows", type=int, default=ROWS)
+    parser.add_argument("--marker-timeout", type=float, default=40.0, dest="marker_timeout")
+    parser.add_argument("--cast", default=str(CAST.with_name("ptycheck-{phase}.cast")),
+                        dest="cast", help="куда писать cast каждого прогона ({phase})")
+    parser.add_argument("--keep", action="store_true", help="не пересоздавать песочницу")
+    return parser.parse_args(argv)
+
+
+PHASES = (
+    ("on", "включение", (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_CONFIRM, M_STORE_ON)),
+    ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
+)
+
+
+def steps_of(name: str) -> list[Step]:
+    return steps_on() if name == "on" else steps_off()
+
+
+def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespace) -> str:
+    cast = Path(args.cast.replace("{phase}", name))
+    chunks = record(launch(fx["root"], dist), cwd=REPO, cols=args.cols, rows=args.rows,
+                    env=child_env(fx, fx["root"]), steps=steps_of(name),
+                    marker_timeout=args.marker_timeout)
+    write_cast(chunks, cast, width=args.cols, height=args.rows, title=f"pi-env ptycheck · {name}")
+    return "".join(chunk for _, chunk in chunks)
+
+
+def main(argv: Sequence[str]) -> int:
+    args = parse_args(argv)
+    dist = Path(args.dist).resolve()
+    if not dist.is_file():
+        print(f"нет {dist} — сначала npm run build", file=sys.stderr)
+        return 2
+
+    sandbox = Path(args.sandbox)
+    (REPO / "demo" / "out").mkdir(parents=True, exist_ok=True)
+    if args.keep:
+        sandbox.mkdir(parents=True, exist_ok=True)
+        fx = {"root": sandbox / "root", "agent": sandbox / "agent",
+              "env": sandbox / "root" / ENV_NAME, "home": sandbox / "home",
+              "store": sandbox / "root" / ".store"}
+    else:
+        fx = make_fixture(sandbox)
+
+    version = json.loads((REPO / "package.json").read_text(encoding="utf-8"))["version"]
+    print(f"pi-env {version}, {dist}, кадр {args.cols}×{args.rows}, песочница {sandbox}")
+    print(f"каталог агента прогона: {fx['agent']}")
+
+    watched = live_dirs()
+    print(f"живые каталоги под защитой: {', '.join(str(p) for p in watched) or 'нет'}")
+    before = fingerprint(watched)
+
+    checks: list[tuple[bool, str]] = []
+    casts: list[Path] = []
+    for name, label, needles in PHASES:
+        try:
+            text = run_phase(name, fx, dist, args)
+        except (TimeoutError, RuntimeError) as exc:
+            chunks = getattr(exc, "chunks", []) or []
+            broken = Path(args.cast.replace("{phase}", f"{name}-failed"))
+            write_cast(chunks, broken, width=args.cols, height=args.rows,
+                       title=f"pi-env ptycheck — сорванный прогон ({name})")
+            expect(checks, False, f"{label}: прогон сорван — {exc}")
+            casts.append(broken)
+            break
+        casts.append(Path(args.cast.replace("{phase}", name)))
+        start = len(checks)
+        stream_checks(checks, text, args.cols, args.rows, needles)
+        if name == "on":
+            tab_checks(checks, text)
+        (store_linked_checks if name == "on" else store_off_checks)(checks, fx)
+        tag(checks, start, label)
+
+    debug_log_check(checks, fx)
+    after = fingerprint(watched)
+    expect(checks, before == after,
+           "живые каталоги не тронуты"
+           + ("" if before == after else
+              f": различия {[k for k in before if before[k] != after.get(k)]}"))
+
+    failed = [label for ok, label in checks if not ok]
+    for ok, label in checks:
+        print(f"{'ok  ' if ok else 'FAIL'} {label}")
+    print(f"проверок: {len(checks)}, падений: {len(failed)}")
+    if failed:
+        print("постмортем-касты: " + ", ".join(str(p) for p in casts), file=sys.stderr)
+        return 1
+    print("песочница: " + str(sandbox))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

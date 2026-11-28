@@ -27,6 +27,7 @@ DOWN = "\x1b[B"
 UP = "\x1b[A"
 ENTER = "\r"
 ESC = "\x1b"
+TAB = "\t"
 
 TAIL_LIMIT = 4096
 ERROR_TAIL_LIMIT = 2000
