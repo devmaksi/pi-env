@@ -826,3 +826,37 @@ test('сквозной: сохранение формы связанного о�
   assert.ok(!after.includes('-skills/nested-inner'), `имя предмета не испорчено: ${JSON.stringify(after)}`);
   assert.ok(!after.includes('-skills/nested/inner'), `свой вложенный скилл остался виден: ${JSON.stringify(after)}`);
 });
+
+test('сквозной: пользовательские ! и + в settings.<корень> переживают включение и правку формы', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  const env = join(rt, 'e0');
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({
+    skills: ['skills/own-a', '!skills/private/**', '+skills/own-a', '-prompts/deploy.md'],
+  }));
+  await driveAt(rt, ENABLE, agent);
+  const after = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  const skills = after.skills as string[];
+  assert.ok(skills.includes('!skills/private/**'), `glob пользователя сохранён: ${JSON.stringify(skills)}`);
+  assert.ok(skills.includes('+skills/own-a'), 'force-included своего предмета хватает');
+  assert.ok(!skills.includes('-skills/own-a'), 'свой предмет не снят');
+  assert.deepEqual(skills.filter((s) => s.startsWith('-skills/')), ['-skills/main-a', '-skills/main-b']);
+  assert.deepEqual(after.prompts, ['-prompts/deploy.md'], 'запись `-` чужого корня не потеряна');
+  // Правка с сохранением: чужие override-записи не выбрасываются и не дублируются.
+  await driveAt(rt, ['down', 'e', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  const saved = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8')).skills as string[];
+  assert.equal(saved.filter((s) => s === '!skills/private/**').length, 1, `без дублей: ${JSON.stringify(saved)}`);
+  assert.equal(saved.filter((s) => s === '+skills/own-a').length, 1);
+});
+
+test('сквозной: предмет, снятый пользовательским !glob, остаётся снятым после включения', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  const env = join(rt, 'e0');
+  // у e0 есть свой скилл, который он сам снял глобом: включение не обязано его открывать
+  file(join(rt, 'e0', 'skills', 'private', 'inner', 'SKILL.md'), 'p');
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ skills: ['!skills/private/**'] }));
+  await driveAt(rt, ENABLE, agent);
+  const skills = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8')).skills as string[];
+  assert.ok(skills.includes('!skills/private/**'), 'glob цел');
+  assert.ok(!skills.includes('+skills/private/inner'), 'включение не открыло снятое глобом');
+  assert.ok(skills.includes('-skills/main-a') && skills.includes('-skills/main-b'), 'чужое снято');
+});

@@ -97,19 +97,91 @@ export function artifactFilePath(agentDir: string, root: ArtifactRoot, item: str
 }
 
 /**
- * Видим ли предмет записями `settings.<root>` — порт `isEnabledByOverrides`:
- * по умолчанию включён, `!glob` снимает, `+путь` включает, `-путь` снимает (снимает
- * позднее, то есть перебивает `+`). Глоб `!` pi считает по `minimatch`; приложение
- * таких записей не пишет, поэтому здесь он сравнивается как точная цель.
+ * Подмножество `minimatch`, которым pi сравнивает `!pattern`: `**` (набор сегментов),
+ * `*` и `?` (внутри сегмента), `[abc]`/`[!abc]` и `{a,b}`. Остальные символы — литералы.
+ * Как у minimatch, маска не попадает по сегменту, начинающемуся с `.` (hidden-файлы).
+ * Сверено перебором с `minimatch` из установленного pi 1.7.0.
+ */
+const HSEG = '(?!\\.)[^/]+';   // сегмент, который маска обязана уважать: без ведущей точки (dot:false)
+
+export function globToRegExp(pattern: string): RegExp {
+  const segs = pattern.split('/').map(segmentToRegExp);
+  let out = '^';
+  let star = false;
+  for (const seg of segs) {
+    if (seg === '**') { star = true; continue; }
+    if (out === '^') out += star ? `(?:${HSEG}/)*` : '';
+    else out += star ? `(?:/${HSEG})*/` : '/';
+    out += seg;
+    star = false;
+  }
+  if (star) out += out === '^' ? `${HSEG}(?:/${HSEG})*` : `/${HSEG}(?:/${HSEG})*`;
+  return new RegExp(`${out}$`);
+}
+
+/** Один сегмент glob'а в регулярку (`*` → `[^/]*`, `?` → `[^/]`, `{a,b}` → `(?:a|b)`). */
+function segmentToRegExp(seg: string): string {
+  if (seg === '**') return '**';
+  // маска не попадает по сегменту с ведущей точкой — как `dot: false` у minimatch
+  const guard = /^[*?[{]/.test(seg) ? '(?!\\.)' : '';
+  return guard + segmentBodyToRegExp(seg);
+}
+
+/** Сегмент без правила скрытых сегментов (именно так разбираются альтернативы `{a,b}`). */
+function segmentBodyToRegExp(seg: string): string {
+  let out = '';
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i]!;
+    if (c === '*') out += '[^/]*';
+    else if (c === '?') out += '[^/]';
+    else if (c === '{') {
+      const end = seg.indexOf('}', i);
+      if (end === -1) { out += '\\{'; continue; }
+      const alts = seg.slice(i + 1, end).split(',').map((a) => segmentBodyToRegExp(a));
+      out += `(?:${alts.join('|')})`;
+      i = end;
+    } else if (c === '[') {
+      const end = seg.indexOf(']', i + 1);
+      if (end === -1) { out += '\\['; continue; }
+      let cls = seg.slice(i + 1, end);
+      if (cls.startsWith('!')) cls = `^${cls.slice(1)}`;
+      out += `[${cls.replace(/\\(?!)/g, '\\\\')}]`;
+      i = end;
+    } else out += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return out;
+}
+
+/**
+ * Совпадает ли цель `!`-записи с файлом предмета — порт `matchesAnyPattern`: glob
+ * применяется к относительному пути от каталога агента, к имени файла и к абсолютному
+ * пути; для `SKILL.md` ещё к родительскому каталогу (той же тройкой).
+ */
+export function matchesGlob(target: string, filePath: string, baseDir: string): boolean {
+  const normalized = toPosix(target.replace(/^\.\/?/, ''));
+  const re = globToRegExp(normalized);
+  const rel = toPosix(relative(baseDir, filePath));
+  const name = basename(filePath);
+  const abs = toPosix(filePath);
+  if (re.test(rel) || re.test(name) || re.test(abs)) return true;
+  if (name !== 'SKILL.md') return false;
+  const parent = dirname(filePath);
+  return re.test(toPosix(relative(baseDir, parent))) || re.test(basename(parent)) || re.test(toPosix(parent));
+}
+
+/**
+ * Видим ли предмет записями `settings.<root>` — порт `isEnabledByOverrides`: по умолчанию
+ * включён, затем `!glob` снимает, затем `+путь` включает, затем `-путь` снимает — порядок
+ * фиксирован и не зависит от порядка записей в списке (то есть `-` перебивает `+`).
+ * `!` — glob (minimatch), `+`/`-` — точное совпадение пути.
  */
 export function itemEnabled(entries: readonly string[], root: ArtifactRoot, item: string, agentDir: string): boolean {
   const filePath = artifactFilePath(agentDir, root, item);
+  const overrides = overrideEntries(entries);
   let enabled = true;
-  for (const e of overrideEntries(entries)) {
-    if (!matchesExact(e.target, filePath, agentDir)) continue;
-    if (e.kind === 'exclude' || e.kind === 'disable') enabled = false;
-    else enabled = true;
-  }
+  if (overrides.some((e) => e.kind === 'exclude' && matchesGlob(e.target, filePath, agentDir))) enabled = false;
+  if (overrides.some((e) => e.kind === 'enable' && matchesExact(e.target, filePath, agentDir))) enabled = true;
+  if (overrides.some((e) => e.kind === 'disable' && matchesExact(e.target, filePath, agentDir))) enabled = false;
   return enabled;
 }
 
@@ -132,37 +204,70 @@ export function setItemMark(entries: readonly string[], root: ArtifactRoot, item
 
 /**
  * Предметы, которые надо снять, чтобы окружение видело только `selected` (прочие — общие).
- * Отметка пикераgiven по верхнему уровню каталога (`pkg` покрывает `pkg/index.ts`,
+ * Отметка пикера может быть верхнеуровневой (`pkg` покрывает `pkg/index.ts`,
  * `nested` покрывает `nested/inner`), поэтому совпадение ищется по пути и по верхнему уровню.
+ * Отмеченный предмет, который пользователь снял своим `!glob`, получает запись `+<путь>`:
+ * pi применяет force-include после исключений, иначе отметка молча не действовала бы.
  */
 export function compositionOf(
-  root: ArtifactRoot, items: readonly string[], selected: ReadonlySet<string>,
+  root: ArtifactRoot, items: readonly string[], selected: ReadonlySet<string>, entries: readonly string[] = [],
 ): string[] {
-  return items
-    .filter((item) => !selected.has(item) && !selected.has(itemTopLevel(item)))
-    .map((item) => disableEntry(root, item));
+  const hidden = (item: string): boolean =>
+    entries.some((e) => { const p = parseEntry(e); return p.kind === 'exclude' && matchesGlobItem(p.target, root, item); });
+  const out: string[] = [];
+  for (const item of items) {
+    const off = disableEntry(root, item);
+    if (selected.has(item) || selected.has(itemTopLevel(item))) {
+      if (hidden(item)) out.push(`+${artifactRel(root, item)}`);
+      continue;
+    }
+    if (!hidden(item)) out.push(off);   // `!glob` пользователя его уже снимает, дублировать нечем
+  }
+  return out;
+}
+
+/** Пути предмета, с которыми pi сравнивает записи корня (`matchesAnyPattern`:
+ * относительный путь найденного файла, его имя, а для `SKILL.md` ещё родительский каталог).
+ */
+export function entryCandidates(root: ArtifactRoot, item: string): string[] {
+  const relFile = root === 'skills' && !item.endsWith('.md') ? `${root}/${item}/SKILL.md` : `${root}/${item}`;
+  const out = [relFile, basename(relFile)];
+  if (basename(relFile) === 'SKILL.md') {
+    const parent = dirname(relFile);
+    out.push(parent, basename(parent));
+  }
+  return out;
+}
+
+/** Совпадение `!pattern` с предметом по относительным путям (тот же набор, что у pi). */
+export function matchesGlobItem(target: string, root: ArtifactRoot, item: string): boolean {
+  const re = globToRegExp(toPosix(target.replace(/^\.\/?/, '')));
+  return entryCandidates(root, item).some((c) => re.test(c));
 }
 
 /**
- * Обычные записи списка, которые НЕ указывают на содержимое общего корня: свои артефакты
- * вне хранилища. Они переживают перевод состава в `-`-форму (снять их можно только
- * удалив запись). Запись вида `skills/foo`, где `foo` — предмет общего каталога, наоборот,
- * убирается: её заменяет автообход связанного корня.
+ * Записи списка, которые переживают перечитывание состава: обычные указатели вне общего
+ * корня и ВСЕ пользовательские override-записи (`!glob`, `+путь`, `-путь`) — pi-env их не
+ * создаёт и не имеет права выбрасывать. Убираются только те из них, чью цель составляет
+ * сам pi-env: указатель на предмет общего каталога (автообход связанного корня заменяет
+ * его) и снятие предмета общего каталога (его пересчитывает `compositionOf`, иначе снятая
+ * отметка не снималась бы). Записи `+` сохраняются как есть: это намерение пользователя,
+ * а не строка состава.
  */
 export function outsideEntries(
   entries: readonly string[], root: ArtifactRoot, storeDir: string, storeItems: readonly string[] = [],
 ): string[] {
   const shared = toPosix(join(storeDir, root));
+  const ofSharedRoot = (target: string): boolean => {
+    const t = toPosix(target.replace(/^\.\/?/, ''));
+    return t.startsWith(`${shared}/`)
+      // предмет общего каталога и по его верхнему уровню (`skills/nested` при предмете
+      // `nested/inner`): иначе запись молча включает предмет поверх `-`-снятия
+      || storeItems.some((item) => t === artifactRel(root, item) || t === artifactRel(root, itemTopLevel(item)));
+  };
   return entries
     .map(parseEntry)
-    .filter((e) => e.kind === 'include'
-      && !toPosix(e.target).startsWith(`${shared}/`)
-      // обычный указатель на предмет общего каталога (в том числе на его верхний уровень,
-      // где предметы лежат глубже: `skills/nested` при предмете `nested/inner`) убирается:
-      // его заменяет автообход связанного корня, иначе запись молча включает предмет
-      // поверх `-`-снятия
-      && !storeItems.some((item) => toPosix(e.target) === artifactRel(root, item)
-        || toPosix(e.target) === artifactRel(root, itemTopLevel(item))))
+    .filter((e) => e.kind === 'exclude' || e.kind === 'enable' || !ofSharedRoot(e.target))
     .map((e) => e.raw);
 }
 

@@ -271,6 +271,10 @@ function snapshotRoot(name: string): StoreRoot | null {
  * (`skills/e2e` уже лежал в общем каталоге): их копия лежит в снимке
  * `<store>/<корень>.from-<окружение>-<мс>`. Список вида `skills/e2e` — источник `⚠`
  * в списке окружений: конфликт не перезаписал чужой файл молча, но о нём надо сказать.
+ * Предмет считается конфликтом только пока копия лежит в снимке, а имя в общем каталоге по-прежнему
+ * занято чужим файлом: освободившееся имя (конфликт разрешили) `⚠` не даёт — иначе метка жила бы
+ * вечно, потому что снимки остаются. `R` чинит ссылки, а не содержимое, поэтому конфликта он не
+ * снимает; список дедуплицирован по именам.
  */
 export function storeRootConflicts(storeDir: string, envName: string): string[] {
   let names: string[];
@@ -279,18 +283,32 @@ export function storeRootConflicts(storeDir: string, envName: string): string[] 
   } catch {
     return [];
   }
-  const out: string[] = [];
+  const out = new Set<string>();
   for (const name of names) {
     const root = snapshotRoot(name);
     if (root === null || !isArtifactRoot(root)) continue;
     if (!name.startsWith(storeRootSnapshotPrefix(root, envName))) continue;
     try {
-      for (const item of readdirSync(join(storeDir, name))) out.push(`${root}/${item}`);
+      for (const item of readdirSync(join(storeDir, name))) {
+        if (!existsSync(join(storeDir, root, item))) continue;   // имя свободно — копия уже не конфликт
+        out.add(`${root}/${item}`);   // одно имя в нескольких снимках — один пункт списка
+      }
     } catch {
       /* снимок не читается — предмет не показываем, сам факт переезда виден по снимку */
     }
   }
-  return out.sort((a, b) => a.localeCompare(b));
+  return [...out].sort((a, b) => a.localeCompare(b));
+}
+
+/** Сколько снимков конфликта держать для одной пары (корень, окружение) — как у моделей. */
+const ROOT_SNAPSHOT_KEEP = 5;
+
+/**
+ * Снимки конфликта не должны плодиться бесконечно: каждое включение с занятым именем
+ * создаёт новый `<корень>.from-<окр>-<мс>`, и старые копии только занимают место.
+ */
+export function pruneRootSnapshots(storeDir: string, root: StoreRoot, envName: string, keep = ROOT_SNAPSHOT_KEEP): void {
+  pruneSnapshots(storeDir, storeRootSnapshotPrefix(root, envName), keep);
 }
 
 /** Результат слияния своего содержимого артефактного корня с общим каталогом хранилища. */
@@ -333,6 +351,8 @@ export function mergeRootContents(
     if (merged.conflicts.length === 0) {
       // Каталог окружения пуст: его снимок не нужен, а пустой каталог помешал бы поставить симлинк.
       rmSync(snap, { recursive: true, force: true });
+    } else {
+      pruneRootSnapshots(storeDir, root, envName);   // занятое имя плодит снимок на каждое включение
     }
     rmdirSync(from);
   } catch {
@@ -419,7 +439,7 @@ function pruneSnapshots(dir: string, prefix: string, keep: number): void {
     const oldest = names.shift();
     if (oldest === undefined) break;
     try {
-      rmSync(join(dir, oldest));
+      rmSync(join(dir, oldest), { recursive: true, force: true });   // снимок корня — каталог
     } catch {
       /* снимок остался — не критично */
     }

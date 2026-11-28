@@ -365,8 +365,13 @@ function writeResourceList(
 ): void {
   if (shared && storeDir !== undefined) {
     const items = artifactItems(join(storeDir, root), root);
-    const entries = compositionOf(root, items, selected);
-    entries.push(...outsideEntries(settingsListOf(envDir, root), root, storeDir, items));
+    const settings = settingsListOf(envDir, root);
+    // третий список — текущие записи: отмеченный предмет, который пользователь снял своим
+    // `!glob`, получает `+<путь>` (pi применяет force-include после исключений)
+    const entries = [...new Set([
+      ...compositionOf(root, items, selected, settings),
+      ...outsideEntries(settings, root, storeDir, items),
+    ])];
     if (entries.length > 0) patch[root] = entries;
     else unset.push(root);
     return;

@@ -10,7 +10,7 @@ import {
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
-  ARTIFACT_ROOTS, mergeRootContents, storeRootConflicts, storeRootSnapshotName,
+  ARTIFACT_ROOTS, mergeRootContents, pruneRootSnapshots, storeRootConflicts, storeRootSnapshotName,
 } from '../src/store.js';
 import { t } from '../src/i18n.js';
 
@@ -432,10 +432,30 @@ test('mergeRootContents: без конфликтов снимок не плод�
 
 test('storeRootConflicts: снимок другого окружения ему не приписывается', () => {
   const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
   mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
   assert.deepEqual(storeRootConflicts(store, 'e1'), ['skills/dup']);
   assert.deepEqual(storeRootConflicts(store, 'e2'), []);
   assert.deepEqual(storeRootConflicts(join(store, 'нет-такого-каталога'), 'e1'), []);
+});
+
+test('storeRootConflicts: освободившееся имя больше не конфликт, `⚠` не живёт вечно', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
+  assert.deepEqual(storeRootConflicts(store, 'e1'), ['skills/dup']);
+  rmSync(join(store, 'skills', 'dup'), { recursive: true, force: true });   // конфликт разрешили руками
+  assert.deepEqual(storeRootConflicts(store, 'e1'), [], 'снимок остался, а сигнала нет: имя свободно');
+});
+
+test('pruneRootSnapshots: снимков конфликта одной пары не больше пяти', () => {
+  const store = tmpDir();
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    mkdirSync(join(store, storeRootSnapshotName('skills', 'e1', at), 'dup'), { recursive: true });
+  }
+  pruneRootSnapshots(store, 'skills', 'e1');
+  const left = readdirSync(store).filter((n) => n.startsWith('skills.from-e1-')).sort();
+  assert.deepEqual(left, [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', 'e1', n)), 'старые копии убраны');
 });
 
 test('repairStoreRootLinks: чинит только broken, linked не трогает', () => {
@@ -604,4 +624,23 @@ test('storeRootExists: каталог есть, отсутствует и сим
   } finally {
     rmSync(store, { recursive: true, force: true });
   }
+});
+
+test('mergeRootContents: повторные конфликты одной пары не плодят снимки бесконечно', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+  for (const at of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const env = join(root, 'e9');                       // каждое включение приносит каталог заново
+    mkdirSync(join(env, 'skills', 'dup'), { recursive: true });
+    writeFileSync(join(env, 'skills', 'dup', 'SKILL.md'), `копия ${at}`);
+    const r = mergeRootContents(env, store, 'skills', 'e9', at);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.merged.conflicts, ['dup']);
+  }
+  const left = readdirSync(store).filter((n) => n.startsWith('skills.from-e9-')).sort((a, b) => a.localeCompare(b));
+  assert.deepEqual(left, [4, 5, 6, 7, 8].map((n) => storeRootSnapshotName('skills', 'e9', n)),
+    'хроника конфликта ограничена пятью копиями');
+  assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/dup'], 'живой конфликт по-прежнему виден');
 });

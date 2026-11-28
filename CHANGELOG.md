@@ -127,8 +127,15 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   enabled. A picker mark may name the top level, so selection is compared by item path and by top
   level (`compositionOf`, `coversItem`), and a mark that came from the shared catalog is saved
   verbatim instead of being folded into a directory name. On enable pi-env snapshots what the
-  environment had, and on save the marks of the form become entries. Only `+path`/`-path` are
-  emitted: pi-env does not write `!pattern` and does not read object entries of `settings.<root>`.
+  environment had, and on save the marks of the form become entries. pi-env itself only emits
+  `+path`/`-path`, but it does not destroy what the user wrote: `!pattern` globs, `+path`
+  force-includes and ordinary path entries survive enabling and saving, and pi-env recomputes only
+  its own `-<item>` disables. A `!` entry is read the way Pi reads it — a glob against the resolved
+  file, its parent directory and its base name, with `+`/`-` exact paths applied after the
+  exclusions — so an item the user hid with a glob stays hidden after the store is enabled, and
+  marking it in the form adds `+<path>` instead of a duplicate `-`. The glob subset Pi uses
+  (`**`, `*`, `?`, `{a,b}`, `[abc]`, no dot matches) is checked against Pi's own `minimatch` by
+  enumeration. Object entries of `settings.<root>` are still not read.
 - **An artifact that is in the shared store but was not in this environment does not appear on
   its own.** After an environment's content moves in, every other linked agent (the main agent
   included) gets a disable entry for the newly moved items (`markAddedForOthers`) — and only for
@@ -143,15 +150,22 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   name keeps seeing its own item; the environment that lost the name gets a disable entry for it,
   because under that name the shared catalog now holds a foreign file while its own copy is in the
   snapshot. The whole directory move (the first enable) stays intact for artifact roots, so an
-  enabled environment never receives a foreign artifact as an "own" file.
+  enabled environment never receives a foreign artifact as an "own" file. The `⚠` lasts only while
+  the name is still occupied in the shared catalog — resolving the conflict by hand clears the
+  marker — and the conflict snapshots are pruned to the five newest per root and environment
+  (`pruneRootSnapshots`), so repeated enables no longer accumulate copies forever.
 - Tests: `test/artifacts.test.ts` (entry parsing, pi's matching semantics, item detection per root,
-  `compositionOf`, ordinary `+path` entries are preserved), `test/store.test.ts` (seven roots on
-  enable/repair/disable, `mergeRootContents` conflict and snapshot, `storeRootConflicts`),
+  `compositionOf`, ordinary `+path` entries are preserved, `!` globs and the `!` → `+` → `-`
+  precedence, the glob matcher compared with Pi's `minimatch` case by case), `test/store.test.ts`
+  (seven roots on enable/repair/disable, `mergeRootContents` conflict and snapshot,
+  `storeRootConflicts` including the freed-name case, `pruneRootSnapshots`),
   `test/create.test.ts` (a linked environment writes entries instead of files, `updateEnvironmentAt`
   keeps shared files), `test/environments.test.ts` (`artifactConflicts`, `⚠`), `test/app-store.test.ts`
   (a real `run()`: seven roots linked, visibility preserved by entries, a busy name goes to the
   snapshot with a status line and `⚠`, saving a linked form deletes nothing shared, completing a
-  partial link changes nothing), and the PTY regression now checks all seven roots plus the main
+  partial link changes nothing, the user's `!` and `+` entries survive enabling and saving and a
+  glob-hidden item stays hidden), `test/environments.test.ts` (the conflict marker disappears once
+  the name is freed), and the PTY regression now checks all seven roots plus the main
   agent's disable entries (83 checks).
 
 ### Cursor of the environments list

@@ -12,7 +12,7 @@ import {
   ARTIFACT_ROOTS, isArtifactRoot, mergeStoreRegistry, mergeRootContents, rootLinkState, storePackagesRoot,
   storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
-import { artifactItems, disableEntry, itemTopLevel, outsideEntries } from './artifacts.js';
+import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
 import { t } from './i18n.js';
 import { reducer, makeCtx, storeEnableIntent, storeSummaryOf } from './state.js';
 import { buildCreateRequest } from './pi-actions.js';
@@ -601,14 +601,19 @@ function applyArtifactMarks(
   for (const root of targets) {
     if (rootLinkState(dir, store, root) !== 'linked') continue;
     const items = artifactItems(join(store, root), root);
-    const had = new Set(own[root] ?? []);
+    const settings = settingsListOf(dir, root);
+    // «Своим» считается то, что окружение и правда видело: предмет, снятый пользовательским
+    // `!glob`, остаётся снятым и после включения (иначе включение молча его открыло бы).
+    const had = new Set((own[root] ?? []).filter((item) => itemEnabled(settings, root, item, dir)));
     // Занятое имя: свой предмет уехал в снимок, а в общем каталоге под этим именем лежит чужой
     // файл. Оставить его видимым означало бы молча подменить артефакт окружения.
     const taken = new Set(conflicted.get(root) ?? []);
-    const entries = items
-      .filter((item) => !had.has(item) || taken.has(itemTopLevel(item)))
-      .map((item) => disableEntry(root, item));
-    entries.push(...outsideEntries(settingsListOf(dir, root), root, store, items));
+    const selected = new Set(items.filter((item) => had.has(item) && !taken.has(itemTopLevel(item))));
+    // дедуп: пользовательская `+`-запись может совпасть с той, что добавляет состав
+    const entries = [...new Set([
+      ...compositionOf(root, items, selected, settings),
+      ...outsideEntries(settings, root, store, items),
+    ])];
     if (entries.length > 0) patch[root] = entries;
     else unset.push(root);
   }

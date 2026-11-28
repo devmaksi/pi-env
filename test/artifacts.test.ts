@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addEntry, artifactFilePath, artifactItems, artifactRel, compositionOf, coversItem, disableEntry,
-  itemDisabled, itemEnabled, itemTopLevel, matchesExact, outsideEntries, parseEntry, setItemMark,
+  globToRegExp, itemDisabled, itemEnabled, itemTopLevel, matchesExact, outsideEntries, parseEntry, setItemMark,
 } from '../src/artifacts.js';
 
 const dirs: string[] = [];
@@ -144,4 +144,57 @@ test('состав: отметка верхнего уровня покрыва�
   assert.equal(coversItem(storeItems, 'pkg'), true);
   assert.equal(coversItem(storeItems, 'nested'), true);
   assert.equal(coversItem(storeItems, 'other'), false);
+});
+
+// --- Находка 4: пользовательские `!` и `+` ---
+
+test('outsideEntries: записи `!` и `+` пользователя переживают включение и сохранение формы', () => {
+  const kept = outsideEntries(
+    ['!skills/private/**', '+skills/private/extra.md', '-skills/elsewhere/x.md', 'skills/own-a', 'skills/dup'],
+    'skills', '/store', ['dup', 'own-a'],
+  );
+  assert.deepEqual(kept, ['!skills/private/**', '+skills/private/extra.md', '-skills/elsewhere/x.md'],
+    'состав пересчитывает только свои `-`-записи, `!` и `+` остаются как есть');
+});
+
+test('itemEnabled: `!pattern` снимает предмет по glob, как `matchesAnyPattern` у pi', () => {
+  assert.equal(itemEnabled(['!skills/private/**'], 'skills', 'private/inner', '/agent'), false);
+  assert.equal(itemEnabled(['!skills/private/**'], 'skills', 'private/deep/x/SKILL.md', '/agent'), false);
+  assert.equal(itemEnabled(['!skills/private/**'], 'skills', 'own-a', '/agent'), true);
+  assert.equal(itemEnabled(['!*.md'], 'prompts', 'deploy.md', '/agent'), false, 'совпадение и по имени файла');
+  assert.equal(itemEnabled(['!skills/hidden'], 'skills', 'hidden', '/agent'), false, 'кандидат — родительский каталог SKILL.md');
+  assert.equal(itemEnabled(['!skills/*/inner'], 'skills', 'nested/inner', '/agent'), false);
+  // порядок применения pi: `!` → `+` → `-`, порядок записей в списке не важен
+  assert.equal(itemEnabled(['!skills/**', '+skills/own-a'], 'skills', 'own-a', '/agent'), true);
+  assert.equal(itemEnabled(['+skills/own-a', '-skills/own-a'], 'skills', 'own-a', '/agent'), false);
+});
+
+test('glob → регулярка: `**`, `*`, `?`, `{a,b}`, `[ab]` — как у minimatch', () => {
+  const m = (p: string, s: string) => globToRegExp(p).test(s);
+  assert.ok(m('skills/private/**', 'skills/private/extra.md'));
+  assert.ok(m('skills/private/**', 'skills/private/x/y.md'));
+  assert.ok(!m('skills/private/**', 'skills/private'));
+  assert.ok(m('a/**/x.md', 'a/x.md'));
+  assert.ok(m('a/**/x.md', 'a/b/x.md'));
+  assert.ok(m('**/secret*', 'a/b/secret.txt'));
+  assert.ok(m('**/secret*', 'secret.txt'));
+  assert.ok(m('skills/{a,b}/*', 'skills/a/x.md'));
+  assert.ok(!m('skills/{a,b}/*', 'skills/c/x.md'));
+  assert.ok(m('skills/?.md', 'skills/a.md'));
+  assert.ok(!m('skills/?.md', 'skills/ab.md'));
+  assert.ok(m('skills/[ab].md', 'skills/a.md'));
+  assert.ok(!m('skills/[ab].md', 'skills/c.md'));
+  assert.ok(m('skills/*', 'skills/a'));
+  assert.ok(!m('skills/*', 'skills/a/b'));
+  assert.ok(!m('skills/*', 'skills/.hidden'), 'маска не попадает по hidden-сегмент (dot: false)');
+  assert.ok(!m('skills/**', 'skills/a/.hidden'));
+  assert.ok(m('skills/.private/**', 'skills/.private/x.md'), 'явная точка в шаблоне работает');
+  assert.ok(m('skills/{a*,b}/*', 'skills/a/x.md'), 'маска внутри {a,b}');
+  assert.ok(m('skills/**/SKILL.md', 'skills/a/b/SKILL.md'));
+  assert.ok(m('**/*.md', 'a/b/c.md'));
+});
+
+test('compositionOf: отмеченный предмет, снятый пользовательским `!glob`, получает `+`', () => {
+  const entries = compositionOf('skills', ['own-a', 'private/inner'], new Set(['own-a', 'private']), ['!skills/private/**']);
+  assert.deepEqual(entries, ['+skills/private/inner'], 'force-include перебивает glob (порядок pi)');
 });

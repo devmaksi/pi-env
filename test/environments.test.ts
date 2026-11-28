@@ -541,3 +541,22 @@ test('storeRegistryGaps: scoped- и unscoped-объявление — разны
     { identity: 'npm:@wangjq4214/pi-open-tui', declared: 'npm:@wangjq4214/pi-open-tui', registered: [] },
   ]);
 });
+
+test('scan: конфликт артефакта помечен, пока имя занято; разрешённый конфликт ⚠ не даёт', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
+  try {
+    const store = join(dir, '.store');
+    const env = join(dir, 'e1');
+    mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+    writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+    mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
+    mkdirSync(env, { recursive: true });
+    symlinkSync(join(store, 'skills'), join(env, 'skills'));
+    const of = () => scan(dir, store)?.find((e) => e.name === 'e1')?.details.artifactConflicts;
+    assert.deepEqual(of(), ['skills/dup'], 'копия в снимке, имя занято чужим файлом');
+    rmSync(join(store, 'skills', 'dup'), { recursive: true, force: true });   // конфликт разрешили
+    assert.deepEqual(of(), [], 'снимок остался, но метки нет: имя свободно');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
