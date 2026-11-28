@@ -1,9 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const pathOf = (rel: string): string => fileURLToPath(new URL(`../${rel}`, import.meta.url));
+
+// git спрашивается у самого репозитория (cwd — корень), а не у текста файлов: код выхода
+// 0 у `check-ignore` означает, что путь правда игнорируется, 1 — что нет, 128 — что git
+// не смог (нет репозитория), и это тоже падение теста, а не зелёный пропуск.
+const git = (args: string[]): { status: number; stdout: string } => {
+  const res = spawnSync('git', args, { cwd: pathOf(''), encoding: 'utf8' });
+  assert.ok(res.status !== null, `git ${args.join(' ')} не завершился: ${res.error?.message ?? ''}`);
+  return { status: res.status, stdout: res.stdout ?? '' };
+};
 
 const repo = (rel: string): string => {
   const path = pathOf(rel);
@@ -116,6 +126,34 @@ test('доки: клонирование окружения — новый мо�
       `${file}: нет упоминания спецификации «Клонирование окружения»`);
     assert.ok(!text.includes('](superpowers/'), `${file}: ссылка в gitignored-каталог docs/superpowers/`);
   }
+});
+
+test('спеки и план-доки карточек не версионируются: AGENTS.md ↔ .gitignore ↔ git', () => {
+  // Правило из AGENTS.md («Конвенции») держится на двух ничем не связанных фактах: текст
+  // буллета и строка в `.gitignore`. Пока тест их не связывает, снятое игнорирование или
+  // переезд спек в версионируемый каталог всплывают не здесь, а в очередной карточке
+  // «свести документацию к коду». Проверяются оба факта и фактическое поведение git.
+  // буллет AGENTS.md намеренно ищется целиком: текст перенесён на несколько строк
+  const rule = repo('AGENTS.md').split('\n- ')
+    .find((bullet) => bullet.includes('docs/superpowers/') && bullet.includes('.gitignore'));
+  assert.ok(rule, 'AGENTS.md: нет буллета, где `docs/superpowers/` и `.gitignore` упомянуты вместе');
+
+  const ignored = repo('.gitignore').split('\n').map((line) => line.trim());
+  assert.ok(ignored.includes('docs/superpowers/'),
+    '`.gitignore` больше не исключает docs/superpowers/ — правило AGENTS.md разошлось с фактом');
+
+  const probe = 'docs/superpowers/specs/2099-01-01-ignore-guard.md';
+  assert.equal(git(['check-ignore', probe]).status, 0,
+    `git check-ignore ${probe}: каталог спек перестал игнорироваться`);
+  // Контроль, что git спрашивается правильно: версионируемый документ игнорируемым не
+  // считается. Без него проверка выше проходит впустую и когда git не в репозитории,
+  // и когда игнорируется всё подряд.
+  assert.equal(git(['check-ignore', 'docs/development.md']).status, 1,
+    'git check-ignore docs/development.md: контроль не сработал, проверка спек ничего не доказывает');
+  // Спека, добавленная в индекс (`git add -f`), игнорируемой уже не выглядит и уезжает
+  // в коммит — индекс проверяется напрямую.
+  assert.equal(git(['ls-files', '--', 'docs/superpowers']).stdout.trim(), '',
+    'в индексе есть файлы из docs/superpowers/ — они не должны версионироваться');
 });
 
 test('чейнджлог: en и ru описывают один набор версий', () => {
