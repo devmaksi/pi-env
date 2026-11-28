@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { runCmd, PI_TIMEOUT_MS, type CmdResult } from '../src/cmd.js';
 import {
-  piUpdateAll, piUpdateOne, piRemove, piInstall, piMcpAdd, piMcpList, npmOutdated, cmdFailureText,
+  buildCreateRequest, piUpdateAll, piUpdateOne, piRemove, piInstall, piMcpAdd, piMcpList, npmOutdated, cmdFailureText,
 } from '../src/pi-actions.js';
+import { freshCreate } from '../src/state-form.js';
 import type { RunFn } from '../src/pi-actions.js';
 import { freshMcpForm } from '../src/state.js';
 import { t } from '../src/i18n.js';
@@ -81,4 +82,16 @@ test('cmdFailureText: ordinary провал — stderr, при пустом stde
 test('runCmd: результат несёт timeoutMs, с которым запущен процесс', async () => {
   const r = await runCmd('sh', ['-c', 'exit 0'], 1_234);
   assert.equal(r.timeoutMs, 1_234);
+});
+
+test('buildCreateRequest: отметки состава — путь предмета хранилища сохраняется, имя каталога сворачивается', () => {
+  const catalog = {
+    providers: [], packages: [], mcp: [],
+    tools: [{ name: 'one.ts', path: '/agent/extensions/one.ts' }],
+    skills: [{ name: 'pi-obsidian/obsidian', path: '/agent/git/x/skills/obsidian' }],
+  };
+  const cr = { ...freshCreate(), tools: ['one.ts', 'pkg/index.ts'], skills: ['pi-obsidian/obsidian', 'nested/inner'] };
+  const req = buildCreateRequest(catalog, cr);
+  assert.deepEqual(req.artifactMarks?.extensions, ['one.ts', 'pkg/index.ts']);
+  assert.deepEqual(req.artifactMarks?.skills, ['pi-obsidian-obsidian', 'nested/inner']);
 });

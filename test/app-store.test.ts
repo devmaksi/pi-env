@@ -762,3 +762,67 @@ test('сквозной: достройка частичной связи не с
   assert.deepEqual(JSON.parse(readFileSync(join(e1, 'settings.json'), 'utf8')).skills, marks, 'повтор не открыл e1 всё общее');
   assert.equal(readlinkSync(join(e1, 'themes')), join(rt, '.store', 'themes'), 'bitый корень достроен');
 });
+
+test('сквозной: второе окружение с тем же именем артефакта не снимает предмет его владельцу', async () => {
+  const { rt, agent } = rootWithArtifacts();                     // e0 владеет skills/own-a
+  file(join(rt, 'e1', 'skills', 'own-a', 'SKILL.md'), 'другой текст');
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  await driveAt(rt, ENABLE, agent);
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const e0 = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  const e1 = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
+  // Владелец остаётся со своим предметом: снятие — только у тех, кто его не приносил.
+  assert.deepEqual(e0.skills, ['-skills/main-a', '-skills/main-b'], 'e0 видит свой own-a');
+  assert.ok((e1.skills as string[]).includes('-skills/main-a') && (e1.skills as string[]).includes('-skills/main-b'));
+});
+
+test('сквозной: конфликт имени не подменяет артефакт — свой предмет окружению снят', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  file(join(rt, 'e1', 'skills', 'own-a', 'SKILL.md'), 'другой текст');
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  await driveAt(rt, ENABLE, agent);
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const store = join(rt, '.store');
+  const e1 = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
+  // Под именем own-a в общем каталоге лежит чужой файл (копия e1 ушла в снимок): e1 обязан его не видеть.
+  assert.ok((e1.skills as string[]).includes('-skills/own-a'), 'чужой предмет под своим именем не показывается');
+  assert.ok(existsSync(join(store, 'skills', 'own-a')));
+  assert.ok(readdirSync(store).some((n) => n.startsWith('skills.from-e1-')), 'своя копия — в снимке хранилища');
+});
+
+test('сквозной: снятие общих артефактов пишется путями, которые матчит pi', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  file(join(agent, 'extensions', 'pkg', 'index.ts'), 'i');         // расширение-каталог
+  file(join(agent, 'skills', 'nested', 'inner', 'SKILL.md'), 'n'); // скилл глубже верхнего уровня
+  file(join(agent, 'skills', 'top', 'SKILL.md'), 't');
+  file(join(rt, 'e0', 'extensions', 'own-ext.ts'), '// e');
+  file(join(rt, 'e0', 'skills', 'own-a', 'SKILL.md'), 'a');
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ extensions: ['extensions/own-ext.ts'] }));
+  await driveAt(rt, ENABLE, agent);
+  const e0 = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  // `-skills/nested` и `-extensions/pkg` pi не матчит: снятие — по каталогу со SKILL.md и по файлу расширения.
+  assert.deepEqual(e0.skills, ['-skills/nested/inner', '-skills/top'], 'скилл снят по каталогу SKILL.md');
+  assert.deepEqual(e0.extensions, ['-extensions/pkg/index.ts'], 'расширение снято по его входному файлу');
+  assert.ok(existsSync(join(store, 'skills', 'nested', 'inner', 'SKILL.md')));
+});
+
+test('сквозной: сохранение формы связанного окружения сохраняет отметку вложенного скилла', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  file(join(agent, 'skills', 'main-a', 'SKILL.md'), 'm');
+  file(join(rt, 'e0', 'skills', 'nested', 'inner', 'SKILL.md'), 'n');   // свой скилл глубже верхнего уровня
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ skills: ['skills/nested/inner'] }));
+  await driveAt(rt, ENABLE, agent);
+  assert.deepEqual(JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8')).skills,
+    ['-skills/main-a'], 'общий скилл снят, свой вложенный — нет');
+  // Правка без смены отметок («Сохранить» — строка 8): имя предмета не сворачивается в `nested-inner`.
+  const { painted } = await driveAt(rt, ['down', 'e', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  assert.ok(painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e0') }))), painted.join('\n').slice(-700));
+  const after = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8')).skills as string[];
+  assert.ok(!after.includes('-skills/nested-inner'), `имя предмета не испорчено: ${JSON.stringify(after)}`);
+  assert.ok(!after.includes('-skills/nested/inner'), `свой вложенный скилл остался виден: ${JSON.stringify(after)}`);
+});

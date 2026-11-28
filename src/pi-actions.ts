@@ -81,8 +81,13 @@ export function buildCreateRequest(catalog: Catalog, cr: CreateState): CreateReq
       .filter((s): s is SkillItem => s !== undefined),
     packages: cr.packages,
     // Имена отметок состава: у связанного окружения это предметы общего каталога, которых
-    // может не быть в каталоге main-агента (они пришли из другого окружения).
-    artifactMarks: { extensions: [...cr.tools], skills: cr.skills.map((n) => n.replace(/\//g, '-')) },
+    // может не быть в каталоге main-агента (они пришли из другого окружения). Путь предмета
+    // хранилища (`nested/inner`) остаётся как есть — по нему пишется `-`-запись;
+    // сворачивается в имя каталога только имя из каталога main-агента (`a/b` → `a-b`).
+    artifactMarks: {
+      extensions: [...cr.tools],
+      skills: cr.skills.map((n) => (catalog.skills.some((s) => s.name === n) ? n.replace(/\//g, '-') : n)),
+    },
     mcp: cr.mcp
       .map((n) => catalog.mcp.find((s) => s.name === n))
       .filter((s): s is McpServer => s !== undefined),

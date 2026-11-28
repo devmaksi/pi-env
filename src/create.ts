@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { uniqueName, type SkillItem, type ToolItem } from './catalog.js';
 import { t } from './i18n.js';
 import { writeMcpFile, type McpServer } from './mcp.js';
-import { artifactItems, compositionOf, outsideEntries } from './artifacts.js';
+import { artifactItems, compositionOf, coversItem, outsideEntries } from './artifacts.js';
 import { ARTIFACT_ROOTS, enableStoreRoots, linkModels, STORE_ROOTS, type StoreRoot } from './store.js';
 import { copyRecursive } from './fscopy.js';
 
@@ -126,9 +126,9 @@ export function createEnvironment(
       // Предмет выбора, которого в общем каталоге нет, подключается обычной записью по
       // пути main-агента: копировать его в общий корень — значит навязать его всем.
       if (root === 'extensions') {
-        for (const t of req.tools ?? []) if (!items.includes(basename(t.path))) entries.push(t.path);
+        for (const t of req.tools ?? []) if (!coversItem(items, basename(t.path))) entries.push(t.path);
       } else if (root === 'skills') {
-        for (const s of req.skills ?? []) if (!items.includes(envSkillDirName(s))) entries.push(s.path);
+        for (const s of req.skills ?? []) if (!coversItem(items, envSkillDirName(s))) entries.push(s.path);
       }
       if (entries.length > 0) settings[root] = entries;
     }

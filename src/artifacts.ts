@@ -10,8 +10,8 @@
  * ОБЫЧНОЙ записью (без `+`/`-`/`!`): такие записи pi разрешает от каталога агента и
  * грузит файлы откуда угодно.
  */
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import type { ArtifactRoot } from './store.js';
 
 /** Запись списка `settings.<root>`: обычная (добавляет) или override (меняет видимость). */
@@ -35,6 +35,19 @@ export function parseEntry(raw: string): ArtifactEntry {
 /** Записи override (`!`, `+`, `-`) — они и управляют видимостью автоматически найденных файлов. */
 export function overrideEntries(entries: readonly string[]): ArtifactEntry[] {
   return entries.map(parseEntry).filter((e) => e.kind !== 'include');
+}
+
+/**
+ * Верхний уровень предмета (`nested/inner` → `nested`): переезд в хранилище и конфликты
+ * имён считаются по верхнему уровню каталога, а предмет и его `-`-запись — по пути pi.
+ */
+export function itemTopLevel(item: string): string {
+  return item.split('/')[0] ?? item;
+}
+
+/** Список покрывает предмет целиком или его верхний уровень (имена пикера — верхний уровень). */
+export function coversItem(items: readonly string[], name: string): boolean {
+  return items.some((item) => item === name || itemTopLevel(item) === name);
 }
 
 /** Путь предмета корня относительно каталога агента (`skills` + `e2e` → `skills/e2e`). */
@@ -117,11 +130,17 @@ export function setItemMark(entries: readonly string[], root: ArtifactRoot, item
   return kept.includes(off) ? kept.slice() : [...kept, off];
 }
 
-/** Предметы, которые надо снять, чтобы окружение видело только `selected` (прочие — общие). */
+/**
+ * Предметы, которые надо снять, чтобы окружение видело только `selected` (прочие — общие).
+ * Отметка пикераgiven по верхнему уровню каталога (`pkg` покрывает `pkg/index.ts`,
+ * `nested` покрывает `nested/inner`), поэтому совпадение ищется по пути и по верхнему уровню.
+ */
 export function compositionOf(
   root: ArtifactRoot, items: readonly string[], selected: ReadonlySet<string>,
 ): string[] {
-  return items.filter((item) => !selected.has(item)).map((item) => disableEntry(root, item));
+  return items
+    .filter((item) => !selected.has(item) && !selected.has(itemTopLevel(item)))
+    .map((item) => disableEntry(root, item));
 }
 
 /**
@@ -138,7 +157,12 @@ export function outsideEntries(
     .map(parseEntry)
     .filter((e) => e.kind === 'include'
       && !toPosix(e.target).startsWith(`${shared}/`)
-      && !storeItems.some((item) => toPosix(e.target) === artifactRel(root, item)))
+      // обычный указатель на предмет общего каталога (в том числе на его верхний уровень,
+      // где предметы лежат глубже: `skills/nested` при предмете `nested/inner`) убирается:
+      // его заменяет автообход связанного корня, иначе запись молча включает предмет
+      // поверх `-`-снятия
+      && !storeItems.some((item) => toPosix(e.target) === artifactRel(root, item)
+        || toPosix(e.target) === artifactRel(root, itemTopLevel(item))))
     .map((e) => e.raw);
 }
 
@@ -159,36 +183,70 @@ function isFile(path: string): boolean {
   }
 }
 
-/** Каталог-расширение по правилам pi: `package.json` с `pi.extensions` либо `index.ts`/`index.js`. */
-function isExtensionDir(dir: string): boolean {
-  if (existsSync(join(dir, 'package.json'))) return true;
-  return existsSync(join(dir, 'index.ts')) || existsSync(join(dir, 'index.js'));
+/**
+ * Манифест `package.json` в форме pi (`pkg.pi.extensions` — список путей), см. `readPiManifest`
+ * в `core/pi-manifest.js`: строковые элементы массива `pi.extensions`.
+ */
+function manifestExtensions(pkgPath: string): string[] {
+  try {
+    const pkg: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    const pi = (pkg as { pi?: unknown } | null)?.pi;
+    const list = (pi as { extensions?: unknown } | null)?.extensions;
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
-/** Есть ли у каталога скилл-файл в себе или глубже (pi ищет `SKILL.md` рекурсией). */
-function hasSkillFile(dir: string, depth = 0): boolean {
-  if (depth > 4) return false;
-  if (existsSync(join(dir, 'SKILL.md'))) return true;
+/**
+ * Файлы, которые pi возьмёт из каталога-расширения — порт `resolveExtensionEntries`
+ * (`core/package-manager.js:396-422`): манифест `pi.extensions`, иначе `index.ts`,
+ * иначе `index.js`, иначе каталог предметом не является. Пути — относительно корня,
+ * как их матчит `matchesAnyExactPattern` (`-extensions/pkg/index.ts`).
+ */
+function extensionEntryFiles(dir: string): string[] {
+  const declared = manifestExtensions(join(dir, 'package.json'))
+    .map((entry) => ({ abs: resolve(dir, entry), rel: relative(dir, resolve(dir, entry)) }))
+    .filter(({ abs, rel }) => !rel.startsWith('..') && existsSync(abs))
+    .map(({ rel }) => rel);
+  if (declared.length > 0) return declared.sort((a, b) => a.localeCompare(b));
+  for (const name of ['index.ts', 'index.js']) {
+    if (existsSync(join(dir, name))) return [name];
+  }
+  return [];
+}
+
+/**
+ * Скиллы внутри одного каталога — порт `collectSkillEntries` (`package-manager.js:222-288`):
+ * каталог с `SKILL.md` — предмет (рекурсия вглубь останавливается), иначе вложенные
+ * каталоги; `.md` файлы предмет только на верхнем уровне корня (`mode === "pi"`).
+ */
+function collectSkillItems(dir: string, rel: string, out: string[], depth: number): void {
+  if (depth > 8) return;
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
-    return false;
+    return;
   }
-  for (const name of names) {
-    if (name.startsWith('.') || name === 'node_modules') continue;
+  if (names.includes('SKILL.md') && isFile(join(dir, 'SKILL.md'))) {
+    if (rel !== '') out.push(rel);
+    return;
+  }
+  for (const name of names.filter((n) => !n.startsWith('.') && n !== 'node_modules').sort((a, b) => a.localeCompare(b))) {
     const child = join(dir, name);
-    if (isDir(child) && hasSkillFile(child, depth + 1)) return true;
+    if (isDir(child)) collectSkillItems(child, rel === '' ? name : `${rel}/${name}`, out, depth + 1);
   }
-  return false;
 }
 
 /**
- * Предметы артефактного корня — верхний уровень каталога, как их находит автообход pi:
- * расширения — `.ts`/`.js` и каталоги с манифестом или `index.*`; скиллы — каталоги со
- * `SKILL.md` и `.md` файлы верхнего уровня; промпты и агенты — `.md`; темы — `.json`.
- * Вложенные деревья скиллов остаются одним предметом верхнего уровня (так их видит список;
- * снять вложенный файл можно записью относительно самого файла).
+ * Предметы артефактного корня — Пути, которые матчит pi, а не имена верхнего уровня:
+ * расширения — `.ts`/`.js` файлы и файлы каталога-расширения (`pkg/index.ts`);
+ * скиллы — каталоги, где прямо лежит `SKILL.md` (вложенность включается: `a/b`), плюс
+ * `.md` файлы верхнего уровня; промпты и агенты — `.md` верхнего уровня; темы — `.json`.
+ * Запись снятия обязана совпасть с путём найденного pi файла
+ * (`matchesAnyExactPattern`, `package-manager.js:542-559`): `-extensions/pkg` к
+ * `extensions/pkg/index.ts` не относится и молча ничего не снимает.
  */
 export function artifactItems(dir: string, root: ArtifactRoot): string[] {
   if (!isDir(dir)) return [];
@@ -206,13 +264,14 @@ export function artifactItems(dir: string, root: ArtifactRoot): string[] {
   for (const name of names) {
     const path = join(dir, name);
     const file = isFile(path);
-    const dirHere = isDir(path);
     switch (root) {
       case 'extensions':
-        if ((file && (name.endsWith('.ts') || name.endsWith('.js'))) || (dirHere && isExtensionDir(path))) out.push(name);
+        if (file && (name.endsWith('.ts') || name.endsWith('.js'))) out.push(name);
+        else if (!file) out.push(...extensionEntryFiles(path).map((f) => `${name}/${f}`));
         break;
       case 'skills':
-        if ((dirHere && hasSkillFile(path)) || (file && name.endsWith('.md'))) out.push(name);
+        if (file && name.endsWith('.md')) out.push(name);
+        else if (!file) collectSkillItems(path, name, out, 0);
         break;
       case 'prompts':
       case 'agents':

@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  addEntry, artifactItems, artifactRel, compositionOf, disableEntry, itemDisabled, itemEnabled,
-  matchesExact, outsideEntries, parseEntry, setItemMark,
+  addEntry, artifactFilePath, artifactItems, artifactRel, compositionOf, coversItem, disableEntry,
+  itemDisabled, itemEnabled, itemTopLevel, matchesExact, outsideEntries, parseEntry, setItemMark,
 } from '../src/artifacts.js';
 
 const dirs: string[] = [];
@@ -103,6 +103,8 @@ test('artifactItems: предметы каждого корня по прави�
   file(join(dir, 'extensions', 'notes.md'));
   file(join(dir, 'extensions', 'pkg', 'index.ts'));
   file(join(dir, 'extensions', 'plain', 'thing.ts'));    // каталог без index/манифеста — не предмет
+  file(join(dir, 'extensions', 'declared', 'package.json'), JSON.stringify({ name: 'declared', pi: { extensions: ['lib/main.js'] } }));
+  file(join(dir, 'extensions', 'declared', 'lib', 'main.js'));
   file(join(dir, 'skills', 'skill-a', 'SKILL.md'));
   file(join(dir, 'skills', 'deep', 'inner', 'SKILL.md'));
   file(join(dir, 'skills', 'loose.md'));
@@ -112,10 +114,34 @@ test('artifactItems: предметы каждого корня по прави�
   file(join(dir, 'themes', 'notes.md'));
   file(join(dir, 'agents', 'reviewer.md'));
   file(join(dir, '.hidden', 'SKILL.md'));
-  assert.deepEqual(artifactItems(join(dir, 'extensions'), 'extensions'), ['one.ts', 'pkg', 'two.js']);
-  assert.deepEqual(artifactItems(join(dir, 'skills'), 'skills'), ['deep', 'loose.md', 'skill-a']);
+  // Пути — те, что матчит pi: файл каталога-расширения, каталог скилла прямо там, где `SKILL.md`
+  assert.deepEqual(artifactItems(join(dir, 'extensions'), 'extensions'),
+    ['declared/lib/main.js', 'one.ts', 'pkg/index.ts', 'two.js']);
+  assert.deepEqual(artifactItems(join(dir, 'skills'), 'skills'), ['deep/inner', 'loose.md', 'skill-a']);
   assert.deepEqual(artifactItems(join(dir, 'prompts'), 'prompts'), ['deploy.md']);
   assert.deepEqual(artifactItems(join(dir, 'themes'), 'themes'), ['dark.json']);
   assert.deepEqual(artifactItems(join(dir, 'agents'), 'agents'), ['reviewer.md']);
   assert.deepEqual(artifactItems(join(dir, 'нет-такого-каталога'), 'skills'), []);
+});
+
+test('artifactItems: вложенный каталог скилла — предмет глубже верхнего уровня, `SKILL.md` внутри', () => {
+  const dir = tmpDir();
+  file(join(dir, 'skills', 'nested', 'inner', 'SKILL.md'));      // pi: skills/nested/inner/SKILL.md
+  file(join(dir, 'skills', 'nested', 'readme.md'));             // сам по себе предмет не создаёт
+  file(join(dir, 'skills', 'top', 'SKILL.md'));
+  assert.deepEqual(artifactItems(join(dir, 'skills'), 'skills'), ['nested/inner', 'top']);
+  // снятие обязано смотреть на каталог, где лежит `SKILL.md`: правило `-…/SKILL.md` → parent
+  assert.equal(disableEntry('skills', 'nested/inner'), '-skills/nested/inner');
+  assert.equal(artifactFilePath(dir, 'skills', 'nested/inner'), join(dir, 'skills', 'nested', 'inner', 'SKILL.md'));
+});
+
+test('состав: отметка верхнего уровня покрывает вложенные предметы корня', () => {
+  assert.deepEqual(compositionOf('skills', ['nested/inner', 'top'], new Set(['nested'])), ['-skills/top'],
+    'отметка `nested` покрывает `nested/inner`, остальные предметы сняты');
+  assert.deepEqual(compositionOf('extensions', ['one.ts', 'pkg/index.ts'], new Set(['pkg'])), ['-extensions/one.ts']);
+  assert.equal(itemTopLevel('nested/inner'), 'nested');
+  const storeItems = ['pkg/index.ts', 'nested/inner', 'one.ts'];
+  assert.equal(coversItem(storeItems, 'pkg'), true);
+  assert.equal(coversItem(storeItems, 'nested'), true);
+  assert.equal(coversItem(storeItems, 'other'), false);
 });

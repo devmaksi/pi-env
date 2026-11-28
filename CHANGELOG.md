@@ -117,22 +117,33 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
 - **Visibility is kept by pi's own composition entries, not by copies.** pi treats an item of an
   artifact root as visible when none of that root's settings entries match its path, and an entry
   resolves relative to the agent directory. So an environment that enabled the store keeps its
-  previous set with `-skills/foo` style entries written by pi-env (`disableEntry`), and never with
-  store-absolute ones — an absolute path of another root never matches, and the shared artifact
-  would stay visible. On enable pi-env snapshots what the environment had, and on save the marks
-  of the form become entries (`compositionOf`). Only `+path`/`-path` are emitted: pi-env does not
-  write `!pattern` and does not read object entries of `settings.<root>`.
+  previous set with entries written by pi-env (`disableEntry`), and never with store-absolute
+  ones — an absolute path of another root never matches, and the shared artifact would stay
+  visible. The entry names an item the way pi *matches* it, not the top-level directory:
+  `artifactItems` returns the entry file of a directory extension (`extensions/pkg/index.ts`, per
+  pi's `resolveExtensionEntries`) and the directory that directly holds `SKILL.md` for a skill
+  (`skills/nested/inner` for a nested skill, per `collectSkillEntries`) — a plain
+  `-extensions/pkg` or `-skills/nested` matches nothing and silently leaves the shared artifact
+  enabled. A picker mark may name the top level, so selection is compared by item path and by top
+  level (`compositionOf`, `coversItem`), and a mark that came from the shared catalog is saved
+  verbatim instead of being folded into a directory name. On enable pi-env snapshots what the
+  environment had, and on save the marks of the form become entries. Only `+path`/`-path` are
+  emitted: pi-env does not write `!pattern` and does not read object entries of `settings.<root>`.
 - **An artifact that is in the shared store but was not in this environment does not appear on
   its own.** After an environment's content moves in, every other linked agent (the main agent
-  included) gets a disable entry for the newly moved items (`markAddedForOthers`); a completed
-  partial link does not rewrite the entries of roots that were already linked, so the repeat is
-  idempotent.
-- **A busy artifact name is never overwritten.** While the store already has that root, a second
-  environment merges item by item: free names move into the store, occupied ones stay untouched and
-  the copy goes to `<store>/<root>.from-<env>-<ms>`, and the environment is marked `⚠` with the list
-  (`EnvDetails.artifactConflicts`, `storeRootConflicts`, `envs.problem.artifact`). The whole
-  directory move (the first enable) stays intact for artifact roots, so an enabled environment
-  never receives a foreign artifact as a "own" file.
+  included) gets a disable entry for the newly moved items (`markAddedForOthers`) — and only for
+  the items that really moved (`RootMover.moved`): marking an item whose name was taken would
+  remove that item from its owner. A completed partial link does not rewrite the entries of roots
+  that were already linked, so the repeat is idempotent.
+- **A busy artifact name is never overwritten, and nobody silently sees someone else's file.**
+  While the store already has that root, a second environment merges item by item: free names move
+  into the store, occupied ones stay untouched and the copy goes to
+  `<store>/<root>.from-<env>-<ms>`, and the environment is marked `⚠` with the list
+  (`EnvDetails.artifactConflicts`, `storeRootConflicts`, `envs.problem.artifact`). The owner of the
+  name keeps seeing its own item; the environment that lost the name gets a disable entry for it,
+  because under that name the shared catalog now holds a foreign file while its own copy is in the
+  snapshot. The whole directory move (the first enable) stays intact for artifact roots, so an
+  enabled environment never receives a foreign artifact as an "own" file.
 - Tests: `test/artifacts.test.ts` (entry parsing, pi's matching semantics, item detection per root,
   `compositionOf`, ordinary `+path` entries are preserved), `test/store.test.ts` (seven roots on
   enable/repair/disable, `mergeRootContents` conflict and snapshot, `storeRootConflicts`),

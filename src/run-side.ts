@@ -12,7 +12,7 @@ import {
   ARTIFACT_ROOTS, isArtifactRoot, mergeStoreRegistry, mergeRootContents, rootLinkState, storePackagesRoot,
   storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
-import { artifactItems, disableEntry, outsideEntries } from './artifacts.js';
+import { artifactItems, disableEntry, itemTopLevel, outsideEntries } from './artifacts.js';
 import { t } from './i18n.js';
 import { reducer, makeCtx, storeEnableIntent, storeSummaryOf } from './state.js';
 import { buildCreateRequest } from './pi-actions.js';
@@ -450,11 +450,22 @@ function storeOperation(loop: Loop, names: string[]): void {
  * каталог, занятые имена НЕ перезаписываются, а уходят в снимок и попадают в `conflicts`
  * (имена вида `skills/foo`) для сообщения и `⚠` в списке окружений.
  */
+interface RootMover {
+  move: (root: StoreRoot) => StoreResult;
+  undo: (root: StoreRoot) => void;
+  /** Что реально уехало в общий каталог: `'whole'` — каталог целиком, иначе имена верхнего уровня. */
+  moved: Map<StoreRoot, string[] | 'whole'>;
+  /** Имена верхнего уровня, которые НЕ переехали: в хранилище под ними чужой файл, своё — в снимке. */
+  conflicted: Map<StoreRoot, string[]>;
+}
+
 function rootsOwn(
   envDir: string, envName: string, storeDir: string, now: number, lang: string, conflicts: string[],
-): { move: (root: StoreRoot) => StoreResult; undo: (root: StoreRoot) => void } {
+): RootMover {
   const snapshots = new Map<StoreRoot, string>();
   const merged = new Map<StoreRoot, string[]>();
+  const moved = new Map<StoreRoot, string[] | 'whole'>();
+  const conflicted = new Map<StoreRoot, string[]>();
   return {
     move: (root) => {
       const from = envRootDir(envDir, root);
@@ -472,6 +483,8 @@ function rootsOwn(
         const r = mergeRootContents(envDir, storeDir, root, envName, now);
         if (!r.ok) return { ok: false, error: t(lang, 'err.link-root') };
         merged.set(root, r.merged.moved);
+        moved.set(root, r.merged.moved);
+        if (r.merged.conflicts.length > 0) conflicted.set(root, r.merged.conflicts);
         for (const item of r.merged.conflicts) conflicts.push(`${root}/${item}`);
         return { ok: true };
       }
@@ -481,6 +494,8 @@ function rootsOwn(
         if (!busy) rmSync(target, { recursive: true, force: true }); // пустая папка освобождает место под переезд
         renameSync(from, dest);
         snapshots.set(root, dest);
+        if (!busy) moved.set(root, 'whole');            // переехало всё своё — конфликта нет
+        else moved.set(root, []);                       // лишняя копия уехала в снимок, общего не тронули
       } catch {
         return { ok: false, error: t(lang, 'err.link-root') };
       }
@@ -497,13 +512,13 @@ function rootsOwn(
         }
         return;
       }
-      const moved = merged.get(root);
-      if (moved === undefined) return;
+      const movedNames = merged.get(root);
+      if (movedNames === undefined) return;
       // Откат слияния: переехавшие предметы возвращаются в каталог окружения,
       // занявшие имя копии остаются в снимке хранилища (они видны как `⚠`).
       try {
         mkdirSync(envRootDir(envDir, root), { recursive: true });
-        for (const item of moved) {
+        for (const item of movedNames) {
           const into = join(storePackagesRoot(storeDir, root), item);
           if (existsSync(into)) renameSync(into, join(envRootDir(envDir, root), item));
         }
@@ -512,6 +527,8 @@ function rootsOwn(
         /* предмет остался в хранилище — симлинк снят, потеря невозможна */
       }
     },
+    moved,
+    conflicted,
   };
 }
 
@@ -529,12 +546,37 @@ function enableAgentRoots(
   // включение (достройка после сбоя) стёрло бы отметки и открыло окружению всё общее.
   const targets = ARTIFACT_ROOTS.filter((root) => rootLinkState(dir, store, root) !== 'linked');
   const own = ownArtifactItems(dir, targets);
-  const res = enableStoreRoots(dir, store, STORE_ROOTS, lang, rootsOwn(dir, name, store, now, lang, conflicts));
+  const mover = rootsOwn(dir, name, store, now, lang, conflicts);
+  const res = enableStoreRoots(dir, store, STORE_ROOTS, lang, mover);
   if (res.ok) {
-    applyArtifactMarks(dir, store, own, targets, lang, notes);
-    markAddedForOthers(store, own, others.filter((other) => other !== dir), lang, notes);
+    // Отметки ставятся по реальным переездам этого агента: предмет, который не переехал
+    // (имя занято чужим), в общем каталоге не его, и снимать его у других (то есть у владельца)
+    // нельзя.
+    applyArtifactMarks(dir, store, own, targets, mover.conflicted, lang, notes);
+    markAddedForOthers(store, movedItems(own, mover), others.filter((other) => other !== dir), lang, notes);
   }
   return res;
+}
+
+/**
+ * Предметы, которые этот агент действительно принёс в общий каталог: при переезде каталога
+ * целиком — все его предметы, при слиянии — только переехавшие поимённо. Занятое имя
+ * (`mover.conflicted`) сюда не входит: оно осталось в снимке, а в хранилище под ним чужой файл.
+ */
+function movedItems(
+  own: Partial<Record<ArtifactRoot, string[]>>, mover: RootMover,
+): Partial<Record<ArtifactRoot, string[]>> {
+  const out: Partial<Record<ArtifactRoot, string[]>> = {};
+  for (const root of ARTIFACT_ROOTS) {
+    const ownList = own[root] ?? [];
+    const moved = mover.moved.get(root);
+    if (moved === 'whole') out[root] = ownList;
+    else if (Array.isArray(moved)) {
+      const tops = new Set(moved);
+      out[root] = ownList.filter((item) => tops.has(itemTopLevel(item)));
+    } else out[root] = [];
+  }
+  return out;
 }
 
 /** Предметы артефактных корней окружения (его собственные файлы, до переезда). */
@@ -552,7 +594,7 @@ function ownArtifactItems(dir: string, roots: readonly ArtifactRoot[]): Partial<
  */
 function applyArtifactMarks(
   dir: string, store: string, own: Partial<Record<ArtifactRoot, string[]>>, targets: readonly ArtifactRoot[],
-  lang: string, notes: string[],
+  conflicted: Map<StoreRoot, string[]>, lang: string, notes: string[],
 ): void {
   const patch: Record<string, unknown> = {};
   const unset: string[] = [];
@@ -560,7 +602,12 @@ function applyArtifactMarks(
     if (rootLinkState(dir, store, root) !== 'linked') continue;
     const items = artifactItems(join(store, root), root);
     const had = new Set(own[root] ?? []);
-    const entries = items.filter((item) => !had.has(item)).map((item) => disableEntry(root, item));
+    // Занятое имя: свой предмет уехал в снимок, а в общем каталоге под этим именем лежит чужой
+    // файл. Оставить его видимым означало бы молча подменить артефакт окружения.
+    const taken = new Set(conflicted.get(root) ?? []);
+    const entries = items
+      .filter((item) => !had.has(item) || taken.has(itemTopLevel(item)))
+      .map((item) => disableEntry(root, item));
     entries.push(...outsideEntries(settingsListOf(dir, root), root, store, items));
     if (entries.length > 0) patch[root] = entries;
     else unset.push(root);
@@ -582,16 +629,15 @@ function applyArtifactMarks(
  * к ним только дописываются недостающие снятия.
  */
 function markAddedForOthers(
-  store: string, own: Partial<Record<ArtifactRoot, string[]>>, others: readonly string[], lang: string, notes: string[],
+  store: string, added: Partial<Record<ArtifactRoot, string[]>>, others: readonly string[], lang: string, notes: string[],
 ): void {
   for (const other of others) {
     const patch: Record<string, unknown> = {};
     for (const root of ARTIFACT_ROOTS) {
       if (rootLinkState(other, store, root) !== 'linked') continue;
-      const added = (own[root] ?? []).filter((item) => existsSync(join(store, root, item)));
-      if (added.length === 0) continue;
+      if ((added[root] ?? []).length === 0) continue;
       const entries = settingsListOf(other, root);
-      for (const item of added) {
+      for (const item of added[root] ?? []) {
         const off = disableEntry(root, item);
         if (!entries.includes(off)) entries.push(off);
       }
