@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { withShutdown } from './shutdown.js';
 import {
-  packageConflicts, pkgIdentity, realEnvNames, storeRegistryGaps,
+  packageConflicts, pkgIdentity, realEnvNames, storeOrphanNames, storeRegistryGaps,
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache } from './env-cache.js';
@@ -102,6 +102,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   // разрешения конфликта: конфликта в снимке уже нет, и вход `S` выбора победителя
   // был бы слепым — поэтому `S` без конфликта на строке открывает приведение реестра.
   let storeGaps: RegistryGap[] = [];
+  // Осиротевшие объявления реестра живут в снимке `AppState.storeOrphans` (пересчёт —
+  // `readStoreOrphans`): по нему и пометки `⚠` в списке, и сводка, и строка
+  // «Убрать осиротевшие пакеты (N)». Своего списка в слое отрисовки нет: два разных
+  // списка разошлись бы на экране.
   // Объявления реестра `<store>/settings.json` целиком — по ним суб-экраны `resolve`/`gap`
   // показывают, что сейчас стоит в хранилище и что из него уйдёт (`doResolveConflict`
   // отбирает проигравших тем же фильтром).
@@ -201,7 +205,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   // Разрывы читаются по снимку и журналу,
   // поэтому после создания кэша и журнала.
   storeGaps = readStoreGaps();
-  state = { ...state, storeGaps, storeRegistry };
+  state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans() };
 
   function load(): { envs: Environment[]; status: string | null } {
     const scanned = cache.get().envs;
@@ -260,6 +264,11 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     return registry === null ? [] : storeRegistryGaps(load().envs, registry);
   }
 
+  /** Осиротевшие объявления реестра по свежему снимку окружений (список уже перечитан). */
+  function readStoreOrphans(envs: Environment[] = load().envs): string[] {
+    return storeOrphanNames(envs, storePackages.map((p) => p.source));
+  }
+
   /**
    * Перечитывает каталог main-агента (формы, MCP) и реестр общего хранилища
    * (вкладка «Расширения»); при ошибке соответствующий список остаётся старый.
@@ -278,7 +287,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     }
     storeGaps = readStoreGaps();
     state = {
-      ...state, catalog, storePackages, storeGaps, storeRegistry,
+      ...state, catalog, storePackages, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(),
       storeNpmRoot: storeRootExists(storeDir, 'npm'),
     };
   }
@@ -359,6 +368,41 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
       }
     }
     reloadCatalog();
+    void checkUpdates(storeDir, 'main');
+    repaint();
+  }
+
+  /**
+   * Чистка осиротевших объявлений реестра одним действием: `pi remove` по очереди (одна
+   * команда в общее хранилище — замок `src/oplock.ts`, параллельные спорили бы за манифест).
+   * Провал или отмена одного останавливает очередь: остаток остаётся осиротевшим, то есть
+   * видимым (`⚠`, строка с новым N), поэтому повтор операции идемпотентен — ровно как у
+   * докадки реестра (`doStoreInstallSources`).
+   */
+  async function doRemoveOrphans(sources: string[]): Promise<void> {
+    const lang = state.language;
+    let done = 0;
+    let failed: string | null = null;
+    let reason = '';
+    for (const source of sources) {
+      if (state.ext !== null) state = { ...state, ext: { ...state.ext, removing: source } };
+      repaint();
+      const got = await storeLock.attempt(storeDir, () => startOp((signal) => piRemove(storeDir, source, signal, runCmdFn), 'busy'));
+      if (!got.ran) break; // хранилище занято — в статусе уже «store-busy», очередь не лезет
+      const r = got.value;
+      if (!r.ok) {
+        failed = source;
+        reason = cmdFailureText(r, lang, 'status.remove-error', source);
+        break;
+      }
+      done++;
+    }
+    // Каталог перечитывается всегда: снятые объявления обязаны исчезнуть из списка, даже
+    // когда очередь остановилась на середине.
+    reloadCatalog();
+    if (failed !== null) statusMsg = t(lang, 'status.orphans-partial', { done, n: sources.length }) + ': ' + reason;
+    else if (done > 0) statusMsg = t(lang, 'status.orphans-removed', { n: done });
+    state = reducer(state, { type: 'remove-result', ok: failed === null, message: statusMsg ?? '' }, rctx());
     void checkUpdates(storeDir, 'main');
     repaint();
   }
@@ -579,6 +623,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     doInstall: (dir, source, envName) => { void doInstall(dir, source, envName); },
     doResolveConflict: (name, winner, mode) => { void doResolveConflict(name, winner, mode); },
     storeInstallSources: (sources) => { void doStoreInstallSources(sources); },
+    doRemoveOrphans: (sources) => { void doRemoveOrphans(sources); },
     doMcpAdd: (dir, form, scope) => { void doMcpAdd(dir, form, scope); },
     doMcpCheck: (dir, scope) => { void doMcpCheck(dir, scope); },
     cancelBusy: () => cancelBusy(),
@@ -596,6 +641,11 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     const prevRecheckMcp = state.recheckMcp;
     const prevLang = state.language;
     const { envs } = load();
+    // Осиротевшие пересчитываются на каждое действие, а не только после pi-команд: окружение
+    // могло уехать в корзину или снять отметку пакетов — его пакеты осиротели без внешней
+    // команды. Строка чистки, сводка и пометки `⚠` обязаны видеть одно и то же значение.
+    const orphans = readStoreOrphans(envs);
+    if (!sameSources(state.storeOrphans, orphans)) state = { ...state, storeOrphans: orphans };
     const rows = envRows(envs);
     const names = realNames(envs);
     const tnames = trashNames();

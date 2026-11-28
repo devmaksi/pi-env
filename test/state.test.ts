@@ -13,7 +13,7 @@ const envs = (n: number) => Array.from({ length: n }, (_, i) => `env${i}`);
 test('initialState', () => {
   assert.deepEqual(initialState(), {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   });
 });
 
@@ -21,6 +21,10 @@ test('listLength', () => {
   assert.equal(listLength('envs', 3), 5); // окружения + «Создать» + «Корзина»
   assert.equal(listLength('extensions', 0, 3), 5);
   assert.equal(listLength('extensions', 0), 2);
+  // Строка «Убрать осиротевшие пакеты» — только когда осиротевшие есть: без неё курсор
+  // не доезжает до несуществующей кнопки, с ней — доезжает.
+  assert.equal(listLength('extensions', 0, 3, 0, { ...initialState(), storeOrphans: ['npm:x'] }), 6);
+  assert.equal(listLength('extensions', 0, 3, 0, { ...initialState(), storeOrphans: [] }), 5);
   assert.equal(listLength('settings', 0), SETTINGS_COUNT);
   assert.equal(SETTINGS_COUNT, 5);
   assert.equal(LANGUAGE_ROW, 4);

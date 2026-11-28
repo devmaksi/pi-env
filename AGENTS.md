@@ -117,6 +117,28 @@
   («Осиротевших пакетов: N», есть и когда выбрана строка «Обновить все» — иначе эти пакеты
   обновляются вхолостую), а подтверждение `X` вместо пустого списка `ext.store.used-by` печатает
   `ext.store.orphan-unused`. Убирается пакет тем же `X` → `pi remove` в каталог хранилища.
+- Одна чистка осиротевших вместо N циклов «X → Enter»: под кнопками вкладки строка
+  `btn.purge-orphans` («Убрать осиротевшие пакеты (N)»), и только когда N > 0 (её держит
+  `listLength`, читая `AppState.storeOrphans`, поэтому ↓ доезжает до неё ровно тогда, когда она
+  есть). Enter — суб-экран `confirm-orphans` (`busy.purge-confirm`, в инфо-панели и на самом экране —
+  список убираемых имён), повторный Enter — `removing-orphans`, Esc отменяет и там и там.
+  Очередь — `doRemoveOrphans` в `src/run.ts`: последовательные `pi remove` в `<store>` под замком
+  хранилища (та же сериализация, что у докадки реестра `storeInstallSources`: два npm портят общий
+  манифест), в процессе экран говорит, на каком объявлении очередь стоит (`busy.removing-orphans`,
+  `{name}` = `ExtState.removing`), Esc снимает процесс (`PROCESS_VIEWS.ext`), итог —
+  `status.orphans-removed` либо `status.orphans-partial` + причина `cmdFailureText`. Провал или
+  отмена одного останавливает очередь: остаток остаётся осиротевшим, то есть видимым (`⚠`, строка
+  с новым N), поэтому повтор идемпотентен. Убираемый набор фиксируется на Enter в `ExtState.purge`
+  (снимок мог пересчитаться, пока открыт экран подтверждения: очередь обязана убрать ровно то,
+  что показано).
+- Осиротевшие считаются РОВНО ОДИН раз за действие и живут в снимке `AppState.storeOrphans`
+  (строки-объявления реестра, которые не объявил ни один агент): из него помечены строки списка
+  (`⚠ 0 окр.`), сводка `ext.store.orphans`, наличие строки чистки и Enter по ней. Пересчёт — в
+  `applyKey` (`readStoreOrphans`) и в `reloadCatalog`: осиротевание появляется и без внешней
+  команды (окружение уехало в корзину, снята отметка пакетов). Собственное вычисление в
+  `src/sections.ts` (`storeOrphanNames(ctx.envs, …)`) вернуло бы два разных списка: счётчик
+  строки чистки разошёлся бы с пометками `⚠` — тот же класс дефекта, что уже ловили на индексах
+  списка окружений; связь «скан → снимок → кадр» держит сквозной тест `app-store.test.ts`.
 - Объявление реестра без файлов пакета (`listRegistryPackages` в `src/catalog.ts`, а не
   `loadCatalog(store).packages`: `listPackages` пропускает объявление, у которого нет каталога в
   `<store>/npm/node_modules` или `package.json`). Правило: у каждого **строкового** объявления
@@ -422,7 +444,8 @@
   `readDetails` — каталог хранилища, `EnvDetails.rootLinks`/`missingPackages`, чистые
   `packageConflicts(envs)` (тип `PackageConflict`), `conflictSources(conflict)` (уникальные источники
   группы с окружениями — варианты суб-экрана `S`), `storePackageUsage(envs, source)` и
-  `storeOrphanNames(envs, sources)` (оба сравнивают по идентичности объявления),
+  `storeOrphanNames(envs, sources)` (оба сравнивают по идентичности объявления;
+  результат живёт в снимке `AppState.storeOrphans`, а не пересчитывается в слоях),
   `storeRegistryGaps(envs, registry)`/`RegistryGap` (разрыв реестра: окружения согласны, реестра нет),
   `foreignSources(identity, sources)` (объявления группы, чья идентичность ≠ идентичности группы:
   по меркам pi это разные пакеты — маркер «это разные пакеты» на суб-экране выбора и в инфо-панели
@@ -530,7 +553,9 @@
   `<store>/settings.json` целиком — по ним суб-экран `resolve` показывает, что в хранилище
   стоит сейчас и что из него уйдёт; `listRegistryPackages` для этого не годится: `git:`- и
   `path:`-объявления без файлов пакета в список не входят), `ext`,
-  `mcp`, `trash`, `clone`, `opSeconds`), `Action` (`clone-start`/`clone-result`),
+  `mcp`, `trash`, `clone`, `opSeconds`, `storeOrphans` — осиротевшие объявления реестра,
+  единственный источник для пометок `⚠`, сводки, строки «Убрать осиротевшие пакеты (N)» и её
+  учёта в `listLength`), `Action` (`clone-start`/`clone-result`),
   `ReducerCtx` (`envNames` — строки списка окружений целиком, с основной записью: по ним живут
   курсор/`listLength`/Enter; `realNames` + `realNamesOf` — имена обычных окружений для уникальности;
   `trashNames`, `twoColumns`),
@@ -554,7 +579,10 @@
   (views `install`/`installing`, `check`/`latest`, `mcp`/`mcp-op`/
   `mcp-submitting`/`mcp-confirm-remove`) (чистые)
 - `src/state-ext.ts` — `ExtState`/`freshExt` вкладки «Расширения» (каталог,
-  установка, обновление, удаление; `query` — поиск; `resolve`/`resolving` — выбор источника-победителя
+  установка, обновление, удаление; `query` — поиск; `purge` — список убираемых осиротевших
+  (объявления реестра), `confirm-orphans`/`removing-orphans` — подтверждение и процесс чистки; `confirm-orphans`/`removing-orphans` —
+  подтверждение и процесс чистки осиротевших, список убираемых — `ExtState.purge`, он
+  фиксируется на Enter; `resolve`/`resolving` — выбор источника-победителя
   и процесс приведения хранилища, поля `conflictName`/`resolving`; `gap` — суб-экран
   приведения реестра, `extGap` ведёт курсор по `ctx.gaps`; `confirm` — шаг подтверждения перед
   `resolving`: первый Enter на `resolve`/`gap` только ставит отметку, второй запускает операцию,
@@ -576,8 +604,10 @@
   (настройки приложения в `<root>/.pi-env.json`)
 - `src/run.ts` — цикл приложения: `applyKey` (reducer + снимок `PrevSnap`,
   сохранение настроек), обёртки команд (`checkUpdates`, `doUpdateAll`,
-  `doUpdateOne`, `doRemove`, `doInstall`, `doResolveConflict(name, winner, mode)` — mode
-  `'conflict'`/`'store'`, `readStoreGaps`, `doMcpAdd`, `loadPackageCatalog`)
+  `doUpdateOne`, `doRemove`, `doRemoveOrphans(sources)` — очередь `pi remove` по осиротевшим,
+  `doInstall`, `doResolveConflict(name, winner, mode)` — mode
+  `'conflict'`/`'store'`, `readStoreGaps`, `readStoreOrphans` (снимок `storeOrphans` пересчитывается
+  в `applyKey` и `reloadCatalog`), `doMcpAdd`, `loadPackageCatalog`)
   поверх `pi-actions.ts`/`cmd.ts`, объект `Loop` для побочных эффектов
   (`prevFrame` + `paintFrame` — дифф-репок; `makeProgressPainter`/`PROGRESS_THROTTLE_MS` — throttle прогресса каталога; `cache` — снимок окружений из `env-cache.ts`, `startOp`/`cancelBusy`/`cancelAll` — отмена процессов, `opTicker` — секунды, `Loop` отдаёт `invalidate`/`trashNames`;
   `envRows` — строки списка окружений для курсора, `realNames` — имена для уникальности)
@@ -597,7 +627,9 @@
   `buildCreateRequest` (CreateState → `CreateRequest`) (чистые сборки, тонкие
   обёртки spawn)
 - `src/run-side.ts` — `runSideEffects(loop, envs, prev)`: хуки переходов
-  (`hooksCreate`/`hooksExt`/`hooksMcp`/`hooksMcpCheck`/`hooksTrash`, recheck вкладок «Расширения» и «MCP»),
+  (`hooksCreate`/`hooksExt`/`hooksMcp`/`hooksMcpCheck`/`hooksTrash`, recheck вкладок «Расширения» и «MCP»;
+  `hooksExt` по переходу `confirm-orphans` → `removing-orphans` зовёт `doRemoveOrphans` — ровно
+  один раз за подтверждение, а не на каждом репаке процесса),
   sync-копирование/удаление MCP (`copyMcpEntry`/`removeMcpEntry`),
   `doSubmit`/`doRun` (create.js, launchPi) и `doDelete` — окружение переносится
   в корзину (`moveToTrash`), не `rm -rf`; каждая мутация зовёт `loop.invalidate()` (кэш снимка),
@@ -629,13 +661,19 @@
   `state-ext.test.ts` — машина вкладки «Расширения» для `S`: суб-экран только на пакете с
   конфликтом (ключ строки — идентичность её источника реестра), цикл ↑↓ по уникальным источникам,
   Enter → `resolving` с выбранным источником, `resolve-result` закрывает экран процесса,
-  `busyProcessView` различает `resolve` (не процесс) и `resolving` (процесс),
+  `busyProcessView` различает `resolve` (не процесс) и `resolving` (процесс); там же чистка
+  осиротевших: ↓ доезжает до строки чистки только при `storeOrphans` (и не доезжает без них),
+  Enter → `confirm-orphans` со списком в `purge` (список фиксируется, а не пересчитывается),
+  Enter дважды → `removing-orphans` (`busyProcessView` = `true`, Esc его не закрывает),
+  `remove-result` закрывает экран,
   `render-ext.test.ts` — вкладка «Расширения» как реестр хранилища (счётчик «N окр.», конфликт,
-  осиротевший пакет — `⚠` у счётчика, сводка, подсказка убрать из реестра, — пустое хранилище,
+  осиротевший пакет — `⚠` у счётчика, сводка, подсказка убрать из реестра, строка
+  «Убрать осиротевшие пакеты (N)» + её подтверждение и процесс, — пустое хранилище,
   инвариант кадра); `render-store.test.ts` — агрегат строки «Хранилище»
   (`store.linked|partial|broken|off`); `app-store.test.ts` — сквозной `run()`: операции вкладки
   идут в каталог хранилища (`PI_CODING_AGENT_DIR=<store>`), осиротевший пакет помечен и `X`
-  отправляет `pi remove` в хранилище; `app-main-row.test.ts` — первое
+  отправляет `pi remove` в хранилище; строка чистки убирает всех очередью из двух
+  `pi remove` в `<store>`, а провал второго останавливает очередь (`status.orphans-partial`); `app-main-row.test.ts` — первое
   включение хранилища подключает и основной агент;
   `cmd.test.ts` — отмена по `AbortSignal`, отличимый таймаут (`cancelled`/`timedOut`/`timeoutMs`),
   `pi-actions.test.ts` — проброс сигнала и тексты `cmdFailureText`, `ticker.test.ts` — цепочка таймеров,
@@ -651,7 +689,8 @@
   окружение вне хранилища разрыва не даёт; scope — часть пакета),
   `run-side.test.ts` — `cancelBusy`, вызовы `invalidate` по мутациям, `storeOperation` и
   `hooksExt` (`resolve` → `resolving` и `gap` → `resolving` — ровно один запуск
-  `doResolveConflict`, второй с `mode: 'store'`)
+  `doResolveConflict`, второй с `mode: 'store'`; `confirm-orphans` → `removing-orphans` —
+  ровно один запуск `doRemoveOrphans`, на репаке процесса — ни одного)
   (включение/выключение хранилища, снимок хранилища для каталога вне `<root>`, корзина файлов),
   `store.test.ts` — путь хранилища, состояния связи, снимки, `link`/`unlink`/`repair`,
   `app-store.test.ts` — сквозной `run()`: `R` чинит битый симлинк, включение хранилища в форме
@@ -749,6 +788,19 @@
   Доноска реестра — последовательные `pi install` (параллельные спорили бы за `package.json` хранилища).
   Выключение пакетных корней — синхронное копирование общего содержимого (`copyRecursive`, это сотни
   МБ), поэтому экран `store-op` может держаться долго; это не дочерний процесс, `Esc` его не снимает.
+- Осиротевшие объявления — ОДИН снимок на все слои: `AppState.storeOrphans` (строки-объявления
+  реестра). Им помечены строки списка, считается сводка `ext.store.orphans`, существует ли строка
+  «Убрать осиротевшие пакеты (N)» (`listLength` читает состояние, поэтому `onUpDown` обязан
+  передавать `state` в `listLength`) и что убирает Enter. Пересчёт — `readStoreOrphans` в `applyKey`
+  (осиротевание появляется и без внешней команды: окружение уехало в корзину) и в `reloadCatalog`.
+  Считайте `storeOrphanNames` в одном месте: своё вычисление в слое отрисовки даёт два разных
+  списка и расхождение счётчика строки с пометками `⚠` — тот же дефект, что уже лечили на
+  `envNames`/`realNames`.
+- Очередь внешних команд в общее хранилище — последовательная и остановимая на первой неудаче
+  (`doStoreInstallSources`, `doRemoveOrphans`): `storeLock.attempt` в цикле, провал/отмена одного —
+  `break`, затем `reloadCatalog` и один `*-result` в reducer, чтобы экран процесса закрылся. Остаток
+  обязан остаться видимым (`⚠`, сводка, строка действия) — тогда повтор операции идемпотентен.
+  Набор, по которому идёт очередь, фиксируется в момент подтверждения (`ExtState.purge`).
 - Разрушительная операция с общим хранилищем обязана спрашивать и показывать жертву:
   суб-экраны `resolve`/`gap` уходят в `resolving` только после второго Enter (`ExtState.confirm`),
   а их инфо-панель до применения перечисляет `ext.conflict.in-store` (что стоит в реестре
@@ -881,7 +933,10 @@
   у которого нет файлов в хранилище, — переустановить объявление (`pi install <source>` в `<store>`;
   `S` на такой строке не работает — своего разрыва реестра у неё нет); в каталоге
   установки — установить пакет; на вкладке «MCP» — открыть форму добавления (строка «＋ Добавить»);
-  в форме добавления MCP Enter — только submit (строка «Добавить»), enum-строки список не открывают
+  в форме добавления MCP Enter — только submit (строка «Добавить»), enum-строки список не открывают;
+  на строке «Убрать осиротевшие пакеты (N)» (есть только при N > 0, под кнопками) — спросить
+  подтверждение со списком убираемых, повторный Enter — очередь `pi remove` в `<store>`;
+  `Esc` отменяет и на подтверждении, и в процессе (там же `⏳ N с` и «Esc — прервать»)
 - C — клонировать выбранное окружение (суб-экран с именем копии; Enter — копировать каталог
   как есть, Esc — отмена); на основной строке — форма создания окружения из основного (дерево
   агентского каталога не копируется); на строках «Создать»/«Корзина», в форме, в суб-экране «Корзина»
@@ -964,6 +1019,10 @@
   инфо-панель до применения показывает `ext.conflict.in-store` / `will-remove` / `will-install`
   (что стоит в `<store>/settings.json`, что уедет и что установится), а объявления с другой
   идентичностью помечены `ext.conflict.foreign` «это разные пакеты» (`foreignSources`).
+- Этап 3 (готов): одна команда «Убрать осиротевшие пакеты (N)» вместо N циклов `X` — строка под
+  кнопками вкладки (есть только при N > 0), одно подтверждение со списком убираемых имён и
+  последовательные `pi remove` в `<store>` под замком хранилища (`doRemoveOrphans`); провал или
+  отмена останавливает очередь, остаток остаётся видимым и повтор идемпотентен.
 - Этап 3 (готов): точка повтора для недоведённого шага в хранилище — `⚠` «В хранилище не
   установлен» и сводка `ext.store.gaps` на вкладке «Расширения», `S` без конфликта открывает
   суб-экран приведения реестра (`view: 'gap'`) и тем же циклом доводит `<store>/settings.json`

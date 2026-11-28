@@ -42,6 +42,7 @@ function makeLoop(initial: AppState, root = '/root', agentDir = '/agent', envs: 
     doInstall: (d, src, env) => { log.push(`doInstall:${d}:${src}:${env}`); },
     doResolveConflict: (name, winner, mode) => { log.push(`doResolveConflict:${name}:${winner}${mode ? ':' + mode : ''}`); },
     storeInstallSources: (srcs) => { log.push('storeInstallSources:' + srcs.join(',')); },
+    doRemoveOrphans: (srcs) => { log.push('doRemoveOrphans:' + srcs.join(',')); },
     doMcpAdd: (d, f, s) => { log.push(`doMcpAdd:${d}:${f.name}:${s}`); },
     doMcpCheck: (d, s) => { log.push(`doMcpCheck:${d}:${s}`); },
     cancelBusy: () => { log.push('cancelBusy'); },
@@ -165,6 +166,29 @@ test('ext: confirm-remove → removing — doRemove в хранилище', asyn
   // `removing` — источник объявления, а не имя из package.json
   const h = await run({ ...initialState(CATALOG), tab: 'extensions', ext: freshExt({ view: 'removing', removing: 'npm:pkg-a' }) }, { tab: 'extensions', ext: freshExt({ view: 'confirm-remove' }) });
   assert.deepEqual(h.log, ['doRemove:/root/.store:npm:pkg-a']);
+});
+
+// Одна чистка осиротевших вместо N циклов «X → Enter»: подтверждение даёт ровно одну
+// заявку на очередь, а список убираемых — снимок, зафиксированный на подтверждении.
+test('ext: confirm-orphans → removing-orphans — одна очередь doRemoveOrphans', async () => {
+  const purge = ['npm:pi-orphan-a', 'npm:pi-orphan-b'];
+  const h = await run(
+    { ...initialState(CATALOG), tab: 'extensions', storeOrphans: purge,
+      ext: freshExt({ view: 'removing-orphans', purge }) },
+    { tab: 'extensions', ext: freshExt({ view: 'confirm-orphans', purge }) },
+  );
+  assert.deepEqual(h.log, ['doRemoveOrphans:npm:pi-orphan-a,npm:pi-orphan-b']);
+});
+
+// Условие по предыдущему экрану, а не по одному факту `view`: иначе очередь
+// перезапускалась бы на каждом репаке уже идущего процесса.
+test('ext: removing-orphans без подтверждения до перехода — очередь не перезапускается', async () => {
+  const purge = ['npm:pi-orphan-a'];
+  const h = await run(
+    { ...initialState(CATALOG), tab: 'extensions', ext: freshExt({ view: 'removing-orphans', purge }) },
+    { tab: 'extensions', ext: freshExt({ view: 'removing-orphans', purge }) },
+  );
+  assert.deepEqual(h.log, []);
 });
 
 test('ext: updating «Обновить все» — doUpdateAll main', async () => {

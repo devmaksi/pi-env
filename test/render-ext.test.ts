@@ -113,7 +113,12 @@ test('подтверждение удаления из хранилища: сп�
 // (окружение в корзине или снята отметка) — вкладка обязана это показать.
 test('осиротевший пакет: ⚠ у счётчика «0 окр.», текст и подсказка в инфо-панели', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = { ...st, storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')], selected: 1 };
+  const state = {
+    ...st,
+    storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')],
+    storeOrphans: ['npm:pi-orphan-ext'],
+    selected: 1,
+  };
   const s = render({ state, envs, width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.usage', { n: 0 })), s);
   assert.ok(s.includes(t('ru', 'ext.store.usage', { n: 1 })), s);
@@ -134,8 +139,15 @@ test('не осиротевший пакет: обычная подсказка 
 
 test('осиротевшие пакеты: сводка есть и когда выбран пакет, и когда выбрана кнопка', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  for (const selected of [0, 1, 2]) {
-    const state = { ...st, storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')], selected };
+  // 2 — «Обновить все», 3 — «Установить», 4 — строка чистки: сводка обязана оставаться и
+  // на кнопке, иначе выбранная строка прятала бы объяснение, зачем она появилась.
+  for (const selected of [0, 1, 2, 3, 4]) {
+    const state = {
+      ...st,
+      storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')],
+      storeOrphans: ['npm:pi-orphan-ext'],
+      selected,
+    };
     const s = render({ state, envs, width: 90, height: 20, ...base });
     assert.ok(s.includes(t('ru', 'ext.store.orphans', { n: 1 })), `selected=${selected}`);
   }
@@ -467,7 +479,12 @@ test('осиротевшее закреплённое объявление: по
     version: '1.2.3', description: null, extensions: [], skills: [],
   };
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = { ...st, storePackages: [pkg('pi-zentui'), pinned], selected: 1 };
+  const state = {
+    ...st,
+    storePackages: [pkg('pi-zentui'), pinned],
+    storeOrphans: ['npm:pi-orphan@1.2.3'],
+    selected: 1,
+  };
   const s = render({ state, envs, width: 110, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.usage', { n: 0 })), s);
   assert.ok(s.includes(t('ru', 'ext.store.orphan')), s);
@@ -507,5 +524,88 @@ test('объявление без файлов: путь в хранилище �
   for (const width of [90, 110, 120]) {
     const s = render({ state, envs, width, height: 20, ...base });
     assert.ok(s.includes('npm/node_modules/pi-gone'), `width=${width}: ${s}`);
+  }
+});
+
+// ─── одна команда «Убрать осиротевшие пакеты (N)» ────────────────────
+
+// Пометка появилась, а чистка осталась ручной: N осиротевших — N циклов `X`. Строка под
+// кнопками обязана называть число и показывать, что именно уйдёт из реестра `<store>`.
+const purgeEnv = (): Environment[] => [env('dev-supo', ['npm:pi-zentui'])];
+const purgeState = (selected: number) => ({
+  ...st,
+  storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext'), pkg('pi-lost-ext')],
+  storeOrphans: ['npm:pi-orphan-ext', 'npm:pi-lost-ext'],
+  selected,
+});
+
+test('строка «Убрать осиротевшие пакеты (N)» под кнопками, с числом и курсором на ней', () => {
+  const s = render({ state: purgeState(5), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes('> ⚠ ' + t('ru', 'btn.purge-orphans', { n: 2 })), s);
+  assert.ok(s.includes(t('ru', 'ext.purge.hint.row')), s);
+  // «Обновить все» и «Установить» остались над ней
+  assert.ok(s.includes(t('ru', 'btn.update-all')), s);
+  assert.ok(s.includes(t('ru', 'btn.install')), s);
+});
+
+test('осиротевших нет — строки чистки нет (кнопка без работы была бы обманкой)', () => {
+  const s = render({
+    state: { ...purgeState(3), storeOrphans: [] }, envs: purgeEnv(), width: 100, height: 20, ...base,
+  });
+  assert.ok(!s.includes(t('ru', 'btn.purge-orphans', { n: 2 })), s);
+  assert.ok(!s.includes(t('ru', 'ext.purge.hint.row')), s);
+});
+
+// Разрушительная операция обязана показать жертву: список имён, а не только счётчик.
+test('инфо-панель строки чистки: что уйдёт из реестра хранилища', () => {
+  const s = render({ state: purgeState(5), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.purge.will-remove', { n: 2 })), s);
+  assert.ok(s.includes('pi-orphan-ext'), s);
+  assert.ok(s.includes('pi-lost-ext'), s);
+});
+
+test('подтверждение чистки: список убираемых и вопрос вместо запуска', () => {
+  const state = {
+    ...purgeState(5),
+    ext: freshExt({ view: 'confirm-orphans', purge: ['npm:pi-orphan-ext', 'npm:pi-lost-ext'] }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'busy.purge-confirm', { n: 2 })), s);
+  assert.ok(s.includes('pi-orphan-ext') && s.includes('pi-lost-ext'), s);
+  assert.ok(s.includes(t('ru', 'hint.confirm')), s);
+  assert.ok(s.includes(t('ru', 'hint.cancel')), s);
+  assert.ok(!s.includes(t('ru', 'busy.removing-orphans', { name: '' })), s);
+});
+
+test('процесс чистки: говорит, на каком объявлении очередь стоит, и снимается Esc', () => {
+  const state = {
+    ...purgeState(5),
+    ext: freshExt({
+      view: 'removing-orphans', purge: ['npm:pi-orphan-ext', 'npm:pi-lost-ext'], removing: 'npm:pi-orphan-ext',
+    }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'busy.removing-orphans', { name: 'npm:pi-orphan-ext' })), s);
+  assert.ok(s.includes(t('ru', 'hint.kill')), s);
+});
+
+// Третья кнопка и её суб-экраны не имеют права сломать построчный дифф.
+test('кадр со строкой чистки и её суб-экранами: ровно height строк фиксированной ширины', () => {
+  const views = [
+    null,
+    freshExt({ view: 'confirm-orphans', purge: ['npm:pi-orphan-ext', 'npm:pi-lost-ext'] }),
+    freshExt({ view: 'removing-orphans', purge: ['npm:pi-orphan-ext', 'npm:pi-lost-ext'], removing: 'npm:pi-lost-ext' }),
+  ];
+  for (const ext of views) {
+    for (const width of [40, 62, 90]) {
+      const s = render({ state: { ...purgeState(5), ext }, envs: purgeEnv(), width, height: 20, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 20, `width=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+      }
+    }
   }
 });

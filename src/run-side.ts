@@ -76,6 +76,12 @@ export interface Loop {
   storeFile(): string | null;
   /** `pi install` в хранилище по очереди (доноска реестра при включении хранилища). */
   storeInstallSources(sources: string[]): void;
+  /**
+   * Убрать осиротевшие объявления реестра одним действием: `pi remove` в `<store>` по очереди
+   * (та же сериализация, что и у докадки реестра). Список — снимок, зафиксированный на
+   * подтверждении, а не свежий пересчёт: очередь обязана убрать ровно то, что показано.
+   */
+  doRemoveOrphans(sources: string[]): void;
   runSelfUpdate(): void;
   loadChangelog(): void;
 }
@@ -259,6 +265,10 @@ function hooksExt(loop: Loop, prevExt: ExtState | null): void {
     // `removing` — сам источник объявления: поиск по имени из package.json снимал чужое
     // объявление, когда два объявления называются одинаково
     if (e.removing !== null) loop.doRemove(loop.storeDir, e.removing);
+  } else if (e.view === 'removing-orphans' && prevExt !== null && prevExt.view === 'confirm-orphans') {
+    // Один вход на подтверждение → одна очередь. Условие по `prevExt`, а не по одному факту
+    // `view`: иначе чистка перезапускалась бы на каждом репаке идущего процесса.
+    loop.doRemoveOrphans(e.purge ?? []);
   } else if (e.view === 'resolving' && prevExt !== null && (prevExt.view === 'resolve' || prevExt.view === 'gap')) {
     loop.doResolveConflict(e.conflictName ?? '', e.resolving ?? '', prevExt.view === 'gap' ? 'store' : 'conflict');
   } else if (e.view === 'updating' && prevExt === null) {

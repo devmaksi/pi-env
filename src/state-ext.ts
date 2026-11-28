@@ -7,6 +7,7 @@ import type { AppState, Action, ReducerCtx } from './state.js';
 /** Подэкраны вкладки «Расширения». */
 export type ExtView =
   | 'catalog' | 'installing' | 'updating' | 'confirm-remove' | 'removing'
+  | 'confirm-orphans' | 'removing-orphans'
   | 'resolve' | 'resolving' | 'gap';
 
 export interface ExtState {
@@ -27,6 +28,12 @@ export interface ExtState {
   conflictName: string | null;
   /** Источник, к которому приводится хранилище (view `resolving`). */
   resolving: string | null;
+  /**
+   * Осиротевшие объявления, которые убираются (view `confirm-orphans` → `removing-orphans`).
+   * Список фиксируется на Enter: очередь обязана уйти по тому же набору, который показан
+   * на подтверждении, а не по снимку, который пересчитывается после каждого `pi remove`.
+   */
+  purge: string[] | null;
   catalog: CatalogPkg[];
   catalogStatus: 'loading' | 'ready' | 'error';
   query: string;
@@ -36,7 +43,7 @@ export interface ExtState {
 export function freshExt(partial: Partial<ExtState>): ExtState {
   return {
     view: 'catalog', cursor: 0, confirm: false, updating: null, installing: null, removing: null,
-    conflictName: null, resolving: null, catalog: [], catalogStatus: 'loading', query: '',
+    conflictName: null, resolving: null, purge: null, catalog: [], catalogStatus: 'loading', query: '',
     ...partial,
   };
 }
@@ -54,6 +61,15 @@ export function extMachine(state: AppState, action: Action, ctx: ReducerCtx): Ap
     if (action === 'esc') return { ...state, ext: null };
     if (action === 'enter') return { ...state, ext: { ...ext, view: 'removing' } };
     return null; // в общую машину
+  }
+  // Подтверждение чистки осиротевших: один Enter спрашивает (экран перечисляет, что уйдёт
+  // из реестра), второй запускает очередь `pi remove`. Одиночный Enter был бы однотактовым
+  // разрушительным путём, чего правило «снимать объявление с общего хранилища только с
+  // подтверждением» не допускает.
+  if (ext.view === 'confirm-orphans') {
+    if (action === 'esc') return { ...state, ext: null };
+    if (action === 'enter') return { ...state, ext: { ...ext, view: 'removing-orphans' } };
+    return null;
   }
   // updating/installing/removing/resolving — клавиши процесс не отменяют
   return state;

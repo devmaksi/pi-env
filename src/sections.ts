@@ -22,7 +22,7 @@ import {
 } from './state.js';
 import type { Environment } from './environments.js';
 import type { PkgItem } from './catalog.js';
-import { conflictSources, foreignSources, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage } from './environments.js';
+import { conflictSources, foreignSources, packageConflicts, pkgIdentity, storePackageUsage } from './environments.js';
 import { filterPackages } from './catalog.js';
 import { liveMarker, mergeLive } from './mcp.js';
 import { formatTs, trashLabel, type TrashEntry } from './trash.js';
@@ -622,6 +622,11 @@ const MCP_TAB_BUSY: Record<string, { text: (mt: McpTab, lang: string) => string;
   'confirm-remove': { text: (mt, lang) => t(lang, 'busy.mcp-remove', { name: mt.removing ?? '' }), bold: true, hints: ['hint.confirm', 'hint.cancel'] },
 };
 
+/** Имя пакета по строке-объявлению реестра; объявления без строки списка отдаётся как есть. */
+function nameOfSourceIn(pkgs: PkgItem[], src: string): string {
+  return pkgs.find((p) => p.source === src)?.name ?? src;
+}
+
 // Вкладка «Расширения»: список пакетов main-агента + кнопки
 function extList(ctx: Ctx): Section {
   const left: string[] = [];
@@ -632,7 +637,11 @@ function extList(ctx: Ctx): Section {
   // `npm:x` и `npm:@scope/x`, а это разные пакеты (pi кладёт их в разные `node_modules`).
   const pkey = (p: PkgItem): string => pkgIdentity(p.source);
   // Осиротевшие: объявлены реестром хранилища, но не объявлены ни одним агентом.
-  const orphans = new Set(storeOrphanNames(ctx.envs, ctx.state.storePackages.map((p) => p.source)));
+  // Снимок `storeOrphans` пересчитывает цикл (`run.ts`) — по нему помечены строки, считается
+  // сводка и строка чистки. Своё вычисление здесь было бы вторым списком: счётчик строки
+  // «Убрать осиротевшие пакеты (N)» разошёлся бы с пометками `⚠`.
+  const orphansSrc = ctx.state.storeOrphans ?? [];
+  const orphans = new Set(orphansSrc);
   // Разрыв реестра: пакет объявлен окружениями хранилища, но не установлен в нём (`S` лечит).
   const gaps = ctx.state.storeGaps ?? [];
   const gapOf = new Map(gaps.map((g) => [g.identity, g]));
@@ -653,9 +662,13 @@ function extList(ctx: Ctx): Section {
   });
   if (pkgs.length > 0) left.push(c(ANSI.dim, ctx.useColor) + '─'.repeat(ctx.L.leftWidth - 2) + c(ANSI.reset, ctx.useColor));
   const buttons: Array<[string, string]> = [['↑', t(ctx.lang, 'btn.update-all')], ['＋', t(ctx.lang, 'btn.install')]];
+  // Строка чистки — только когда чистить есть что: иначе кнопка обещала бы работу без работы.
+  if (orphans.size > 0) buttons.push(['⚠', t(ctx.lang, 'btn.purge-orphans', { n: orphans.size })]);
   buttons.forEach(([icon, label], j) => {
     left.push(listRow(pkgs.length + j, ctx.state.selected, icon + ' ' + label, ctx.L.leftWidth, ctx.useColor));
   });
+  // Имя пакета по объявлению реестра: чистить пользователь должен понимать за что.
+  const nameOfSource = (src: string): string => nameOfSourceIn(pkgs, src);
   const p = pkgs[ctx.state.selected];
   if (p !== undefined) {
     if (p.missing === true) {
@@ -669,6 +682,12 @@ function extList(ctx: Ctx): Section {
     right.push(t(ctx.lang, 'btn.update-all'));
     right.push('pi update --extensions');
     right.push(t(ctx.lang, 'pkgs.hint.run'));
+  } else if (ctx.state.selected === pkgs.length + 2 && orphans.size > 0) {
+    // Разрушительная операция обязана показать жертву до подтверждения: список того, что
+    // уйдёт из реестра `<store>/settings.json` (очередь `pi remove` идёт ровно по нему).
+    right.push(t(ctx.lang, 'ext.purge.will-remove', { n: orphans.size }));
+    const nameMax = Math.max(8, ctx.L.rightWidth - 4);
+    for (const src of orphansSrc) right.push('  ' + truncateName(nameOfSource(src), nameMax));
   } else {
     right.push(t(ctx.lang, 'install.title'));
     right.push(t(ctx.lang, 'install.catalog'));
@@ -708,8 +727,11 @@ function extList(ctx: Ctx): Section {
   if (pkgs.length === 0) {
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'ext.hint.store-off') + c(ANSI.reset, ctx.useColor));
   } else {
-    // Для строки без файлов Enter — переустановка, а не обновление
-    const enterKey = selectedPkg !== undefined && selectedPkg.missing === true ? 'ext.store.nofiles.hint' : 'ext.hint.enter';
+    // Для строки без файлов Enter — переустановка, а не обновление; для строки чистки —
+    // одна команда на всех осиротевших, а не поштучный `X`.
+    const enterKey: StrKey = selectedPkg !== undefined
+      ? (selectedPkg.missing === true ? 'ext.store.nofiles.hint' : 'ext.hint.enter')
+      : (ctx.state.selected === pkgs.length + 2 && orphans.size > 0 ? 'ext.purge.hint.row' : 'ext.hint.enter');
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, enterKey) + c(ANSI.reset, ctx.useColor));
     // `orphans` держит строки-объявления, поэтому поиск — по `source`, как у строки списка
     const removeKey = selectedPkg !== undefined && (orphans.has(selectedPkg.source) || selectedPkg.missing === true)
@@ -742,7 +764,8 @@ function extList(ctx: Ctx): Section {
   const cursorRow =
     s < n ? 1 + s
     : s === n ? (n === 0 ? 1 : n + 2)
-    : (n === 0 ? 2 : n + 3);
+    : s === n + 1 ? (n === 0 ? 2 : n + 3)
+    : n + 4; // строка «Убрать осиротевшие пакеты (N)»
   return { left, right, cursorRow };
 }
 
@@ -870,6 +893,21 @@ const EXT_BUSY: Record<string, { text: (ext: ExtState, lang: string) => string; 
   'removing': { text: (_ext, lang) => t(lang, 'busy.deleting'), hints: ['hint.kill'] },
   // Приведение хранилища к выбранному источнику: `pi remove` + `pi install` в <store>.
   'resolving': { text: (ext, lang) => t(lang, 'busy.resolving', { name: ext.resolving ?? '' }), hints: ['hint.kill'] },
+  // Одна чистка вместо N циклов `X`: подтверждение перечисляет, что уйдёт из реестра,
+  // а процесс говорит, на каком объявлении очередь стоит сейчас.
+  'confirm-orphans': {
+    text: (ext, lang) => t(lang, 'busy.purge-confirm', { n: ext.purge?.length ?? 0 }),
+    bold: true,
+    hints: ['hint.confirm', 'hint.cancel'],
+    extra: (ext, ctx) => {
+      const nameMax = Math.max(8, ctx.L.leftWidth - 4);
+      return (ext.purge ?? []).map((src) => '  ' + truncateName(nameOfSourceIn(ctx.state.storePackages, src), nameMax));
+    },
+  },
+  'removing-orphans': {
+    text: (ext, lang) => t(lang, 'busy.removing-orphans', { name: ext.removing ?? '' }),
+    hints: ['hint.kill'],
+  },
   'confirm-remove': {
     text: (ext, lang) => t(lang, 'busy.delete-ext', { name: ext.removing ?? '' }),
     bold: true,

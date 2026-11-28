@@ -199,6 +199,74 @@ test('сквозной: осиротевший пакет помечен, X уб
   assert.equal(rem[0].agentDir, store, 'pi remove идёт в каталог хранилища, не в окружение');
 });
 
+// Пометка появилась, а чистка осталась ручной: N осиротевших — N циклов «X → Enter» и N
+// процессов pi. Одна строка под кнопками убирает всех очередью `pi remove` в каталог
+// хранилища, с одним подтверждением и списком убираемого.
+test('сквозной: строка «Убрать осиротевшие пакеты» убирает всех очередью pi remove', async () => {
+  const agent = agentWithPackage(); // main объявляет pi-zentui — он осиротевшим не считается
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  for (const name of ['pi-orphan-a', 'pi-orphan-b']) {
+    const dir = join(store, 'npm', 'node_modules', name);
+    mkdirSync(dir, { recursive: true });
+    // «установлен» без package.json — список вкладки не разобрал бы пакет
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
+  }
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: ['npm:pi-orphan-a', 'npm:pi-orphan-b'] }));
+  // TAB — «Расширения»; ↓×4 — строка чистки (пакеты 0-1, «Обновить все» 2, «Установить» 3);
+  // Enter — подтверждение, Enter — очередь.
+  const { painted, launches } = await driveAt(rt, ['tab', 'down', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'btn.purge-orphans', { n: 2 }))), frames.slice(-3000));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'busy.purge-confirm', { n: 2 }))), frames.slice(-3000));
+  // очередь — фоновая: выход `run()` её не ждёт, даём ей дойти до конца
+  await new Promise((r) => setTimeout(r, 20));
+  const rem = launches.filter((l) => piLaunch(l) && l.args[0] === 'remove');
+  assert.deepEqual(rem.map((l) => l.args), [['remove', 'npm:pi-orphan-a'], ['remove', 'npm:pi-orphan-b']], JSON.stringify(launches));
+  assert.ok(rem.every((l) => l.agentDir === store), 'pi remove идёт в каталог хранилища');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'status.orphans-removed', { n: 2 }))), frames.slice(-3000));
+});
+
+// Провал одного `pi remove` обязан остановить очередь: остаток остаётся осиротевшим,
+// то есть видимым и доступным для повтора (та же идемпотентность, что и у докадки реестра).
+test('сквозной: провал pi remove останавливает чистку осиротевших', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  const names = ['pi-orphan-a', 'pi-orphan-b', 'pi-orphan-c'];
+  for (const name of names) {
+    const dir = join(store, 'npm', 'node_modules', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
+  }
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: names.map((n) => 'npm:' + n) }));
+  let removes = 0;
+  const runFn: RunFn = (cmd, args, timeoutMs, opts = {}) => {
+    const launch: Launch = { cmd, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' };
+    launches.push(launch);
+    if (args[0] === 'remove') {
+      removes++;
+      if (removes === 2) {
+        return Promise.resolve({ ok: false, stdout: '', stderr: 'boom', code: 1, timedOut: false, timeoutMs } satisfies CmdResult);
+      }
+    }
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  const launches: Launch[] = [];
+  // ↓×5 — строка чистки: пакеты 0-2, «Обновить все» 3, «Установить» 4, чистка 5
+  const { painted } = await driveAt(rt, ['tab', 'down', 'down', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent, runFn);
+  await new Promise((r) => setTimeout(r, 20));
+  const rem = launches.filter((l) => piLaunch(l) && l.args[0] === 'remove');
+  assert.equal(rem.length, 2, 'третий пакет после провала второго убирать нельзя: ' + JSON.stringify(rem));
+  assert.ok(painted.join('\n').includes(t('ru', 'status.orphans-partial', { done: 1, n: 3 })), painted.join('\n').slice(-3000));
+});
+
 // ─── разрешение конфликта источников пакета одним действием ──────────
 
 interface ResolveFixture { rt: string; store: string; agent: string }

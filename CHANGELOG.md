@@ -43,6 +43,15 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   (“Orphaned packages: {n}”), including while «Update all» is selected. `storeOrphanNames` is
   the pure helper behind the marker, keyed by the same declaration name as the counters, so a
   scoped `package.json` name is not a false orphan.
+- **Orphan cleanup is one command, not N.** N orphans used to mean N confirmation cycles and N
+  `pi` processes. A row «Remove orphaned packages ({n})» now sits under the buttons of the
+  «Extensions» tab, and only when there are orphans: Enter asks once and lists the packages that
+  leave the registry, the second Enter runs a queue of `pi remove` into `<store>` — the same
+  serialized queue that tops the registry up, so the store lock still guarantees a single writer.
+  A failure or `Esc` stops the queue, the rest stays marked and the row shows the new count, so
+  repeating the command is safe. `status.orphans-removed` / `status.orphans-partial` report the
+  result, and the cleanup list is fixed at confirmation (`ExtState.purge`): the queue removes
+  exactly what was shown.
 - **A source conflict is resolved in one action.** A package name declared by different sources used
   to be a permanent `⚠` with no way out: whichever environment updated last silently won, because the
   store registry keeps exactly one declaration per package name. Now the info panel of a conflicting

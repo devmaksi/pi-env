@@ -71,6 +71,13 @@ export interface AppState {
   /** Разрыв реестра хранилища: пакет объявлен окружениями, но не установлен в `<store>`. */
   storeGaps: RegistryGap[];
   /**
+   * Осиротевшие объявления реестра (`<store>/settings.json` помнит их, а `settings.packages`
+   * ни одного агента — нет). Это ОДИН снимок на все слои: им помечены строки списка, считается
+   * сводка и строка «Убрать осиротевшие пакеты (N)», и по нему же reducer понимает, есть ли
+   * куда вести курсор. Разные списки в этих местах разошлись бы на глазах у пользователя.
+   */
+  storeOrphans: string[];
+  /**
    * Объявления реестра `<store>/settings.json` целиком (строки, а не разобранные пакеты):
    * суб-экраны `resolve`/`gap` показывают по ним, что сейчас стоит в хранилище и что
    * из него уедет. `listRegistryPackages` даёт не то же самое: объявление без файлов
@@ -112,11 +119,11 @@ export const LANGUAGE_ROW = 4; // «Язык» — последняя строк
 
 export function initialState(
   catalog: Catalog = emptyCatalog(), storePackages: PkgItem[] = catalog.packages, storeGaps: RegistryGap[] = [],
-  storeRegistry: string[] = [],
+  storeRegistry: string[] = [], storeOrphans: string[] = [],
 ): AppState {
   return {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog, storePackages, storeGaps, storeRegistry, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   };
 }
 
@@ -149,7 +156,9 @@ export type Action =
 
 export function listLength(tab: Tab, envCount: number, pkgCount = 0, mcpCount = 0, state?: AppState): number {
   if (tab === 'envs') return envCount + 2; // окружения + «Создать» + «Корзина»
-  if (tab === 'extensions') return pkgCount + 2; // пакеты + «Обновить все» + «Установить»
+  // пакеты + «Обновить все» + «Установить» + «Убрать осиротевшие пакеты» (есть только когда
+  // осиротевшие есть — иначе строка была бы обещанием без работы)
+  if (tab === 'extensions') return pkgCount + 2 + (state !== undefined && state.storeOrphans.length > 0 ? 1 : 0);
   if (tab === 'mcp') return mcpCount + 1; // серверы + «Добавить»
   if (tab === 'settings') return SETTINGS_COUNT;
   if (tab === 'update') return state === undefined ? 0 : updateListLength(state);
@@ -200,7 +209,7 @@ export function realNamesOf(ctx: ReducerCtx): string[] {
 
 /** View, за которыми стоит дочерний процесс (его и отменяет Esc); файловые view формы — вне списка. */
 const PROCESS_VIEWS: Record<'ext' | 'create' | 'mcp', readonly string[]> = {
-  ext: ['installing', 'updating', 'removing', 'resolving'],
+  ext: ['installing', 'updating', 'removing', 'resolving', 'removing-orphans'],
   create: ['installing', 'updating', 'removing', 'mcp-submitting'],
   mcp: ['submitting', 'removing'],
 };
@@ -339,7 +348,7 @@ function applyExtResult(state: AppState, action: Action, ctx: ReducerCtx): AppSt
   const extView = state.ext!.view;
   const matches =
     (action.type === 'update-result' && extView === 'updating') ||
-    (action.type === 'remove-result' && extView === 'removing') ||
+    (action.type === 'remove-result' && (extView === 'removing' || extView === 'removing-orphans')) ||
     (action.type === 'install-result' && extView === 'installing') ||
     (action.type === 'resolve-result' && extView === 'resolving');
   return matches ? { ...state, ext: null, selected: clampSelected(state, ctx) } : null;
@@ -377,7 +386,9 @@ function onTab(state: AppState): AppState {
 
 function onUpDown(state: AppState, delta: number, ctx: ReducerCtx): AppState {
   if (state.sub !== null) return state;
-  const len = listLength(state.tab, ctx.envNames.length, packagesOf(state, state.tab).length, state.catalog.mcp.length);
+  // `state` обязателен: длина списка «Расширения» зависит от снимка осиротевших, без него
+  // курсор не доезжает до строки чистки.
+  const len = listLength(state.tab, ctx.envNames.length, packagesOf(state, state.tab).length, state.catalog.mcp.length, state);
   if (len === 0) return state;
   const selected = Math.min(len - 1, Math.max(0, state.selected + delta));
   return { ...state, selected };
@@ -425,6 +436,12 @@ function enterExtensions(state: AppState): AppState {
     return { ...state, ext: freshExt({ view: 'updating', updating: p.source }) };
   }
   if (state.selected === n) return { ...state, ext: freshExt({ view: 'updating', updating: null }) };
+  if (state.selected === n + 2) {
+    // Строка «Убрать осиротевшие пакеты (N)»: список убираемых фиксируется в момент Enter —
+    // очередь идёт по нему, а не по снимку, который мог измениться во время чистки.
+    if (state.storeOrphans.length === 0) return state;
+    return { ...state, ext: freshExt({ view: 'confirm-orphans', purge: [...state.storeOrphans] }) };
+  }
   return { ...state, ext: freshExt({ view: 'catalog', catalogStatus: 'loading' }) };
 }
 

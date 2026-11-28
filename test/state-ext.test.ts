@@ -326,3 +326,63 @@ test('каталог: X/S/R/E в обоих регистрах — символ�
   assert.equal(s.ext!.removing, null);
   assert.equal(s.ext!.installing, null);
 });
+
+// ─── одна команда «Убрать осиротевшие пакеты (N)» ────────────────────
+
+// Снимок `storeOrphans` — единственное место, откуда вкладка знает про осиротевших: по нему
+// и пометки `⚠`, и длина списка (строка чистки), и Enter по этой строке.
+const orphansTab = (orphans: string[] = ['npm:pi-orphan-ext']): AppState => ({
+  ...initialState(undefined, [pkg('pi-zentui'), pkg('pi-orphan-ext')], [], [], orphans),
+  tab: 'extensions',
+});
+
+test('строка чистки: ↓ доезжает до неё (длина списка учитывает осиротевших)', () => {
+  let s = orphansTab();
+  for (let i = 0; i < 6; i++) s = reducer(s, 'down', rc([]));
+  assert.equal(s.selected, 4, `selected=${s.selected}`); // пакеты 0-1, «Обновить все» 2, «Установить» 3, чистка 4
+});
+
+test('строки чистки нет без осиротевших: ↓ упирается в «Установить», Enter — каталог', () => {
+  let s = orphansTab([]);
+  for (let i = 0; i < 6; i++) s = reducer(s, 'down', rc([]));
+  assert.equal(s.selected, 3, `selected=${s.selected}`);
+  s = reducer(s, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'catalog');
+});
+
+// Разрушительная операция: одиночный Enter не имеет права снимать объявления с `<store>`.
+test('чистка осиротевших: первый Enter — подтверждение со списком убираемых', () => {
+  const s = reducer({ ...orphansTab(), selected: 4 }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'confirm-orphans');
+  assert.deepEqual(s.ext!.purge, ['npm:pi-orphan-ext']);
+});
+
+test('чистка осиротевших: Enter дважды — процесс; Esc его не закрывает, результат — закрывает', () => {
+  let s = reducer({ ...orphansTab(), selected: 4 }, 'enter', rc([]));
+  s = reducer(s, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'removing-orphans');
+  assert.equal(busyProcessView(s), true, 'Esc обязан снимать процесс чистки');
+  s = reducer(s, 'esc', rc([]));
+  assert.equal(s.ext!.view, 'removing-orphans');
+  s = reducer(s, { type: 'remove-result', ok: true, message: '' }, rc([]));
+  assert.equal(s.ext, null);
+});
+
+test('чистка осиротевших: Esc до процесса — экран закрыт, процесса нет', () => {
+  const s = reducer(reducer({ ...orphansTab(), selected: 4 }, 'enter', rc([])), 'esc', rc([]));
+  assert.equal(s.ext, null);
+});
+
+// Снимок мог измениться, пока открыт экран подтверждения: очередь обязана уйти по тому
+// набору, который показан пользователю, а не по свежему пересчёту.
+test('чистка осиротевших: Enter фиксирует список, а Enter по пустому осиротевших — ничего', () => {
+  let s = reducer({ ...orphansTab(), selected: 4 }, 'enter', rc([]));
+  const purge = s.ext!.purge;
+  s = { ...s, storeOrphans: [] };
+  s = reducer(s, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'removing-orphans');
+  assert.deepEqual(s.ext!.purge, purge);
+  // курсор остался на строке чистки, а осиротевших уже нет — Enter не запускает пустую очередь
+  const empty = reducer({ ...orphansTab([]), selected: 4 }, 'enter', rc([]));
+  assert.equal(empty.ext, null);
+});
