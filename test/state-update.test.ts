@@ -58,3 +58,13 @@ test('E, X, Space на вкладке «Обновление» игнориру�
   const s = { ...initialState(), tab: 'update' as Tab, selfUpdate: INFO, updateUi: freshUpdateUi() };
   for (const k of ['E', 'x', ' ', 'space']) assert.deepEqual(reducer(s, k, CTX), s);
 });
+
+// Подсказка вкладки — «R перечитать»; Shift+R приходит заглавной, строчная обязана работать.
+test('регистр не значим: R и r на «Обновлении» — одинаковая перезагрузка реестра', () => {
+  const s = reducer(initialState(), { type: 'self-update-result', info: INFO }, CTX);
+  const tab = { ...s, tab: 'update' as Tab };
+  const low = reducer(tab, 'r', CTX);
+  const up = reducer(tab, 'R', CTX);
+  assert.equal(up.selfCheck, 'loading');
+  assert.deepEqual(up, low);
+});

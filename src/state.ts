@@ -1,6 +1,7 @@
 import { type EnvSettings } from './create.js';
 import type { Catalog, PkgItem, Provider } from './catalog.js';
 import { pkgIdentity, type PackageConflict, type RegistryGap } from './environments.js';
+import { hotkey } from './keys.js';
 import { localeCodes } from './i18n.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { mcpMachine, freshMcpForm, freshMcpTab, applyMcpLiveMain, onRefreshMcp } from './state-mcp.js';
@@ -344,12 +345,14 @@ function reducerMain(state: AppState, action: Action, ctx: ReducerCtx): AppState
   if (action === 'left' || action === 'right') return onLeftRight(state, action === 'left' ? -1 : 1, ctx);
   if (action === 'enter') return onEnter(state, ctx);
   if (action === 'space') return onSpace(state);
-  if ((action === 'x' || action === 'X') && state.sub === null && state.ext === null && state.mcp === null &&
+  // Буквенные клавиши — через hotkey: регистр не значим, а не-горячими их держат гварды
+  // (sub/ext/mcp/trash/clone, вкладка): до полей ввода эти ветки не доходят.
+  if (hotkey(action, 'x') && state.sub === null && state.ext === null && state.mcp === null &&
       (state.tab === 'extensions' || state.tab === 'mcp')) return onX(state);
   // `S` — разрешить конфликт источников пакета (только на списке вкладки «Расширения»).
-  if (action === 'S' && state.sub === null && state.ext === null && state.mcp === null &&
+  if (hotkey(action, 's') && state.sub === null && state.ext === null && state.mcp === null &&
       state.tab === 'extensions') return onS(state, ctx);
-  if (action === 'R') return state.tab === 'update' ? onRefreshUpdate(state) : onRefreshMcp(state);
+  if (hotkey(action, 'r')) return state.tab === 'update' ? onRefreshUpdate(state) : onRefreshMcp(state);
   return state;
 }
 

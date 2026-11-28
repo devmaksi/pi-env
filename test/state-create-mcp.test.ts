@@ -234,3 +234,29 @@ test('mcp-live-result (create) с null — статус error, прежний о
   assert.equal(s.create?.mcpCheck, 'error');
   assert.deepEqual(s.create?.mcpLive, liveReport);
 });
+
+// Подсказки формы — «X — удалить» и «R — обновить статус»: Shift+буква приходит заглавной,
+// строчная обязана давать тот же переход (src/keys.ts), а гварды формы не меняются.
+test('регистр не значим: X и x в списке MCP формы (edit) — один переход', () => {
+  const low = reducer(editState({ cursor: 0 }), 'x', rc(envs(1)));
+  const up = reducer(editState({ cursor: 0 }), 'X', rc(envs(1)));
+  assert.equal(up.create?.view, 'mcp-confirm-remove');
+  assert.equal(up.create?.removingMcp, 'fs');
+  assert.deepEqual(up, low);
+});
+
+test('регистр не значим: R и r в списке MCP формы — одинаковая живая проверка', () => {
+  const low = reducer(editState(), 'r', rc(envs(1)));
+  const up = reducer(editState(), 'R', rc(envs(1)));
+  assert.equal(up.create?.mcpCheck, 'checking');
+  assert.deepEqual(up, low);
+});
+
+test('форма добавления MCP: E/C/X/S/R — символы поля «Имя», проверку не запускает', () => {
+  let s = reducer(editState({ cursor: 2 }), 'space', rc(envs(1))); // открыли форму добавления
+  const before = s.create?.mcpCheck;
+  for (const ch of ['E', 'C', 'X', 'S', 'R']) s = reducer(s, ch, rc(envs(1)));
+  assert.equal(s.create?.mcpCheck, before, 'буква не должна запускать проверку MCP');
+  assert.equal(s.create?.mcpAdd?.name, 'ECXSR');
+  assert.equal(s.create?.view, 'mcp');
+});

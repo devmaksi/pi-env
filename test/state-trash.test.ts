@@ -136,3 +136,11 @@ test('applyTrashResult: основной агент отдельной стро�
   const after = reducer(busy, { type: 'trash-result', ok: true, message: 'ok' }, c);
   assert.equal(after.selected, 4, 'курсор на «Корзина» экрана, а не на «Создать»');
 });
+
+// Подсказка суб-экрана — «X — удалить совсем»: Shift+X приходит заглавной.
+test('trashMachine: регистр X не значим — x и X дают один переход', () => {
+  const low = reducer(open(), 'x', ctx());
+  const up = reducer(open(), 'X', ctx());
+  assert.equal(up.trash!.confirm, 'e9@3000');
+  assert.deepEqual(up, low);
+});

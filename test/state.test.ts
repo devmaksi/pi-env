@@ -493,3 +493,30 @@ test('extensions: X → confirm-remove → Enter → removing; после remove
   s = reducer(s, { type: 'remove-result', ok: true, message: 'b' }, rc(envs(0)));
   assert.ok(s.selected < listLength('extensions', 0, 1), `selected=${s.selected}`);
 });
+
+// Кадр печатает подсказки заглавными («X — удалить», «R — обновить статус»), а Shift+буква
+// приходит из терминала заглавной: обе формы буквы дают ОДИН и тот же переход (src/keys.ts).
+test('регистр не значим: X и x на «Расширениях» — одинаковый confirm-remove', () => {
+  const low = reducer({ ...extTabState(2), selected: 1 }, 'x', rc(envs(0)));
+  const up = reducer({ ...extTabState(2), selected: 1 }, 'X', rc(envs(0)));
+  assert.equal(up.ext!.view, 'confirm-remove');
+  assert.deepEqual(up, low);
+  assert.equal(up.ext!.removing, 'npm:pkg-1');
+});
+
+test('регистр не значим: R и r на «MCP» — одинаковая живая проверка', () => {
+  const base = { ...initialState(), tab: 'mcp' as const };
+  const low = reducer(base, 'r', rc(envs(0)));
+  const up = reducer(base, 'R', rc(envs(0)));
+  assert.equal(up.mcpCheck, 'checking');
+  assert.deepEqual(up, low);
+});
+
+test('регистр не значим: R и r на «Окружениях» и «Настройках» — по-прежнему ничего', () => {
+  for (const tab of ['envs', 'settings', 'about'] as const) {
+    for (const k of ['r', 'R']) {
+      const s = { ...initialState(), tab, selected: 0 };
+      assert.deepEqual(reducer(s, k, rc(envs(2))), s, `${tab} ${k}`);
+    }
+  }
+});

@@ -171,3 +171,24 @@ test('freshClone несёт путь источника — эффект-сло�
   assert.equal(cl.srcPath, '/elsewhere/agent');
   assert.equal(cl.name, 'agent-copy');
 });
+
+// Гвард не ослаблен: в суб-экране «Клонирование» буквы — печатный символ имени,
+// а не горячая клавиша (ни в одном регистре).
+test('суб-экран клонирования: E/e/C/X/S/R — печатный символ имени, суб-экран открыт', () => {
+  let s = open({ name: '', caret: 0 });
+  for (const ch of ['E', 'e', 'C', 'X', 'S', 'R']) s = reducer(s, ch, ctx);
+  assert.equal(s.clone!.name, 'EeCXSR');
+  assert.equal(s.clone!.caret, 6);
+  assert.notEqual(s.clone, null);
+  assert.equal(s.trash, null); // «X» не пролезла в чужие ветки
+  // печатный путь `isPrintable` — ASCII 0x21..0x7e: кириллическая «х» не символ имени и не клавиша
+  assert.deepEqual(reducer(s, 'х', ctx), s);
+});
+
+test('суб-экран клонирования: ↑↓ и Tab не создают копию, Enter по имени — pending', () => {
+  const s = open();
+  assert.equal(reducer(s, 'up', ctx).clone!.pending, false);
+  assert.equal(reducer(s, 'down', ctx).clone!.pending, false);
+  assert.equal(reducer(s, 'tab', ctx).clone!.pending, false);
+  assert.equal(reducer(s, 'enter', ctx).clone!.pending, true);
+});

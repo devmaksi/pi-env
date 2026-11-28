@@ -134,6 +134,11 @@ different purpose.
 | ESC                          | back from a sub-screen / exit; on a busy screen — interrupt the process |
 | Ctrl+C                       | exit (running processes are killed first)                          |
 
+Letter hotkeys are case-insensitive: `E` and `e` do the same thing, and the hints
+print them in capitals (`E — edit`, `X — delete`, `R — refresh`). Inside a text
+field a letter stays a typed character: `E` in the name of a new environment is
+the letter `E`, not the edit shortcut.
+
 ## Installation
 
 ```bash

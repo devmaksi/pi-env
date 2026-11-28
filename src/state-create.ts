@@ -6,6 +6,7 @@ import {
   ROW_NAME, ROW_MODEL, ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_MCP,
   type CreateState, type CreateView,
 } from './state-form.js';
+import { hotkey } from './keys.js';
 import { isResultAction, type Action } from './state.js';
 
 type ViewHandler = (c: CreateState, action: Action, catalog: Catalog, envNames: string[], language: string) => CreateState | null;
@@ -132,7 +133,7 @@ const viewStoreConfirm: ViewHandler = (c, action) => {
 
 const viewPackages: ViewHandler = (c, action, catalog) => {
   const sources = packageListSources(c, catalog);
-  if ((action === 'x' || action === 'X') && c.cursor < sources.length) {
+  if (hotkey(action, 'x') && c.cursor < sources.length) {
     const p = catalog.packages.find((x) => x.source === sources[c.cursor]);
     if (p !== undefined) return { ...c, view: 'confirm-remove', removing: p.name };
     return c; // env-only: удаление из main-агента не применимо
@@ -179,7 +180,7 @@ function mcpEditPick(c: CreateState, name: string | undefined, catalog: Catalog,
 }
 
 function viewMcp(c: CreateState, action: Action, catalog: Catalog): CreateState {
-  if (action === 'R') return c.mcpCheck === 'checking' ? c : { ...c, mcpCheck: 'checking' };
+  if (hotkey(action, 'r')) return c.mcpCheck === 'checking' ? c : { ...c, mcpCheck: 'checking' };
   const names = c.mode === 'edit' ? mcpListNames(c.envMcp, catalog.mcp) : catalog.mcp.map((s) => s.name);
   const inEnv = (n: string) => c.envMcp.some((s) => s.name === n);
   const total = c.mode === 'edit' ? names.length + 1 : names.length;
@@ -199,7 +200,7 @@ function viewMcp(c: CreateState, action: Action, catalog: Catalog): CreateState 
     const sel = c.mcp;
     return { ...c, mcp: sel.includes(name) ? sel.filter((x) => x !== name) : [...sel, name] };
   }
-  if ((action === 'x' || action === 'X') && c.mode === 'edit') {
+  if (hotkey(action, 'x') && c.mode === 'edit') {
     if (c.cursor >= names.length) return c;
     const name = names[c.cursor];
     if (name !== undefined && inEnv(name)) return { ...c, view: 'mcp-confirm-remove', removingMcp: name };

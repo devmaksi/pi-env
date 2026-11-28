@@ -568,3 +568,30 @@ test('create-open: пикер «Модели» получает каталог, 
   assert.equal(after.create!.storeTouched, true);
   assert.equal(after.create!.store, false);
 });
+
+// Печатный ввод регистр сохраняет: подсказки кадра обещают заглавные клавиши, но в поле
+// имени формы заглавная буква обязана оставаться буквой имени.
+test('имя формы: E/C/X/S/R в верхнем регистре — печатный символ, а не горячая клавиша', () => {
+  let s = withCreate();
+  for (const ch of ['E', 'C', 'X', 'S', 'R', 'e']) s = reducer(s, ch, rc([]));
+  assert.equal(s.create!.name, 'ECXSRe');
+  assert.equal(s.create!.caret, 6);
+  assert.equal(s.create!.view, 'form'); // суб-экран не переключился
+  assert.equal(s.sub, 'create');
+});
+
+test('окно установки: X/S/R/E в обоих регистрах — символы поиска, пакет не удаляется', () => {
+  const items: CatalogPkg[] = [
+    { name: 'pi-a', types: [], downloads: 0, description: null, author: null },
+    { name: 'pi-b', types: [], downloads: 0, description: null, author: null },
+  ];
+  let s: AppState = {
+    ...initialState(catalog),
+    sub: 'create',
+    create: { ...freshEdit('dev', {}, catalog), view: 'install' as const, installCatalog: items, installStatus: 'ready' as const },
+  };
+  for (const ch of ['X', 'x', 'S', 'R', 'E']) s = reducer(s, ch, rc([]));
+  assert.equal(s.create!.query, 'XxSRE');
+  assert.equal(s.create!.view, 'install');
+  assert.equal(s.create!.installing, null, 'буква не должна запускать установку/удаление');
+});

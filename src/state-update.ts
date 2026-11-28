@@ -1,5 +1,6 @@
 /** Вкладка «Обновление»: динамический список вкладок и машина вкладки (чистые функции). */
 
+import { hotkey } from './keys.js';
 import { updateCommands, type ChangelogRow } from './selfupdate.js';
 import type { SelfUpdate } from './selfupdate-net.js';
 import type { Action, AppState, Tab } from './state.js';
@@ -60,7 +61,7 @@ export function updateMachine(state: AppState, action: Action): AppState | null 
     return cursor === ui.cursor ? state : { ...state, updateUi: { ...ui, cursor } };
   }
   if (action === 'enter') return { ...state, updateUi: { ...ui, copyRequest: selectedCommand(state) } };
-  if (action === 'R') return onRefreshUpdate(state);
+  if (hotkey(action, 'r')) return onRefreshUpdate(state);
   return null;
 }
 

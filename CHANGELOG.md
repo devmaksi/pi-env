@@ -106,6 +106,25 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   non-executable. `chmod +x dist/index.js` is now part of the `build` script, and `test/ci.test.ts`
   checks both the script and the mode of the built bin.
 
+### Letter shortcuts: one case for both registers
+
+- **The hint now tells the truth about case.** The screen prints «E — edit», «C — create a copy»,
+  «X — delete», «R — refresh», but `Shift+E` arrives from the terminal as `'E'`, so capital `E`
+  and `C` did nothing at all, while `S` and some `R` sites accepted only the capital form: eleven
+  letter comparisons across five files each interpreted case their own way. They are replaced by
+  one predicate, `hotkey(action, letter)` in `src/keys.ts` — a letter shortcut is compared
+  case-insensitively. Typed input is untouched: what keeps `E` inside a name field, a clone name,
+  a package search or the MCP form is the existing guards (`sub`/`ext`/`mcp`/`trash`/`clone`, the
+  current tab), which were not changed by a single character.
+- Tests: `test/keys.test.ts` (the predicate: both registers, cyrillic look-alikes and service
+  actions are not shortcuts), `test/app-keys-case.test.ts` (a real `run()` cycle: `E`/`e` open the
+  edit form, `C`/`c` the clone sub-screen, `R`/`r` repair the store link, capital letters typed in
+  a name field stay letters, and on a sub-screen or another tab they stay non-hot), parity tests in
+  `test/state.test.ts`, `test/state-ext.test.ts`, `test/state-update.test.ts`,
+  `test/state-trash.test.ts`, `test/state-create-mcp.test.ts`. The PTY regression of the built
+  binary (`demo/ptycheck.py`) now types its edit-form step as capital `E` — on the old code that
+  take fails on this step, which proves the check is not vacuous.
+
 ## [0.2.6] — 2026-11-19
 
 ### Responsiveness of long operations

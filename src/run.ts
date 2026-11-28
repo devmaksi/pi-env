@@ -10,6 +10,7 @@ import { createScanCache } from './env-cache.js';
 import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreResult } from './store.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
 import { listProviders, loadCatalog, listRegistryPackages, fetchPackageCatalog, normalizePkgSource, type CatalogPkg } from './catalog.js';
+import { hotkey } from './keys.js';
 import { computeLayout } from './layout.js';
 import { frameKey, paintFrame, type PrevFrame } from './diff.js';
 import { createThrottle, type Throttle, type ThrottleDeps } from './throttle.js';
@@ -592,13 +593,13 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     const tnames = trashNames();
     const prev: PrevSnap = { cancelRequested: false, view: state.create?.view ?? null, ext: state.ext, mcp: state.mcp, tab: state.tab, mcpCheck: state.mcpCheck, createMcpCheck: state.create?.mcpCheck ?? 'idle', selfCheck: state.selfCheck };
     const row = envs[state.selected];
-    if (key === 'c' && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
+    if (hotkey(key, 'c') && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
       // `C` на основной строке — форма создания из основного: дерево агентского каталога
       // (sessions/, install/releases, tmp/) не копируется.
       state = row.main === true
         ? reducer(state, { type: 'create-open', fromMain: true }, rctx({ rows, tnames, names }))
         : reducer(state, { type: 'clone-start', name: row.name, path: row.path }, rctx({ rows, tnames, names }));
-    } else if (key === 'e' && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
+    } else if (hotkey(key, 'e') && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
       const settings = readSettings(row.path) ?? {};
       state = reducer(state, {
         type: 'edit-start', name: row.name, path: row.path, main: row.main === true, settings,
@@ -610,7 +611,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
         enabledModels: settings.enabledModels ?? [],
         modelCatalog: listProviders(row.path),
       }, rctx({ rows, tnames, names }));
-    } else if ((key === 'r' || key === 'R') && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
+    } else if (hotkey(key, 'r') && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
       // `R` на вкладке окружений — починка битых симлинков общего хранилища (модели и пакеты).
       const file = storeFile;
       const rootsBroken = row.details.rootLinks.npm === 'broken' || row.details.rootLinks.git === 'broken';

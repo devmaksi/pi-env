@@ -174,7 +174,10 @@ def steps_on() -> list[Step]:
         # Esc из суб-экрана пустой корзины (его подсказка — «Esc — назад»). 
         Step(keys=(ESC,), wait_for=M_TRASH, per_key=0.0, after=0.5),
         # E на окружении → форма (курсор на «Имя») → ↓×3 до строки «Хранилище».
-        Step(keys=clamp + (DOWN, "e"), wait_for=M_LIST, per_key=0.08, after=0.6),
+        # Клавиша набирается ЗАГЛАВНОЙ, как её печатает подсказка «E — редактировать»:
+        # со строчной этот шаг проходил и тогда, когда `Shift+E` ничего не открывал (дефект
+        # регистра). Строчная форма той же клавиши проверяется фазой 2 (`steps_off`).
+        Step(keys=clamp + (DOWN, "E"), wait_for=M_LIST, per_key=0.08, after=0.6),
         Step(keys=(DOWN,) * 3, wait_for=M_STORE_OFF, per_key=0.08, after=0.4),
         Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
         Step(keys=(ENTER,), wait_for=M_STORE_CONFIRM, per_key=0.0, after=1.6),
@@ -194,8 +197,8 @@ def steps_off() -> list[Step]:
     clamp = (UP,) * UP_CLAMP
     return [
         Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.6),
-        # e на окружении → форма; что она открылась на связанном окружении, видно по строке
-        # «Хранилище: общие каталоги» — она же гейтит следующие клавиши.
+        # строчная «e» на окружении → форма; что она открылась на связанном окружении, видно
+        # по строке «Хранилище: общие каталоги» — она же гейтит следующие клавиши.
         Step(keys=clamp + (DOWN, "e"), wait_for=None, per_key=0.08, after=0.8),
         Step(keys=(DOWN,) * 3, wait_for=M_STORE_LINKED, per_key=0.08, after=0.5),
         Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),

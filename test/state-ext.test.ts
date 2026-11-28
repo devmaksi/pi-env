@@ -263,3 +263,33 @@ test('Enter и X несут источник объявления, а не им�
   const upd = { ...state, selected: 0, ext: null };
   assert.equal(reducer(upd, 'enter', rc([], [])).ext!.updating, '/store/local/pi-dup');
 });
+
+// Кадр обещает «S — привести реестр к объявлениям»: Shift+S приходит заглавной,
+// но и строчная обязана давать тот же переход (src/keys.ts).
+test('регистр не значим: S и s открывают один и тот же суб-экран', () => {
+  const up = reducer(tab(), 'S', rc());
+  const low = reducer(tab(), 's', rc());
+  assert.equal(up.ext!.view, 'resolve');
+  assert.deepEqual(low, up);
+  assert.equal(low.ext!.conflictName, 'npm:pi-open-tui');
+});
+
+test('регистр не значим: S и s в приведении разрыва реестра (gap) — один переход', () => {
+  const gaps: RegistryGap[] = [{ identity: 'npm:pi-open-tui', declared: 'npm:pi-open-tui', registered: [] }];
+  const up = reducer(tab(), 'S', rc([], gaps));
+  const low = reducer(tab(), 's', rc([], gaps));
+  assert.equal(up.ext!.view, 'gap');
+  assert.deepEqual(low, up);
+});
+
+// Окно каталога: буквы поля поиска не становятся горячими клавишами ни в одном регистре.
+test('каталог: X/S/R/E в обоих регистрах — символы поиска, удаление не запускается', () => {
+  // строки вкладки: [пакет, «Обновить все», «Установить»] → Enter по последней открывает каталог
+  let s = reducer({ ...tab(), selected: 2 }, 'enter', rc());
+  s = { ...s, ext: { ...s.ext!, catalogStatus: 'ready', catalog: [{ name: 'pi-a', types: [], downloads: 0, description: null, author: null }] } };
+  for (const ch of ['X', 'x', 'S', 'R', 'E']) s = reducer(s, ch, rc());
+  assert.equal(s.ext!.view, 'catalog');
+  assert.equal(s.ext!.query, 'XxSRE');
+  assert.equal(s.ext!.removing, null);
+  assert.equal(s.ext!.installing, null);
+});

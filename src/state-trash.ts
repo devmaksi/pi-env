@@ -1,3 +1,4 @@
+import { hotkey } from './keys.js';
 import type { AppState, Action, ReducerCtx } from './state.js';
 
 /** Невыполненное действие хука: восстановить запись или удалить её совсем. */
@@ -55,7 +56,7 @@ export function trashMachine(state: AppState, action: Action, ctx: ReducerCtx): 
     if (dirName === undefined) return state;
     return { ...state, trash: { ...trash, pending: { kind: 'restore', dirName } } };
   }
-  if ((action === 'x' || action === 'X') && trash.confirm === null && trash.pending === null) {
+  if (hotkey(action, 'x') && trash.confirm === null && trash.pending === null) {
     const dirName = list[trash.cursor];
     if (dirName === undefined) return state;
     return { ...state, trash: { ...trash, confirm: dirName } };
