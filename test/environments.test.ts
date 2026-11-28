@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { conflictSources, scan, withMain, realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment } from '../src/environments.js';
+import { conflictSources, foreignSources, scan, withMain, realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment } from '../src/environments.js';
 import { rewritePackages } from '../src/store.js';
 import { patchSettings } from '../src/create.js';
 import { symlinkSync } from 'node:fs';
@@ -307,6 +307,35 @@ test('packageConflicts: pin-версия и ref того же пакета — �
   try {
     assert.deepEqual(packageConflicts(scan(root)!).map((c) => c.name),
       ['git:github.com/obra/superpowers', 'npm:pi-zentui']);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+// Маркер «это разные пакеты»: группа конфликта склеивается строго по идентичности pi,
+// поэтому на реальных данных чужих объявлений в ней нет (иначе `S` удалял бы из `<store>`
+// пакет другого издателя).
+test('foreignSources: группировка по идентичности не пускает в группу чужие пакеты', () => {
+  assert.deepEqual(foreignSources('npm:pi-open-tui', ['npm:pi-open-tui', 'npm:pi-open-tui@0.4.6']), []);
+  assert.deepEqual(foreignSources('git:github.com/obra/superpowers',
+    ['git:github.com/obra/superpowers', 'git:github.com/obra/superpowers@v1']), []);
+  // короткое имя общее, пакет — другой: именно этот случай обязан быть помечен
+  assert.deepEqual(foreignSources('npm:pi-open-tui', ['npm:pi-open-tui', 'npm:@wangjq4214/pi-open-tui']),
+    ['npm:@wangjq4214/pi-open-tui']);
+  assert.deepEqual(foreignSources('npm:pi-open-tui', ['git:github.com/x/pi-open-tui']),
+    ['git:github.com/x/pi-open-tui']);
+});
+
+test('packageConflicts: группа конфликта не содержит чужих пакетов (foreignSources пуст)', () => {
+  const root = mkEnvRoot([
+    ['dev-supo', ['npm:pi-open-tui']],
+    ['dev-vtb', ['npm:pi-open-tui@0.4.6']],
+    ['other', ['npm:@wangjq4214/pi-open-tui']],
+  ]);
+  try {
+    const conflicts = packageConflicts(scan(root)!);
+    assert.equal(conflicts.length, 1);
+    assert.deepEqual(foreignSources(conflicts[0]!.name, conflicts[0]!.declarations.map((d) => d.source)), []);
   } finally {
     rmSync(root, { recursive: true });
   }

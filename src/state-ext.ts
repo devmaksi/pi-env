@@ -13,6 +13,13 @@ export interface ExtState {
   view: ExtView;
   /** Курсор текущего списка: пикер каталога — по пакетам, `resolve` — по источникам. */
   cursor: number;
+  /**
+   * Шаг подтверждения на суб-экранах `resolve` и `gap`: первый Enter спрашивает,
+   * второй запускает процесс. Операция снимает пакет с общего `<store>` и переписывает
+   * `settings.json` всех окружений группы, поэтому без подтверждения остаётся единственный
+   * разрушительный путь в фиче (`X` — просто удаление пакета — спрашивает).
+   */
+  confirm: boolean;
   updating: string | null;
   installing: string | null;
   removing: string | null;
@@ -28,7 +35,7 @@ export interface ExtState {
 /** Пустое состояние вкладки «Расширения» с переопределением полей. */
 export function freshExt(partial: Partial<ExtState>): ExtState {
   return {
-    view: 'catalog', cursor: 0, updating: null, installing: null, removing: null,
+    view: 'catalog', cursor: 0, confirm: false, updating: null, installing: null, removing: null,
     conflictName: null, resolving: null, catalog: [], catalogStatus: 'loading', query: '',
     ...partial,
   };
@@ -54,44 +61,53 @@ export function extMachine(state: AppState, action: Action, ctx: ReducerCtx): Ap
 
 /**
  * Суб-экран «Разрешить конфликт источников»: ↑↓ по уникальным источникам группы,
- * Enter — применить выбранный (выполняет цикл: объявления окружений + хранилище),
- * Esc — закрыть. Варианты берутся из снимка окружений (`ctx.conflicts`), поэтому
- * окружения, объявившие один и тот же источник, не плодят лишних строк.
+ * Enter — спросить подтверждение, повторный Enter — применить выбранный (цикл:
+ * объявления окружений + хранилище), Esc — закрыть. Варианты берутся из снимка
+ * окружений (`ctx.conflicts`), поэтому окружения, объявившие один и тот же источник,
+ * не плодят лишних строк. Выбор другого источника снимает подтверждение: оно
+ * относится к конкретному источнику, а инфо-панель показывает удаление именно его.
  */
 function extResolve(state: AppState, ext: ExtState, action: Action, ctx: ReducerCtx): AppState | null {
   const sources = conflictSourcesOf(ctx, ext.conflictName);
   if (action === 'up' || action === 'down') {
     if (sources.length === 0) return state;
     const delta = action === 'up' ? -1 : 1;
-    return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + sources.length) % sources.length } };
+    return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + sources.length) % sources.length, confirm: false } };
   }
   if (action === 'esc') return { ...state, ext: null };
   if (action === 'enter') {
     const chosen = sources[ext.cursor];
     if (chosen === undefined) return state;
-    return { ...state, ext: { ...ext, view: 'resolving', resolving: chosen.source } };
+    if (!ext.confirm) return { ...state, ext: { ...ext, confirm: true } };
+    return { ...state, ext: { ...ext, view: 'resolving', resolving: chosen.source, confirm: false } };
   }
   return null;
 }
 
 /**
  * Суб-экран «Привести хранилище к объявлениям окружений» (`view: 'gap'`): ↑↓ по разрывам
- * реестра, Enter — применить выбранный (тот же цикл, что и у разрешения конфликта:
- * объявления окружений группы + `pi remove`/`pi install` в `<store>`), Esc — закрыть.
- * Повтор идемпотентен: если реестр уже приведён, разрыва в снимке нет и экран не открывается.
+ * реестра, Enter — спросить подтверждение, повторный Enter — применить выбранный (тот же
+ * цикл, что и у разрешения конфликта: объявления окружений группы + `pi remove`/`pi install`
+ * в `<store>`), Esc — закрыть. Подтверждение нужно и здесь: `pi remove` проигравшего
+ * снимает объявление с общего хранилища. Повтор идемпотентен: если реестр уже приведён,
+ * разрыва в снимке нет и экран не открывается.
  */
 function extGap(state: AppState, ext: ExtState, action: Action, ctx: ReducerCtx): AppState | null {
   const gaps = ctx.gaps ?? [];
   if (action === 'up' || action === 'down') {
     if (gaps.length === 0) return state;
     const delta = action === 'up' ? -1 : 1;
-    return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + gaps.length) % gaps.length } };
+    return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + gaps.length) % gaps.length, confirm: false } };
   }
   if (action === 'esc') return { ...state, ext: null };
   if (action === 'enter') {
     const gap = gaps[ext.cursor];
     if (gap === undefined) return state;
-    return { ...state, ext: { ...ext, view: 'resolving', conflictName: gap.identity, resolving: gap.declared } };
+    if (!ext.confirm) return { ...state, ext: { ...ext, confirm: true } };
+    return {
+      ...state,
+      ext: { ...ext, view: 'resolving', conflictName: gap.identity, resolving: gap.declared, confirm: false },
+    };
   }
   return state;
 }

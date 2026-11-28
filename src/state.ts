@@ -71,6 +71,13 @@ export interface AppState {
   /** Разрыв реестра хранилища: пакет объявлен окружениями, но не установлен в `<store>`. */
   storeGaps: RegistryGap[];
   /**
+   * Объявления реестра `<store>/settings.json` целиком (строки, а не разобранные пакеты):
+   * суб-экраны `resolve`/`gap` показывают по ним, что сейчас стоит в хранилище и что
+   * из него уедет. `listRegistryPackages` даёт не то же самое: объявление без файлов
+   * пакета в него не входит по `git:`/`path:`-источникам.
+   */
+  storeRegistry?: string[];
+  /**
    * Есть ли общий пакетный корень `<store>/npm` как каталог. `false` — корень пропал,
    * и «нет файлов» у всех пакетов объясняется одной причиной (вкладка говорит о корне,
    * а не сводкой по пакетам). `undefined` — не проверялось (тестовые фикстуры).
@@ -105,10 +112,11 @@ export const LANGUAGE_ROW = 4; // «Язык» — последняя строк
 
 export function initialState(
   catalog: Catalog = emptyCatalog(), storePackages: PkgItem[] = catalog.packages, storeGaps: RegistryGap[] = [],
+  storeRegistry: string[] = [],
 ): AppState {
   return {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog, storePackages, storeGaps, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog, storePackages, storeGaps, storeRegistry, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   };
 }
 

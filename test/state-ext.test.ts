@@ -85,11 +85,39 @@ test('суб-экран: ↑↓ ходят по уникальным источ�
   assert.equal(s.ext!.cursor, 1);
 });
 
-test('суб-экран: Enter — resolving с выбранным источником', () => {
+// Операция снимает пакет с общего `<store>` и переписывает `settings.json` всех окружений
+// группы, поэтому Enter не имеет права запускать её сразу (удаление пакета `X` спрашивает).
+const openResolve = (): AppState => {
   const open = reducer(tab(), 'S', rc());
-  const s = reducer({ ...open, ext: { ...open.ext!, cursor: 1 } }, 'enter', rc());
+  return { ...open, ext: { ...open.ext!, cursor: 1 } };
+};
+
+test('суб-экран: первый Enter — только подтверждение, процесс не начат', () => {
+  const s = reducer(openResolve(), 'enter', rc());
+  assert.equal(s.ext!.view, 'resolve');
+  assert.equal(s.ext!.confirm, true);
+  assert.equal(s.ext!.resolving, null);
+});
+
+test('суб-экран: Enter дважды — resolving с выбранным источником', () => {
+  let s = reducer(openResolve(), 'enter', rc());
+  s = reducer(s, 'enter', rc());
   assert.equal(s.ext!.view, 'resolving');
   assert.equal(s.ext!.resolving, 'npm:pi-open-tui@0.4.6');
+  assert.equal(s.ext!.confirm, false);
+});
+
+test('суб-экран: ↑↓ после подтверждения снимают подтверждение (выбор другой)', () => {
+  let s = reducer(openResolve(), 'enter', rc());
+  s = reducer(s, 'down', rc());
+  assert.equal(s.ext!.confirm, false);
+  assert.equal(s.ext!.view, 'resolve');
+  assert.equal(s.ext!.resolving, null);
+});
+
+test('суб-экран: Esc на подтверждении — закрыть, а не применить', () => {
+  const s = reducer(reducer(openResolve(), 'enter', rc()), 'esc', rc());
+  assert.equal(s.ext, null);
 });
 
 test('суб-экран: Esc до выбора — закрытие (экрана процесса это не касается)', () => {
@@ -158,6 +186,10 @@ test('суб-экран приведения: ↑↓ по разрывам, Ente
   assert.equal(s.ext!.cursor, 1);
   s = reducer(s, 'up', rc([], gaps));
   assert.equal(s.ext!.cursor, 0);
+  // Первый Enter — подтверждение (операция снимает объявление с общего хранилища), второй — цикл
+  s = reducer(s, 'enter', rc([], gaps));
+  assert.equal(s.ext!.view, 'gap');
+  assert.equal(s.ext!.confirm, true);
   s = reducer(s, 'enter', rc([], gaps));
   assert.equal(s.ext!.view, 'resolving');
   assert.equal(s.ext!.conflictName, 'npm:pi-open-tui');
@@ -235,7 +267,8 @@ test('S на строке без файлов — своё приведение 
   assert.equal(s.ext!.view, 'gap');
   assert.equal(s.ext!.cursor, 1, 'курсор на разрыве своей идентичности');
   // Enter по своему разрыву приводит реестр к объявлению окружений, а не к закреплённой строке
-  s = reducer(s, 'enter', rc([], gaps));
+  // (сначала подтверждение, затем операция)
+  s = reducer(reducer(s, 'enter', rc([], gaps)), 'enter', rc([], gaps));
   assert.equal(s.ext!.view, 'resolving');
   assert.equal(s.ext!.conflictName, 'npm:pi-gone');
   assert.equal(s.ext!.resolving, 'npm:pi-gone');

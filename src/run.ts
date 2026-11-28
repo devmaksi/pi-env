@@ -102,6 +102,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   // разрешения конфликта: конфликта в снимке уже нет, и вход `S` выбора победителя
   // был бы слепым — поэтому `S` без конфликта на строке открывает приведение реестра.
   let storeGaps: RegistryGap[] = [];
+  // Объявления реестра `<store>/settings.json` целиком — по ним суб-экраны `resolve`/`gap`
+  // показывают, что сейчас стоит в хранилище и что из него уйдёт (`doResolveConflict`
+  // отбирает проигравших тем же фильтром).
+  let storeRegistry: string[] = [];
   let state: AppState = {
     ...initialState(catalog, storePackages),
     // «нет файлов» у всех пакетов сразу объясняется отсутствием общего корня — об этом говорит
@@ -197,7 +201,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   // Разрывы читаются по снимку и журналу,
   // поэтому после создания кэша и журнала.
   storeGaps = readStoreGaps();
-  state = { ...state, storeGaps };
+  state = { ...state, storeGaps, storeRegistry };
 
   function load(): { envs: Environment[]; status: string | null } {
     const scanned = cache.get().envs;
@@ -252,6 +256,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
 
   function readStoreGaps(): RegistryGap[] {
     const registry = storeRegistrySources(storeDir);
+    storeRegistry = registry ?? [];
     return registry === null ? [] : storeRegistryGaps(load().envs, registry);
   }
 
@@ -272,7 +277,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
       log('catalog', `${storeDir}: ${errText(err)}`);
     }
     storeGaps = readStoreGaps();
-    state = { ...state, catalog, storePackages, storeGaps, storeNpmRoot: storeRootExists(storeDir, 'npm') };
+    state = {
+      ...state, catalog, storePackages, storeGaps, storeRegistry,
+      storeNpmRoot: storeRootExists(storeDir, 'npm'),
+    };
   }
 
   /** Общий финал pi-команды: результат в reducer, перечитка каталога, отрисовка. */

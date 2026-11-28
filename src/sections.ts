@@ -22,7 +22,7 @@ import {
 } from './state.js';
 import type { Environment } from './environments.js';
 import type { PkgItem } from './catalog.js';
-import { conflictSources, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage } from './environments.js';
+import { conflictSources, foreignSources, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage } from './environments.js';
 import { filterPackages } from './catalog.js';
 import { liveMarker, mergeLive } from './mcp.js';
 import { formatTs, trashLabel, type TrashEntry } from './trash.js';
@@ -680,6 +680,12 @@ function extList(ctx: Ctx): Section {
     if (conf !== undefined) {
       right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.conflict', { name: conf.name }) + c(ANSI.reset, ctx.useColor));
       for (const d of conf.declarations) right.push('  ' + d.env + ': ' + d.source);
+      // Та же страховка, что и на суб-экране: объявления с другой идентичностью — другие
+      // пакеты, и разрешение конфликта их не объединит.
+      const foreign = foreignSources(conf.name, conf.declarations.map((d) => d.source));
+      if (foreign.length > 0) {
+        right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.conflict.foreign', { v: foreign.join(', ') }) + c(ANSI.reset, ctx.useColor));
+      }
       right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'ext.conflict.hint') + c(ANSI.reset, ctx.useColor));
     }
     const gap = gapOf.get(pkey(selectedPkg));
@@ -753,6 +759,28 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
   return { left, right, cursorRow: ext.catalogStatus === 'ready' ? 2 + ext.cursor : -1 };
 }
 
+/**
+ * Что выбранный источник сделает с общим хранилищем: какие объявления этого пакета стоят
+ * в `<store>/settings.json` сейчас, какие из них уйдут (`pi remove`) и что будет
+ * установлено (`pi install`). Отбор — по идентичности (`pkgIdentity`) и по правилу «не
+ * победитель», как в `doResolveConflict`, поэтому панель обещает ровно то, что произойдёт.
+ * `showStore` — нужна ли строка «в хранилище сейчас» (у суб-экрана разрыва она уже есть
+ * под своим ключом `ext.gap.registered`).
+ */
+function applyPreview(ctx: Ctx, right: string[], inStore: string[], winner: string | null, showStore: boolean): void {
+  const dim = (s: string): string => c(ANSI.dim, ctx.useColor) + s + c(ANSI.reset, ctx.useColor);
+  if (showStore) {
+    right.push(inStore.length === 0
+      ? dim(t(ctx.lang, 'ext.conflict.no-store'))
+      : t(ctx.lang, 'ext.conflict.in-store', { v: inStore.join(', ') }));
+  }
+  const losers = winner === null ? [] : inStore.filter((s) => s !== winner);
+  if (losers.length > 0) right.push(t(ctx.lang, 'ext.conflict.will-remove', { v: losers.join(', ') }));
+  if (winner !== null && !inStore.includes(winner)) {
+    right.push(t(ctx.lang, 'ext.conflict.will-install', { v: winner }));
+  }
+}
+
 // Вкладка «Расширения»: суб-экран «Разрешить конфликт источников» (выбор победителя).
 // Варианты — уникальные источники группы из снимка окружений: окружения, объявившие один
 // источник, получают его все, поэтому строка на объявление была бы обманкой.
@@ -770,12 +798,32 @@ function extResolveView(ext: ExtState, ctx: Ctx): Section {
   const srcMax = Math.max(PKG_NAME_MAX, ctx.L.leftWidth - 4);
   sources.forEach((s, i) => left.push(listRow(i, ext.cursor, truncateName(s.source, srcMax), ctx.L.leftWidth, ctx.useColor)));
   if (conf !== undefined) right.push(bold('⚠ ' + t(ctx.lang, 'ext.store.conflict', { name: conf.name })));
+  // Страховка: группа конфликта строится по идентичности пакета (`packageConflicts`),
+  // поэтому чужих пакетов в ней быть не должно. Если они появились — экран обязан это
+  // сказать: выбор победителя их объявления не объединит.
+  if (conf !== undefined) {
+    const foreign = foreignSources(conf.name, conf.declarations.map((d) => d.source));
+    if (foreign.length > 0) right.push(bold('⚠ ' + t(ctx.lang, 'ext.conflict.foreign', { v: foreign.join(', ') })));
+  }
   const cur = sources[ext.cursor];
   if (cur !== undefined) {
     right.push(cur.source);
     right.push(t(ctx.lang, 'ext.conflict.envs', { v: cur.envs.join(', ') }));
   }
+  // Что реально стоит в реестре <store>/settings.json и что из хранилища уедет: ровно те
+  // объявления, которые снимает `doResolveConflict` (фильтр по идентичности группы), плюс
+  // установка победителя, если его в реестре нет. Без этого разрушительная часть операции
+  // оставалась бы невидимой.
+  const inStore = ext.conflictName === null
+    ? []
+    : (ctx.state.storeRegistry ?? []).filter((s) => pkgIdentity(s) === ext.conflictName);
+  applyPreview(ctx, right, inStore, cur === undefined ? null : cur.source, true);
   right.push(dim(t(ctx.lang, 'ext.conflict.apply')));
+  // До подтверждения Enter только спрашивает — строка об этом, чтобы одиночный Enter
+  // не выглядел как «готово»; после — сам вопрос о применении выбранного.
+  right.push(ext.confirm
+    ? bold('⚠ ' + t(ctx.lang, 'ext.conflict.confirm', { v: cur === undefined ? '' : cur.source }))
+    : dim(t(ctx.lang, 'ext.conflict.enter')));
   right.push(dim(t(ctx.lang, 'hint.confirm')));
   right.push(dim(t(ctx.lang, 'hint.cancel')));
   return { left, right, cursorRow: sources.length === 0 ? -1 : 1 + Math.min(ext.cursor, sources.length - 1) };
@@ -804,7 +852,12 @@ function extGapView(ext: ExtState, ctx: Ctx): Section {
       : t(ctx.lang, 'ext.gap.registered', { v: g.registered.join(', ') }));
     const users = storePackageUsage(ctx.envs, g.declared);
     if (users.length > 0) right.push(t(ctx.lang, 'ext.gap.envs', { v: users.join(', ') }));
+    // Разрыв тоже снимает объявление с общего хранилища (`pi remove` проигравшего).
+    applyPreview(ctx, right, g.registered, g.declared, false);
     right.push(dim(t(ctx.lang, 'ext.gap.apply')));
+  }
+  if (ext.confirm) {
+    right.push(bold('⚠ ' + t(ctx.lang, 'ext.conflict.confirm', { v: g === undefined ? '' : g.declared })));
   }
   right.push(dim(t(ctx.lang, 'hint.confirm')));
   right.push(dim(t(ctx.lang, 'hint.cancel')));

@@ -54,6 +54,19 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   of the winner in `<store>`, sequentially under the store lock, with the «⏳ N s» counter and `Esc`
   cancelling the process. If the winner is already in the registry there are no store operations at all;
   the registry itself is edited by pi, not by us.
+- **The chooser asks before it destroys, and says what will be removed.** That single Enter was the
+  only destructive path in the feature without a confirmation — even plain `X` (removing one package)
+  asks — and it was invisible which declaration would leave the shared store. Enter on the `resolve`
+  and `gap` sub-screens now opens a confirmation step (`ExtState.confirm`): the second Enter starts
+  `resolving`, `↑↓` to another source drops the confirmation, `Esc` closes the sub-screen. Before
+  applying, the info panel names the registry entry of that package
+  (`ext.conflict.in-store`), the declarations `pi remove` will take out of `<store>/settings.json`
+  (`ext.conflict.will-remove`) and what `pi install` will add (`ext.conflict.will-install`) — computed
+  by the same `pkgIdentity` filter as `doResolveConflict`, so the panel cannot promise something else.
+  A declaration in the group whose identity differs from the group's is marked «these are different
+  packages» (`ext.conflict.foreign`, helper `foreignSources`): the group is keyed by identity, so the
+  marker is a guard against sliding back to short-name grouping, which would delete another
+  publisher's package.
 - **The conflict group and every package counter are keyed by package identity, not by a short
   name.** pi distinguishes installed packages by `getPackageIdentity`: for npm the scope is part of
   the name, for git it is `host/path` without a ref. So `npm:pi-open-tui` and

@@ -224,6 +224,61 @@ test('суб-экран выбора победителя: курсор пере
   }
 });
 
+// Разрушительная часть операции — что уедет из общего хранилища: без этих строк выбор
+// победителя выглядел бы безобидным («пакет только переименовывается»).
+// Отбор — по идентичности, как в `doResolveConflict`: реестр стоит на проигравшем.
+test('суб-экран выбора победителя: источник в реестре, что уйдёт из хранилища и что установится', () => {
+  const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
+  const state = {
+    ...st,
+    storeRegistry: ['npm:pi-open-tui@0.4.6'],
+    ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor: 0 }),
+  };
+  const s = render({ state, envs, width: 110, height: 22, ...base });
+  assert.ok(s.includes(t('ru', 'ext.conflict.in-store', { v: 'npm:pi-open-tui@0.4.6' })), s);
+  assert.ok(s.includes(t('ru', 'ext.conflict.will-remove', { v: 'npm:pi-open-tui@0.4.6' })), s);
+  assert.ok(s.includes(t('ru', 'ext.conflict.will-install', { v: 'npm:pi-open-tui' })), s);
+  // До подтверждения строки применения нет, есть подсказка, что Enter спросит
+  assert.ok(s.includes(t('ru', 'ext.conflict.enter')), s);
+  assert.ok(!s.includes(t('ru', 'ext.conflict.confirm', { v: 'npm:pi-open-tui' })), s);
+});
+
+test('суб-экран выбора победителя: подтверждение — после Enter, и называет выбранный источник', () => {
+  const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
+  const state = {
+    ...st,
+    storeRegistry: ['npm:pi-open-tui@0.4.6'],
+    ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor: 1, confirm: true }),
+  };
+  const s = render({ state, envs, width: 110, height: 22, ...base });
+  assert.ok(s.includes(t('ru', 'ext.conflict.confirm', { v: 'npm:pi-open-tui@0.4.6' })), s);
+  // победитель уже в реестре — снимать нечего, строки об удалении нет
+  assert.ok(!s.includes(t('ru', 'ext.conflict.will-remove', { v: 'npm:pi-open-tui@0.4.6' })), s);
+});
+
+test('суб-экран выбора победителя: пакета в реестре нет — removal не обещается, установка показана', () => {
+  const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
+  const state = {
+    ...st,
+    storeRegistry: [],
+    ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor: 0 }),
+  };
+  const s = render({ state, envs, width: 110, height: 22, ...base });
+  assert.ok(s.includes(t('ru', 'ext.conflict.no-store')), s);
+  assert.ok(!s.includes(t('ru', 'ext.conflict.will-remove', { v: '' })), s);
+  assert.ok(s.includes(t('ru', 'ext.conflict.will-install', { v: 'npm:pi-open-tui' })), s);
+});
+
+// Маркер о разных пакетах — страховка на случай, если группировка конфликта съедет с
+// идентичности (`pkgIdentity`) на короткое имя. На корректной группировке его нет.
+test('группа конфликта одного пакета не помечена «это разные пакеты»', () => {
+  const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
+  const state = { ...st, ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui' }) };
+  const s = render({ state, envs, width: 110, height: 22, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.conflict', { name: 'npm:pi-open-tui' })), s);
+  assert.ok(!s.includes(t('ru', 'ext.conflict.foreign', { v: 'npm:pi-open-tui' })), s);
+});
+
 test('экран приведения хранилища: текст операции и подсказка отмены', () => {
   const state = { ...st, ext: freshExt({ view: 'resolving', conflictName: 'npm:pi-open-tui', resolving: 'npm:pi-open-tui' }) };
   const s = render({ state, envs: [env('dev-supo', ['npm:pi-open-tui'])], width: 90, height: 20, ...base });
@@ -237,19 +292,22 @@ test('кадр суб-экрана выбора источника: ровно h
     env('search', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6']),
   ];
   for (const view of ['resolve', 'resolving'] as const) {
+    for (const confirm of [false, true]) {
     for (const width of [40, 62, 90]) {
       const state = {
         ...st,
-        ext: freshExt({ view, conflictName: 'npm:pi-open-tui', resolving: 'npm:pi-open-tui@0.4.6', cursor: 1 }),
+        storeRegistry: ['npm:pi-open-tui'],
+        ext: freshExt({ view, confirm, conflictName: 'npm:pi-open-tui', resolving: 'npm:pi-open-tui@0.4.6', cursor: 1 }),
       };
       const s = render({ state, envs, width, height: 20, ...base });
       const lines = s.split('\n');
-      assert.equal(lines.length, 20, `${view} width=${width}`);
+      assert.equal(lines.length, 20, `${view} confirm=${confirm} width=${width}`);
       for (const line of lines) {
         assert.equal(lastCol(line, () => 1, width), width, `1-клеточный ${view} w=${width}: ${JSON.stringify(line)}`);
         assert.equal(lastCol(line, wide, width), width, `2-клеточный ${view} w=${width}: ${JSON.stringify(line)}`);
         assert.equal(visibleWidth(line) <= width, true, `ширина ${view} w=${width}: ${JSON.stringify(line)}`);
       }
+    }
     }
   }
 });
@@ -293,12 +351,41 @@ test('суб-экран приведения реестра: разрывы, ч�
   assert.ok(s.includes(t('ru', 'ext.gap.registered', { v: 'npm:pi-open-tui@0.4.6' })), s);
   assert.ok(s.includes(t('ru', 'ext.gap.envs', { v: 'dev-supo' })), s);
   assert.ok(s.includes(t('ru', 'ext.gap.apply')), s);
+  // Приведение реестра тоже снимает объявление с общего хранилища — оно названо
+  assert.ok(s.includes(t('ru', 'ext.conflict.will-remove', { v: 'npm:pi-open-tui@0.4.6' })), s);
   const lines = s.split('\n');
   assert.equal(lines.length, 22, s);
   for (const line of lines) {
     assert.equal(lastCol(line, () => 1, 110), 110, JSON.stringify(line));
     assert.equal(lastCol(line, wide, 110), 110, JSON.stringify(line));
     assert.equal(visibleWidth(line) <= 110, true, JSON.stringify(line));
+  }
+});
+
+// Приведение реестра тоже разрушительно (`pi remove` проигравшего), поэтому и на нём
+// подтверждение появляется только по Enter и называет применяемое объявление.
+test('суб-экран приведения реестра: подтверждение — после Enter, до него строки применения нет', () => {
+  const envs = [env('dev-supo', ['npm:pi-open-tui'])];
+  const state = {
+    ...st,
+    storeRegistry: ['npm:pi-open-tui@0.4.6'],
+    ext: freshExt({ view: 'gap', cursor: 0, confirm: true }),
+    storeGaps: [{ identity: 'npm:pi-open-tui', declared: 'npm:pi-open-tui', registered: ['npm:pi-open-tui@0.4.6'] }],
+  };
+  const s = render({ state, envs, width: 110, height: 22, ...base });
+  assert.ok(s.includes(t('ru', 'ext.conflict.confirm', { v: 'npm:pi-open-tui' })), s);
+  const plain = { ...state, ext: freshExt({ view: 'gap', cursor: 0 }) };
+  const c = render({ state: plain, envs, width: 110, height: 22, ...base });
+  assert.ok(!c.includes(t('ru', 'ext.conflict.confirm', { v: 'npm:pi-open-tui' })), c);
+  // кадр с подтверждением обязан оставаться ровно height строк фиксированной ширины
+  for (const width of [40, 62, 110]) {
+    const lines = render({ state, envs, width, height: 22, ...base }).split('\n');
+    assert.equal(lines.length, 22, `width=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
   }
 });
 

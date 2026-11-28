@@ -234,7 +234,9 @@ const settingsOf = (dir: string): { theme?: string; packages?: string[] } =>
 
 // ↑ по вариантам — уникальные источники, отсортированные по строке объявления:
 // курсор 0 — актуальный `npm:pi-open-tui`, курсор 1 — закреплённый `npm:pi-open-tui@0.4.6`.
-const KEYS_RESOLVE = ['tab', 'S', 'enter', 'ctrlc'];
+// `S` → Enter — только подтверждение, второй Enter — сама операция (шаг подтверждения обязателен:
+// снимаются объявления с общего `<store>` и перезаписываются `settings.json` группы).
+const KEYS_RESOLVE = ['tab', 'S', 'enter', 'enter', 'ctrlc'];
 
 test('сквозной: S разрешает конфликт — объявления всех окружений группы и основной агент', async () => {
   const fx = conflictRoot();
@@ -246,6 +248,26 @@ test('сквозной: S разрешает конфликт — объявле
   assert.deepEqual(settingsOf(join(fx.rt, 'dev-supo')).packages, ['npm:pi-open-tui', 'npm:pi-zentui']);
   assert.deepEqual(settingsOf(fx.agent).packages, ['npm:pi-open-tui'], 'основной агент — тоже в группе');
   assert.equal(settingsOf(join(fx.rt, 'dev-supo')).theme, 'dark', 'прочие поля settings.json сохранены');
+});
+
+// Единственный разрушительный путь фичи обязан спрашивать: `X` (просто удаление пакета)
+// подтверждение имеет, а `S` снимал пакет с общего `<store>` и переписывал `settings.json`
+// всех окружений группы по одному Enter. Одиночный Enter — только подтверждение.
+test('сквозной: одиночный Enter — подтверждение без операций и без правок объявлений', async () => {
+  const fx = conflictRoot();
+  const { painted, launches } = await driveAt(fx.rt, ['tab', 'S', 'enter', 'ctrlc'], fx.agent);
+  const all = painted.join('\n');
+  assert.ok(all.includes(t('ru', 'ext.conflict.confirm', { v: 'npm:pi-open-tui' })), all.slice(-1500));
+  // Что именно уедет из хранилища — видно до применения
+  assert.ok(all.includes(t('ru', 'ext.conflict.in-store', { v: 'npm:pi-open-tui@0.4.6' })), all.slice(0, 1500));
+  assert.ok(all.includes(t('ru', 'ext.conflict.will-remove', { v: 'npm:pi-open-tui@0.4.6' })), all.slice(0, 1500));
+  assert.equal(
+    launches.filter((l) => l.cmd === 'pi' && (l.args[0] === 'remove' || l.args[0] === 'install')).length,
+    0, JSON.stringify(launches.map((l) => l.args)),
+  );
+  assert.deepEqual(settingsOf(join(fx.rt, 'dev-vtb')).packages, ['npm:pi-open-tui@0.4.6', 'npm:pi-zentui'],
+    'объявления группы не переписаны');
+  assert.deepEqual(settingsOf(fx.agent).packages, ['npm:pi-open-tui'], 'основной агент не тронут');
 });
 
 test('сквозной: хранилище приводится к победителю — pi remove и pi install в каталог хранилища', async () => {
@@ -293,7 +315,7 @@ test('сквозной: Esc на экране разрешения снимае�
       resolve({ ok: false, stdout: '', stderr: '', cancelled: true, timedOut: false, timeoutMs });
     }, { once: true }));
   };
-  const { painted } = await driveAt(fx.rt, ['tab', 'S', 'enter', 'esc', 'ctrlc'], fx.agent, hang);
+  const { painted } = await driveAt(fx.rt, ['tab', 'S', 'enter', 'enter', 'esc', 'ctrlc'], fx.agent, hang);
   const rem = launched.filter((l) => l.cmd === 'pi' && l.args[0] === 'remove');
   assert.equal(rem.length, 1, JSON.stringify(launched.map((l) => l.args)));
   assert.equal(rem[0].agentDir, fx.store);
@@ -309,7 +331,7 @@ test('сквозной: Esc на экране разрешения снимае�
 // (иначе «повтор идемпотентен» означало бы переустановку того же пакета).
 test('сквозной: победитель уже в реестре хранилища — разрешению не нужны операции в хранилище', async () => {
   const fx = conflictRoot();
-  const { painted, launches } = await driveAt(fx.rt, ['tab', 'S', 'down', 'enter', 'ctrlc'], fx.agent);
+  const { painted, launches } = await driveAt(fx.rt, ['tab', 'S', 'down', 'enter', 'enter', 'ctrlc'], fx.agent);
   const ops = launches.filter((l) => l.cmd === 'pi' && (l.args[0] === 'remove' || l.args[0] === 'install'));
   assert.deepEqual(ops.map((l) => l.args), [], JSON.stringify(launches));
   assert.deepEqual(settingsOf(join(fx.rt, 'dev-supo')).packages, ['npm:pi-open-tui@0.4.6', 'npm:pi-zentui']);
@@ -348,7 +370,7 @@ test('сквозной: недоведённый шаг в хранилище �
   const regOf = (): string[] => (JSON.parse(readFileSync(join(fx.store, 'settings.json'), 'utf8')).packages ?? []) as string[];
 
   // Первый заход: объявления переписаны, а шаг в хранилище не выполнен (реестр не меняется).
-  const first = await driveAt(fx.rt, ['tab', 'S', 'enter', 'ctrlc'], fx.agent);
+  const first = await driveAt(fx.rt, KEYS_RESOLVE, fx.agent);
   const ff = first.painted.join('\n');
   assert.ok(ff.includes(t('ru', 'status.conflict-resolved', { name: 'npm:pi-open-tui', winner: 'npm:pi-open-tui', envs: 3 })), ff.slice(-1200));
   const gap = await driveAt(fx.rt, ['tab', 'ctrlc'], fx.agent);
@@ -377,7 +399,7 @@ test('сквозной: недоведённый шаг в хранилище �
 
   // Один заход = одно разрыв: процесс прошлого захода должен закончиться до следующего `S`
   // (на экране процесса клавиши не обрабатываются), поэтому каждый заход — отдельный прогон.
-  const second = await driveAt(fx.rt, ['tab', 'S', 'enter', 'ctrlc'], fx.agent, writing(log2));
+  const second = await driveAt(fx.rt, ['tab', 'S', 'enter', 'enter', 'ctrlc'], fx.agent, writing(log2));
   const sf = second.painted.join('\n');
   assert.ok(sf.includes(t('ru', 'ext.gap.title', { n: 2 })), 'S открыл суб-экран приведения, а не выбор победителя');
   assert.ok(sf.includes(t('ru', 'status.registry-repaired', { name: 'npm:pi-open-tui', winner: 'npm:pi-open-tui' })), sf.slice(-1500));
@@ -385,7 +407,7 @@ test('сквозной: недоведённый шаг в хранилище �
   assert.ok(log2.filter((l) => l.cmd === 'pi').every((l) => l.agentDir === fx.store), 'операции идут в каталог хранилища');
 
   // Второй разрыв — пакет окружений, которого в реестре не было вовсе: только install.
-  const third = await driveAt(fx.rt, ['tab', 'S', 'enter', 'ctrlc'], fx.agent, writing(log3));
+  const third = await driveAt(fx.rt, ['tab', 'S', 'enter', 'enter', 'ctrlc'], fx.agent, writing(log3));
   assert.ok(third.painted.join('\n').includes(t('ru', 'ext.gap.title', { n: 1 })), third.painted.join('\n').slice(0, 1500));
   assert.deepEqual(opsOf(log3), [['install', 'npm:pi-zentui']], JSON.stringify(log3));
   assert.deepEqual(regOf(), ['npm:pi-open-tui', 'npm:pi-zentui']);
@@ -439,7 +461,7 @@ test('сквозной: замок хранилища занят — приве�
   // down/e — форма e0; три down — строка «Хранилище»; enter+enter — включить; esc — из формы;
   // tab/S/enter — приведение реестра, пока очередь установки ещё не закончилась.
   const { painted } = await driveAt(
-    rt, ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'esc', 'tab', 'S', 'enter', 'ctrlc'], agent, hangInstall,
+    rt, ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'esc', 'tab', 'S', 'enter', 'enter', 'ctrlc'], agent, hangInstall,
   );
   const all = painted.join('\n');
   assert.ok(all.includes(t('ru', 'ext.gap.title', { n: 1 })), all.slice(0, 2000));
