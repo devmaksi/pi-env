@@ -57,8 +57,9 @@ const details = (over: Partial<Environment['details']> = {}): Environment['detai
   mcpError: null,
   mcpSkipped: [],
   modelsLink: 'off',
-  rootLinks: { npm: 'off', git: 'off' },
+  rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' },
   missingPackages: [],
+  artifactConflicts: [],
   ...over,
 });
 

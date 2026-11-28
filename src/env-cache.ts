@@ -2,7 +2,7 @@ import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { scan, withMain, type Environment } from './environments.js';
 import { listTrash, type TrashEntry } from './trash.js';
-import { storeModelsFile } from './store.js';
+import { storeModelsFile, STORE_ROOTS } from './store.js';
 
 /** Снимок окружений и корзины: `envs === null` — корень недоступен. */
 export interface ScanSnapshot {
@@ -21,8 +21,9 @@ function statTag(path: string): string {
 }
 
 /**
- * Подпись дерева окружений: имена окружений + для каждого mtime самого каталога и
- * `settings.json`/`mcp.json`/`extensions/`/`skills/`, плюс mtime корня, корзины
+ * Подпись дерева окружений: имена окружений + для каждого mtime самого каталога,
+ * `settings.json`/`mcp.json` и каждого общего корня (`npm`, `git`, `extensions`, `skills`,
+ * `prompts`, `themes`, `agents`), плюс mtime корня, корзины
  * и каталога main-агента (он вне `<root>`).
  * Каталог хранилища (`storeDir`) входит в подпись, если задан: файл каталога моделей,
  * реестр пакетов и манифест общего `npm`.
@@ -44,8 +45,9 @@ export function scanSignature(root: string, agentDir: string, storeDir: string |
       `${e.name}@${statTag(dir)}`,
       's=' + statTag(join(dir, 'settings.json')),
       'm=' + statTag(join(dir, 'mcp.json')),
-      'e=' + statTag(join(dir, 'extensions')),
-      'k=' + statTag(join(dir, 'skills')),
+      // Каждый общий корень окружения: у связанного окружения это mtime общего каталога
+      // (`statTag` идёт по симлинку), у несвязанного — своего.
+      ...STORE_ROOTS.map((root) => `r:${root}=` + statTag(join(dir, root))),
       // Правка содержимого своего `models.json` mtime каталога не меняет: без этой части
       // связь с хранилищем (`modelsLink`) могла бы показываться протухшей.
       'l=' + statTag(join(dir, 'models.json')),
@@ -61,7 +63,9 @@ export function scanSignature(root: string, agentDir: string, storeDir: string |
       // расширений всех связанных окружений
       'sr=' + statTag(join(storeDir, 'settings.json')),
       'sn=' + statTag(join(storeDir, 'npm', 'package.json')),
-      'sg=' + statTag(join(storeDir, 'git')),
+      // Каждый общий корень хранилища: состав артефактов (`skills/`, `themes/`) правится
+      // при включении хранилища и меняет видимость артефактов всех связанных окружений.
+      ...STORE_ROOTS.map((root) => `r:${root}=` + statTag(join(storeDir, root))),
     );
   }
   // Каталог main-агента живёт вне `<root>` — его правки иначе не видны совсем.
@@ -69,8 +73,7 @@ export function scanSignature(root: string, agentDir: string, storeDir: string |
     'main:' + statTag(agentDir),
     's=' + statTag(join(agentDir, 'settings.json')),
     'm=' + statTag(join(agentDir, 'mcp.json')),
-    'e=' + statTag(join(agentDir, 'extensions')),
-    'k=' + statTag(join(agentDir, 'skills')),
+    ...STORE_ROOTS.map((root) => `r:${root}=` + statTag(join(agentDir, root))),
     'l=' + statTag(join(agentDir, 'models.json')),
   );
   return parts.join('|');

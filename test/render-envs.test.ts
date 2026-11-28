@@ -57,8 +57,9 @@ const details = (over: Partial<Environment['details']> = {}): Environment['detai
   mcpError: null,
   mcpSkipped: [],
   modelsLink: 'off' as const,
-  rootLinks: { npm: 'off' as const, git: 'off' as const },
+  rootLinks: { npm: 'off' as const, git: 'off' as const, extensions: 'off' as const, skills: 'off' as const, prompts: 'off' as const, themes: 'off' as const, agents: 'off' as const },
   missingPackages: [] as string[],
+  artifactConflicts: [] as string[],
   ...over,
 });
 
@@ -146,12 +147,12 @@ test('свои каталоги моделей не показываются о�
 const brokenPackages: Environment = {
   name: 'nopkgs',
   path: '/root/nopkgs',
-  details: details({ rootLinks: { npm: 'broken', git: 'off' } }),
+  details: details({ rootLinks: { npm: 'broken', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }),
 };
 const missingPackageEnv: Environment = {
   name: 'stale',
   path: '/root/stale',
-  details: details({ rootLinks: { npm: 'linked', git: 'linked' }, missingPackages: ['pi-zentui'] }),
+  details: details({ rootLinks: { npm: 'linked', git: 'linked', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: ['pi-zentui'] }),
 };
 
 test('битая связь пакетного корня — ⚠ у имени и текст проблемы', () => {
@@ -221,7 +222,7 @@ test('кадр с основной записью: средняя граница
 const linkedRoots: Environment = {
   name: 'sharedpkgs',
   path: '/root/sharedpkgs',
-  details: details({ rootLinks: { npm: 'linked', git: 'linked' }, modelsLink: 'linked' }),
+  details: details({ rootLinks: { npm: 'linked', git: 'linked', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, modelsLink: 'linked' }),
 };
 
 test('инфо-панель: каталог пакетов из хранилища', () => {

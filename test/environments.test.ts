@@ -3,7 +3,10 @@ import assert from 'node:assert';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { conflictSources, foreignSources, scan, withMain, realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment } from '../src/environments.js';
+import {
+  allRootsLinked, conflictSources, foreignSources, hasBrokenRoot, linkedArtifactRoots, scan, withMain,
+  realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment,
+} from '../src/environments.js';
 import { rewritePackages } from '../src/store.js';
 import { patchSettings } from '../src/create.js';
 import { symlinkSync } from 'node:fs';
@@ -31,8 +34,8 @@ test('scan: только каталоги, сортировка, пустая д
     writeFileSync(join(dir, 'a', 'settings.json'), '{}');
     writeFileSync(join(dir, 'file.txt'), 'x');
     assert.deepEqual(scan(dir), [
-      { name: 'a', path: join(dir, 'a'), details: { hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off' }, missingPackages: [] } },
-      { name: 'b', path: join(dir, 'b'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off' }, missingPackages: [] } },
+      { name: 'a', path: join(dir, 'a'), details: { hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } },
+      { name: 'b', path: join(dir, 'b'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } },
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -52,7 +55,7 @@ test('scan: детализация — модель, инструменты, с�
       {
         name: 'dev',
         path: join(dir, 'dev'),
-        details: { hasSettings: true, model: 'p1/m1', tools: ['tool1.ts'], skills: ['sk-a', 'sk-b'], packages: ['npm:pkg-a'], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off' }, missingPackages: [] },
+        details: { hasSettings: true, model: 'p1/m1', tools: ['tool1.ts'], skills: ['sk-a', 'sk-b'], packages: ['npm:pkg-a'], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] },
       },
     ]);
   } finally {
@@ -82,7 +85,7 @@ test('scan: mcp.json окружения — имена в details.mcp', () => {
     writeFileSync(join(dir, 'dev', 'mcp.json'),
       JSON.stringify({ mcpServers: { browsermcp: { command: 'npx' } } }));
     assert.deepEqual(scan(dir), [
-      { name: 'dev', path: join(dir, 'dev'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: ['browsermcp'], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off' }, missingPackages: [] } },
+      { name: 'dev', path: join(dir, 'dev'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: ['browsermcp'], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } },
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -350,19 +353,34 @@ test('packageConflicts: одинаковые объявления одного �
   }
 });
 
-test('scan: rootLinks по каталогу хранилища и missingPackages против реестра', () => {
+test('scan: rootLinks по всем семи корням и missingPackages против реестра', () => {
   const root = mkEnvRoot([['dev', ['npm:pi-zentui', 'npm:absent-pkg']]]);
   try {
     const store = join(root, '.store');
     mkdirSync(join(store, 'npm'), { recursive: true });
+    mkdirSync(join(store, 'themes'), { recursive: true });
     writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: ['npm:pi-zentui'] }));
     symlinkSync(join(store, 'npm'), join(root, 'dev', 'npm'), 'dir');
+    symlinkSync(join(store, 'themes'), join(root, 'dev', 'themes'), 'dir');   // корень артефактов
     const env = scan(root, store)!.find((e) => e.name === 'dev')!;
-    assert.deepEqual(env.details.rootLinks, { npm: 'linked', git: 'off' });
+    assert.deepEqual(env.details.rootLinks, {
+      npm: 'linked', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'linked', agents: 'off',
+    });
+    assert.deepEqual(linkedArtifactRoots(env.details), ['themes']);
+    // частичная связь (линкуется не всё) — НЕ «связано»: иначе диалог «Хранилища» её выключал бы
+    assert.equal(allRootsLinked(env.details), false);
+    for (const r of ['git', 'extensions', 'skills', 'prompts', 'agents'] as const) {
+      mkdirSync(join(store, r), { recursive: true });
+      symlinkSync(join(store, r), join(root, 'dev', r), 'dir');
+    }
+    assert.equal(allRootsLinked(scan(root, store)!.find((e) => e.name === 'dev')!.details), true);
+    assert.equal(hasBrokenRoot(env.details), false);
     assert.deepEqual(env.details.missingPackages, ['npm:absent-pkg']);
     // без хранилища — rootLinks все off и missingPackages пустые
     const plain = scan(root)!.find((e) => e.name === 'dev')!;
-    assert.deepEqual(plain.details.rootLinks, { npm: 'off', git: 'off' });
+    assert.deepEqual(plain.details.rootLinks, {
+      npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off',
+    });
     assert.deepEqual(plain.details.missingPackages, []);
   } finally {
     rmSync(root, { recursive: true });
@@ -479,11 +497,11 @@ test('разрешение конфликта: переписка объявле
 const detG = (over: Partial<Environment['details']> = {}): Environment['details'] => ({
   hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [],
   settingsError: null, mcpError: null, mcpSkipped: [],
-  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off' }, missingPackages: [], ...over,
+  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], ...over,
 });
 // Пакетные корни окружения смотрят в хранилище — его объявления обязан содержать реестр.
 const shared = (name: string, packages: string[]): Environment =>
-  ({ name, path: '/root/' + name, details: detG({ packages, rootLinks: { npm: 'linked', git: 'linked' } }) });
+  ({ name, path: '/root/' + name, details: detG({ packages, rootLinks: { npm: 'linked', git: 'linked', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }) });
 // Свои npm/git: в общий реестр такой пакет не просится.
 const own = (name: string, packages: string[]): Environment =>
   ({ name, path: '/root/' + name, details: detG({ packages }) });

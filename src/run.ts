@@ -8,6 +8,8 @@ import {
 } from './environments.js';
 import { createScanCache } from './env-cache.js';
 import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreResult } from './store.js';
+import { artifactItems, itemEnabled } from './artifacts.js';
+import { allRootsLinked, hasBrokenRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
 import { listProviders, loadCatalog, listRegistryPackages, fetchPackageCatalog, normalizePkgSource, type CatalogPkg } from './catalog.js';
 import { hotkey } from './keys.js';
@@ -663,16 +665,20 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
         type: 'edit-start', name: row.name, path: row.path, main: row.main === true, settings,
         mcp: readMcpServers(row.path),
         store: row.details.modelsLink === 'linked',
-        storeRoots: row.details.rootLinks.npm !== 'off' || row.details.rootLinks.git !== 'off',
-        storeBroken: row.details.modelsLink === 'broken'
-          || row.details.rootLinks.npm === 'broken' || row.details.rootLinks.git === 'broken',
+        // Частичная связь (связаны не все корни) — намерение «включить», иначе диалог
+        // строки «Хранилище» выключал бы то, что пользователь собирался достроить.
+        storeRoots: allRootsLinked(row.details),
+        storeBroken: row.details.modelsLink === 'broken' || hasBrokenRoot(row.details),
+        // Отметки инструментов и скиллов связанного окружения — состав общего каталога,
+        // а не его файлы: предзаполнение берёт общие предметы, не снятые записями `-`.
+        marks: artifactMarks(row, storeDir),
         enabledModels: settings.enabledModels ?? [],
         modelCatalog: listProviders(row.path),
       }, rctx({ rows, tnames, names }));
     } else if (hotkey(key, 'r') && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
       // `R` на вкладке окружений — починка битых симлинков общего хранилища (модели и пакеты).
       const file = storeFile;
-      const rootsBroken = row.details.rootLinks.npm === 'broken' || row.details.rootLinks.git === 'broken';
+      const rootsBroken = hasBrokenRoot(row.details);
       if ((file !== null && row.details.modelsLink === 'broken') || rootsBroken) {
         let r: StoreResult = { ok: true };
         if (file !== null && row.details.modelsLink === 'broken') r = repairModelsLink(row.path, file, agentDir, state.language);
@@ -689,6 +695,22 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
       saveAppSettings(root, { color: state.colorToggle, recheckUpdates: state.recheckUpdates, recheckMcp: state.recheckMcp, storeDir: app.storeDir, language: state.language });
     }
     return { envs, prev };
+  }
+
+  /**
+   * Отметки состава артефактов для формы окружения: имена общих предметов, которые
+   * окружение видит (не сняты записью `-skills/foo`). `undefined` — артефактных корней
+   * у окружения нет, форма работает с файлами своих каталогов.
+   */
+  function artifactMarks(row: Environment, storeDir: string): { tools: string[]; skills: string[] } | undefined {
+    const file = storeFile;
+    if (file === null || storeDir === null) return undefined;
+    const settings = readSettings(row.path) ?? {};
+    const linked = (root: 'extensions' | 'skills') => row.details.rootLinks[root] === 'linked';
+    if (!linked('extensions') && !linked('skills')) return undefined;
+    const on = (root: 'extensions' | 'skills') =>
+      artifactItems(join(storeDir, root), root).filter((item) => itemEnabled(settings[root] ?? [], root, item, row.path));
+    return { tools: on('extensions'), skills: on('skills') };
   }
 
   function repaint(): void {

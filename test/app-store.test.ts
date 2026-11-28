@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run, type RunDeps } from '../src/run.js';
@@ -656,4 +656,109 @@ test('сквозной: общий каталог пакетов отсутст�
   const frame = painted.join('\n');
   assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.noroot'))), frame.slice(-2500));
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.nofiles.summary', { n: 1 }))), frame.slice(-2500));
+});
+
+// --- Подрез 2b: общие артефактные корни и сохранение видимости ---
+
+function file(path: string, body = 'x'): void {
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, body);
+}
+
+/** main-агент со своими артефактами + окружение e0 со своими скиллами. */
+function rootWithArtifacts(): { rt: string; agent: string } {
+  const agent = agentWithPackage();
+  file(join(agent, 'skills', 'main-a', 'SKILL.md'), 'a');
+  file(join(agent, 'skills', 'main-b', 'SKILL.md'), 'b');
+  file(join(agent, 'prompts', 'deploy.md'), 'd');
+  file(join(agent, 'themes', 'dark.json'), '{}');
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  file(join(rt, 'e0', 'skills', 'own-a', 'SKILL.md'), 'own');
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  return { rt, agent };
+}
+
+const ENABLE = ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'];
+const ALL_ROOTS = ['npm', 'git', 'extensions', 'skills', 'prompts', 'themes', 'agents'];
+
+test('сквозной: включение хранилища связывает все семь корней и переносит артефакты в хранилище', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  const { painted } = await driveAt(rt, ENABLE, agent);
+  const env = join(rt, 'e0');
+  const store = join(rt, '.store');
+  for (const root of ALL_ROOTS) {
+    assert.equal(readlinkSync(join(env, root)), join(store, root), `e0/${root} — симлинк: ${painted.join('\n').slice(-600)}`);
+    assert.equal(readlinkSync(join(agent, root)), join(store, root), `main/${root} — симлинк`);
+  }
+  assert.deepEqual(readdirSync(join(store, 'skills')).sort(), ['main-a', 'main-b', 'own-a'], 'артефакты обоих агентов стали общими');
+  assert.ok(existsSync(join(store, 'prompts', 'deploy.md')));
+  assert.ok(existsSync(join(store, 'themes', 'dark.json')));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'status.store-enabled'))));
+});
+
+test('сквозной: включение сохраняет видимость — общее имя без отметки не грузится, своё остаётся', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  await driveAt(rt, ENABLE, agent);
+  const envSettings = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  assert.deepEqual(envSettings.skills, ['-skills/main-a', '-skills/main-b'], 'скилл main-агента снят, своего предмета достаточно');
+  assert.deepEqual(envSettings.prompts, ['-prompts/deploy.md']);
+  assert.deepEqual(envSettings.themes, ['-themes/dark.json']);
+  // main-агент не получает чужой предмет молча: он тоже помечен снятием
+  const mainSettings = JSON.parse(readFileSync(join(agent, 'settings.json'), 'utf8'));
+  assert.deepEqual(mainSettings.skills, ['-skills/own-a']);
+});
+
+test('сквозной: занятое имя артефакта не перезаписывается — копия в снимке, окружение помечено ⚠', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  // второе окружение с тем же именем скилла и другим содержимым
+  file(join(rt, 'e1', 'skills', 'own-a', 'SKILL.md'), 'другое содержимое');
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  // включаем e0, затем e1 (строки списка: основной, e0, e1)
+  await driveAt(rt, ENABLE, agent);
+  const { painted } = await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const store = join(rt, '.store');
+  assert.equal(readFileSync(join(store, 'skills', 'own-a', 'SKILL.md'), 'utf8'), 'own', 'содержимое хранилища не перезаписано');
+  const snapshots = readdirSync(store).filter((n) => n.startsWith('skills.from-e1-'));
+  assert.equal(snapshots.length, 1, 'копия конфликта осталась в снимке хранилища');
+  assert.equal(readFileSync(join(store, snapshots[0]!, 'own-a', 'SKILL.md'), 'utf8'), 'другое содержимое');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'status.store-artifacts', { v: 'skills/own-a' }))), painted.join('\n').slice(-900));
+  // и⚠ в списке окружений: конфликт виден и после перезапуска цикла
+  const { painted: again } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);
+  assert.ok(again.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))), again.join('\n').slice(-900));
+});
+
+test('сквозной: сохранение формы связанного окружения оставляет файлы хранилища целыми', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  await driveAt(rt, ENABLE, agent);
+  const store = join(rt, '.store');
+  // Правка: пикер «Скиллы» показывает общие предметы (отметка = состав), включаем main-a и сохраняем.
+  const keys = ['down', 'e', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', 'enter', 'esc', 'down', 'down', 'enter', 'ctrlc'];
+  const { painted } = await driveAt(rt, keys, agent);
+  assert.ok(painted.some((f) => f.includes(t('ru', 'form.hint.marks').slice(0, 12))), 'форма говорит, что отметки — это состав общего каталога');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e0') }))), painted.join('\n').slice(-900));
+  assert.ok(existsSync(join(store, 'skills', 'main-a', 'SKILL.md')), 'файл общего каталога не удалён при «Сохранить»');
+  assert.ok(existsSync(join(store, 'skills', 'main-b', 'SKILL.md')));
+  assert.ok(existsSync(join(store, 'skills', 'own-a', 'SKILL.md')));
+  const settings = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  // Включённый общий предмет перестает быть снят, остальные снятия сохранены; файлов никто не трогал.
+  assert.deepEqual(settings.skills, ['-skills/main-b'], 'состав — записи pi, а не файлы окружения');
+});
+
+test('сквозной: достройка частичной связи не стирает отметки уже связанных корней', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  file(join(rt, 'e1', 'skills', 'own-b', 'SKILL.md'), 'b');
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-b'] }));
+  await driveAt(rt, ENABLE, agent);                                       // первое включение: e0 + основной агент
+  const e1 = join(rt, 'e1');
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const marks = JSON.parse(readFileSync(join(e1, 'settings.json'), 'utf8')).skills as string[];
+  assert.deepEqual(marks, ['-skills/main-a', '-skills/main-b', '-skills/own-a'], 'видимость e1 сохранена');
+  assert.equal(readlinkSync(join(e1, 'themes')), join(rt, '.store', 'themes'));
+  // Ломаем один корень (связь частичная) и включаем снова: отметки связанных корней не перезаписываются.
+  unlinkSync(join(e1, 'themes'));
+  mkdirSync(join(e1, 'themes'), { recursive: true });
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  assert.deepEqual(JSON.parse(readFileSync(join(e1, 'settings.json'), 'utf8')).skills, marks, 'повтор не открыл e1 всё общее');
+  assert.equal(readlinkSync(join(e1, 'themes')), join(rt, '.store', 'themes'), 'bitый корень достроен');
 });

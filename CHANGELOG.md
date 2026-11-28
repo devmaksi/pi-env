@@ -104,6 +104,45 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   (a real `run()`: `PI_CODING_AGENT_DIR=<store>`, the main agent linked on first enable, a conflict
   resolved end to end — declarations on disk, `pi remove`/`pi install` arguments, `Esc` mid-operation).
 
+### Shared artifact roots (slice 2b)
+
+- **The artifacts of an environment are shared too.** `extensions/`, `skills/`, `prompts/`,
+  `themes/` and `agents/` join `npm/` and `git/`: `STORE_ROOTS` is now seven roots
+  (`PACKAGE_ROOTS` + `ARTIFACT_ROOTS`, helper `isArtifactRoot`), enabling storage links all of
+  them onto `<store>/<root>`, `R` repairs all of them, and disabling hands each root back as a
+  copy. pi reads those roots through a symlinked agent directory (verified on 1.6.1 and 1.7.0 by
+  running `DefaultPackageManager.resolve()`/`resourceLoader()` from the installed dist), so no
+  feature ticket against pi is needed; the note «Extensions are skipped … Run `pi update
+  --extensions`» only concerns package roots, which pi-env never runs against artifact roots.
+- **Visibility is kept by pi's own composition entries, not by copies.** pi treats an item of an
+  artifact root as visible when none of that root's settings entries match its path, and an entry
+  resolves relative to the agent directory. So an environment that enabled the store keeps its
+  previous set with `-skills/foo` style entries written by pi-env (`disableEntry`), and never with
+  store-absolute ones — an absolute path of another root never matches, and the shared artifact
+  would stay visible. On enable pi-env snapshots what the environment had, and on save the marks
+  of the form become entries (`compositionOf`). Only `+path`/`-path` are emitted: pi-env does not
+  write `!pattern` and does not read object entries of `settings.<root>`.
+- **An artifact that is in the shared store but was not in this environment does not appear on
+  its own.** After an environment's content moves in, every other linked agent (the main agent
+  included) gets a disable entry for the newly moved items (`markAddedForOthers`); a completed
+  partial link does not rewrite the entries of roots that were already linked, so the repeat is
+  idempotent.
+- **A busy artifact name is never overwritten.** While the store already has that root, a second
+  environment merges item by item: free names move into the store, occupied ones stay untouched and
+  the copy goes to `<store>/<root>.from-<env>-<ms>`, and the environment is marked `⚠` with the list
+  (`EnvDetails.artifactConflicts`, `storeRootConflicts`, `envs.problem.artifact`). The whole
+  directory move (the first enable) stays intact for artifact roots, so an enabled environment
+  never receives a foreign artifact as a "own" file.
+- Tests: `test/artifacts.test.ts` (entry parsing, pi's matching semantics, item detection per root,
+  `compositionOf`, ordinary `+path` entries are preserved), `test/store.test.ts` (seven roots on
+  enable/repair/disable, `mergeRootContents` conflict and snapshot, `storeRootConflicts`),
+  `test/create.test.ts` (a linked environment writes entries instead of files, `updateEnvironmentAt`
+  keeps shared files), `test/environments.test.ts` (`artifactConflicts`, `⚠`), `test/app-store.test.ts`
+  (a real `run()`: seven roots linked, visibility preserved by entries, a busy name goes to the
+  snapshot with a status line and `⚠`, saving a linked form deletes nothing shared, completing a
+  partial link changes nothing), and the PTY regression now checks all seven roots plus the main
+  agent's disable entries (83 checks).
+
 ### Cursor of the environments list
 
 - **«Trash (N)» is reachable again.** The environments list numbers its rows by the whole list —

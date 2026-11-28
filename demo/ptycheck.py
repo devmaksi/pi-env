@@ -53,8 +53,8 @@ M_ABOUT = "CLI для управления окружениями pi"
 M_TRASH = "Esc — назад"          # пустая корзина: подсказка суб-экрана
 M_STORE_OFF = "Хранилище: свои каталоги"
 M_STORE_LINKED = "Хранилище: общие каталоги"
-M_STORE_CONFIRM = "Сделать модели и пакеты общими?"
-M_STORE_ON = "Хранилище включено: модели и пакеты общие"
+M_STORE_CONFIRM = "Общее: модели, пакеты, артефакты?"
+M_STORE_ON = "Хранилище включено: модели, пакеты и артефакты общие"
 
 CUP_RE = re.compile(r"\x1b\[(\d+);(\d+)[Hf]")
 FINGERPRINT_FILES = ("settings.json", "models.json", "models-store.json", "mcp.json")
@@ -263,12 +263,30 @@ def link_target(path: Path) -> str | None:
     return os.readlink(path)
 
 
+ALL_ROOTS = ("npm", "git", "extensions", "skills", "prompts", "themes", "agents")
+# Корни, которые песочница наполняет содержимым: пустой общий prompts/themes/agents цел, но пуст.
+CONTENT_ROOTS = ("npm", "git", "extensions", "skills")
+
+
+def read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _marks(settings: dict, root: str) -> list[str]:
+    value = settings.get(root)
+    return [str(x) for x in value] if isinstance(value, list) else []
+
+
 def store_linked_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
     """Состояние после включения: общие корни, симлинки окружения и подключённый основной агент."""
 
     store, env, agent = fx["store"], fx["env"], fx["agent"]
 
-    for name in ("npm", "git"):
+    for name in ALL_ROOTS:
         expect(checks, (store / name).is_dir() and not (store / name).is_symlink(),
                f"общий корень {store / name} — обычный каталог")
         expect(checks, (env / name).is_symlink()
@@ -278,6 +296,21 @@ def store_linked_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> 
                and (store / name).resolve() == (agent / name).resolve(),
                f"первое включение подключило основного агента: {agent / name} → "
                f"{link_target(agent / name)}")
+
+    # Состав артефактов — записи pi относительно каталога агента: основной агент не получает
+    # чужие файлы молча, а своё окружение видимого не теряет.
+    env_settings = read_json(env / "settings.json")
+    agent_settings = read_json(agent / "settings.json")
+    expect(checks, (store / "extensions" / "tool.ts").is_file()
+           and (store / "skills" / "sk" / "SKILL.md").is_file(),
+           "свои артефакты окружения переехали в общий каталог хранилища")
+    expect(checks, _marks(agent_settings, "extensions") == ["-extensions/tool.ts"]
+           and _marks(agent_settings, "skills") == ["-skills/sk"],
+           f"основной агент снял чужие артефакты записями pi: {agent_settings.get('extensions')} "
+           f"{agent_settings.get('skills')}")
+    expect(checks, not _marks(env_settings, "extensions") and not _marks(env_settings, "skills"),
+           f"окружение не сняло собственные артефакты: {env_settings.get('extensions')} "
+           f"{env_settings.get('skills')}")
 
     models = store / "models" / "models.json"
     expect(checks, models.is_file(), f"общий каталог моделей создан: {models}")
@@ -312,12 +345,13 @@ def store_off_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> Non
 
     store, env, agent = fx["store"], fx["env"], fx["agent"]
 
-    for name in ("npm", "git"):
+    for name in ALL_ROOTS:
         expect(checks, (env / name).is_dir() and not (env / name).is_symlink(),
                f"выключение вернуло окружению свой каталог {env / name} "
                f"(→ {link_target(env / name)})")
-        expect(checks, (store / name).is_dir() and any((store / name).iterdir()),
-               f"общий корень после выключения цел: {store / name}")
+        if name in CONTENT_ROOTS:
+            expect(checks, (store / name).is_dir() and any((store / name).iterdir()),
+                   f"общий корень после выключения цел: {store / name}")
         expect(checks, (agent / name).is_symlink(),
                f"основной агент остался в хранилище: {agent / name} → {link_target(agent / name)}")
     expect(checks, (env / "npm" / "node_modules").is_dir()
@@ -326,6 +360,10 @@ def store_off_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> Non
            "из хранилища")
     expect(checks, (env / "models.json").is_file() and not (env / "models.json").is_symlink(),
            "models.json окружения снова обычный файл")
+    expect(checks, (env / "extensions" / "tool.ts").is_file()
+           and (env / "skills" / "sk" / "SKILL.md").is_file()
+           and (store / "extensions" / "tool.ts").is_file(),
+           "артефакты окружения вернулись своей копией, общий каталог хранилища цел")
 
 
 def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:

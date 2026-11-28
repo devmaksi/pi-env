@@ -26,10 +26,10 @@ function lastCol(line: string, cells: (ch: string) => number, width: number): nu
 const det = (over: Partial<Environment['details']> = {}): Environment['details'] => ({
   hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [],
   settingsError: null, mcpError: null, mcpSkipped: [],
-  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off' }, missingPackages: [], ...over,
+  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], ...over,
 });
 const env = (name: string, packages: string[]): Environment => ({
-  name, path: '/root/' + name, details: det({ packages, rootLinks: { npm: 'linked', git: 'linked' } }),
+  name, path: '/root/' + name, details: det({ packages, rootLinks: { npm: 'linked', git: 'linked', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }),
 });
 const pkg = (name: string): CatalogPkg => ({
   source: 'npm:' + name, name, path: '/store/npm/node_modules/' + name,

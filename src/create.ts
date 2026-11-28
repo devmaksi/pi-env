@@ -3,7 +3,8 @@ import { basename, dirname, join } from 'node:path';
 import { uniqueName, type SkillItem, type ToolItem } from './catalog.js';
 import { t } from './i18n.js';
 import { writeMcpFile, type McpServer } from './mcp.js';
-import { enableStoreRoots, linkModels, STORE_ROOTS } from './store.js';
+import { artifactItems, compositionOf, outsideEntries } from './artifacts.js';
+import { ARTIFACT_ROOTS, enableStoreRoots, linkModels, STORE_ROOTS, type StoreRoot } from './store.js';
 import { copyRecursive } from './fscopy.js';
 
 export interface CreateRequest {
@@ -16,6 +17,11 @@ export interface CreateRequest {
   mcp?: McpServer[];
   /** Модели, доступные окружению (`провайдер/модель`); undefined — не трогать настройку. */
   enabledModels?: string[];
+  /**
+   * Отметки состава артефактов (имена предметов общего корня) — только для связанных
+   * корней: имена из пикера формы, которых может не быть в каталоге main-агента.
+   */
+  artifactMarks?: { extensions: string[]; skills: string[] };
 }
 
 export type CreateResult = { ok: true; path: string } | { ok: false; error: string };
@@ -102,25 +108,51 @@ export function createEnvironment(
     settings.defaultModel = req.defaultModel;
   }
 
-  const extNames: string[] = [];
-  for (const tool of req.tools ?? []) {
-    const base = basename(tool.path);
-    mkdirSync(join(envDir, 'extensions'), { recursive: true });
-    copyFileSync(tool.path, join(envDir, 'extensions', base));
-    extNames.push(`extensions/${base}`);
-  }
-  if (extNames.length > 0) settings.extensions = extNames;
+  // Связанные артефактные корни (`extensions/`, `skills/`, …) — общий каталог хранилища:
+  // писать в них файлы нельзя (это содержимое всех окружений), поэтому окружение получает
+  // только состав: `-`-запись на каждый общий предмет вне выбора и обычную запись на
+  // предмет, которого в общем каталоге нет.
+  const shared = opts.storeRoots === true && opts.storeDir !== undefined;
+  if (shared) {
+    const storeDir = opts.storeDir!;
+    const marks: Record<'extensions' | 'skills', Set<string>> = {
+      extensions: new Set((req.tools ?? []).map((t) => basename(t.path))),
+      skills: new Set((req.skills ?? []).map(envSkillDirName)),
+    };
+    for (const root of ARTIFACT_ROOTS) {
+      const items = artifactItems(join(storeDir, root), root);
+      const selected = marks[root as 'extensions' | 'skills'] ?? new Set<string>();
+      const entries = compositionOf(root, items, selected);
+      // Предмет выбора, которого в общем каталоге нет, подключается обычной записью по
+      // пути main-агента: копировать его в общий корень — значит навязать его всем.
+      if (root === 'extensions') {
+        for (const t of req.tools ?? []) if (!items.includes(basename(t.path))) entries.push(t.path);
+      } else if (root === 'skills') {
+        for (const s of req.skills ?? []) if (!items.includes(envSkillDirName(s))) entries.push(s.path);
+      }
+      if (entries.length > 0) settings[root] = entries;
+    }
+  } else {
+    const extNames: string[] = [];
+    for (const tool of req.tools ?? []) {
+      const base = basename(tool.path);
+      mkdirSync(join(envDir, 'extensions'), { recursive: true });
+      copyFileSync(tool.path, join(envDir, 'extensions', base));
+      extNames.push(`extensions/${base}`);
+    }
+    if (extNames.length > 0) settings.extensions = extNames;
 
-  const usedSkillNames = new Set<string>();
-  const skillNames: string[] = [];
-  for (const skill of req.skills ?? []) {
-    const dirName = uniqueName(envSkillDirName(skill), usedSkillNames);
-    usedSkillNames.add(dirName);
-    mkdirSync(join(envDir, 'skills'), { recursive: true });
-    copyRecursive(skill.path, join(envDir, 'skills', dirName));
-    skillNames.push(`skills/${dirName}`);
+    const usedSkillNames = new Set<string>();
+    const skillNames: string[] = [];
+    for (const skill of req.skills ?? []) {
+      const dirName = uniqueName(envSkillDirName(skill), usedSkillNames);
+      usedSkillNames.add(dirName);
+      mkdirSync(join(envDir, 'skills'), { recursive: true });
+      copyRecursive(skill.path, join(envDir, 'skills', dirName));
+      skillNames.push(`skills/${dirName}`);
+    }
+    if (skillNames.length > 0) settings.skills = skillNames;
   }
-  if (skillNames.length > 0) settings.skills = skillNames;
 
   const packages = uniqueStrings(req.packages ?? []);
   if (packages.length > 0) settings.packages = packages;
@@ -151,6 +183,14 @@ export interface EditOptions {
   storeFile?: string | null;
   /** true — `models.json` окружения должен быть симлинком на хранилище. */
   storeModels?: boolean;
+  /** Каталог хранилища (для состава артефактов связанных корней). */
+  storeDir?: string;
+  /**
+   * Корни окружения, которые сейчас симлинки на хранилище. Такой корень — общее
+   * содержимое всех окружений: правка окружения НЕ копирует и НЕ удаляет в нём файлы,
+   * а меняет только состав записями `settings.json` (`-skills/foo`).
+   */
+  linkedRoots?: readonly StoreRoot[];
 }
 
 /**
@@ -203,9 +243,13 @@ export function updateEnvironmentAt(
   const linked = opts.storeModels === true && opts.storeFile != null;
   if (opts.modelSource !== undefined && !linked) copyModelFiles(opts.modelSource, envDir);
 
+  const linkedRoots = new Set(opts.linkedRoots ?? []);
+  const sharedExt = linkedRoots.has('extensions');
+  const sharedSkills = linkedRoots.has('skills');
   if (opts.syncResources) {
+    // Связанный корень — файлы хранилища: их не копируют и не удаляют при «Сохранить».
     const selectedTools = new Set((req.tools ?? []).map((t) => basename(t.path)));
-    for (const t of ctx.allTools) {
+    for (const t of sharedExt ? [] : ctx.allTools) {
       const file = join(envDir, 'extensions', t.name);
       if (selectedTools.has(t.name) && !existsSync(file)) {
         mkdirSync(join(envDir, 'extensions'), { recursive: true });
@@ -216,7 +260,7 @@ export function updateEnvironmentAt(
     }
 
     const selectedSkills = new Set((req.skills ?? []).map(envSkillDirName));
-    for (const s of ctx.allSkills) {
+    for (const s of sharedSkills ? [] : ctx.allSkills) {
       const dirName = envSkillDirName(s);
       const dir = join(envDir, 'skills', dirName);
       if (selectedSkills.has(dirName) && !existsSync(dir)) {
@@ -236,18 +280,16 @@ export function updateEnvironmentAt(
     unset.push('defaultProvider', 'defaultModel');
   }
   if (opts.syncResources) {
-    const extDir = join(envDir, 'extensions');
-    const extFiles = existsSync(extDir)
-      ? readdirSync(extDir).filter((f) => statSync(join(extDir, f)).isFile())
-      : [];
-    if (extFiles.length > 0) patch.extensions = extFiles.sort().map((f) => `extensions/${f}`);
-    else unset.push('extensions');
-    const skillDir = join(envDir, 'skills');
-    const skillDirs = existsSync(skillDir)
-      ? readdirSync(skillDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
-      : [];
-    if (skillDirs.length > 0) patch.skills = skillDirs.sort().map((d) => `skills/${d}`);
-    else unset.push('skills');
+    // Связанный корень: состав — записи pi (`-` на каждый общий предмет вне отметки),
+    // свой корень: список файлов каталога, как раньше.
+    writeResourceList(envDir, 'extensions', sharedExt, opts.storeDir, patch, unset, new Set([
+      ...(req.tools ?? []).map((t) => basename(t.path)),
+      ...(req.artifactMarks?.extensions ?? []),
+    ]));
+    writeResourceList(envDir, 'skills', sharedSkills, opts.storeDir, patch, unset, new Set([
+      ...(req.skills ?? []).map(envSkillDirName),
+      ...(req.artifactMarks?.skills ?? []),
+    ]));
   }
   const packages = uniqueStrings(req.packages ?? []);
   if (packages.length > 0) patch.packages = packages;
@@ -310,6 +352,67 @@ export function cloneEnvironment(
     return { ok: false, error: t(lang, 'err.clone', { name: newName }) };
   }
   return { ok: true, path: dst };
+}
+
+/**
+ * `settings.<root>` после сохранения формы: для связанного корня — `-`-записи на общие
+ * предметы вне отметки плюс обычные записи вне общего каталога (свой артефакт сохраняется:
+ * снять его можно только удалив запись); для своего корня — прежний список файлов каталога.
+ */
+function writeResourceList(
+  envDir: string, root: 'extensions' | 'skills', shared: boolean, storeDir: string | undefined,
+  patch: Record<string, unknown>, unset: string[], selected: ReadonlySet<string>,
+): void {
+  if (shared && storeDir !== undefined) {
+    const items = artifactItems(join(storeDir, root), root);
+    const entries = compositionOf(root, items, selected);
+    entries.push(...outsideEntries(settingsListOf(envDir, root), root, storeDir, items));
+    if (entries.length > 0) patch[root] = entries;
+    else unset.push(root);
+    return;
+  }
+  const dir = join(envDir, root);
+  if (!existsSync(dir)) {
+    unset.push(root);
+    return;
+  }
+  const kind = root === 'skills' ? isDirLike : isFileLike;
+  const names = readdirSync(dir)
+    .filter((name) => kind(join(dir, name)))
+    .sort();
+  if (names.length > 0) patch[root] = names.map((n) => `${root}/${n}`);
+  else unset.push(root);
+}
+
+/** Файл (симлинк на файл тоже) и каталог (симлинк на каталог тоже): pi читает их по `statSync`. */
+function isFileLike(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirLike(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Текущий список `settings.<root>` окружения целиком, включая ключи, которые приложение
+ * не разбирает (`prompts`, `themes`, `agents`). Пусто — файла нет или ключа нет.
+ */
+export function settingsListOf(envDir: string, root: string): string[] {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(join(envDir, 'settings.json'), 'utf8'));
+    const list = (raw as Record<string, unknown> | null)?.[root];
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Имя каталога скилла в окружении: имя из каталога main-агента, слэш → дефис. */

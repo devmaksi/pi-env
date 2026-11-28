@@ -735,3 +735,89 @@ test('createEnvironment без пакетного хранилища: своих
   assert.equal(existsSync(join(root, 'e5', 'npm')), false);
   assert.equal(existsSync(join(root, 'e5', 'git')), false);
 });
+
+// --- Подрез 2b: артефактные корни ---
+
+test('createEnvironment со связанными корнями: файлы не пишутся в общий каталог, состав — `-`-записи', () => {
+  const root = tmpDir();
+  const agent = tmpDir();
+  const store = join(root, '.store');
+  const storeFile = join(store, 'models', 'models.json');
+  writeFileSync(join(agent, 'models.json'), '{"providers":{}}');
+  mkdirSync(join(store, 'skills', 'shared-a'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'shared-a', 'SKILL.md'), 'a');
+  mkdirSync(join(store, 'skills', 'shared-b'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'shared-b', 'SKILL.md'), 'b');
+  const skill = { name: 'shared-a', path: join(store, 'skills', 'shared-a') };
+  const res = createEnvironment(root, { name: 'e6', skills: [skill] }, agent, 'ru',
+    { storeFile, storeModels: true, storeDir: store, storeRoots: true });
+  assert.equal(res.ok, true, res.error);
+  const settings = JSON.parse(readFileSync(join(root, 'e6', 'settings.json'), 'utf8'));
+  assert.deepEqual(settings.skills, ['-skills/shared-b'], 'отмеченный общий предмет не получает запись, неотмеченный — снимается');
+  assert.equal(lstatSync(join(root, 'e6', 'skills')).isSymbolicLink(), true);
+  // общий каталог не вырос предметами нового окружения
+  assert.deepEqual(readdirSync(join(store, 'skills')).sort(), ['shared-a', 'shared-b']);
+});
+
+test('createEnvironment со связанными корнями: предмет вне хранилища — обычная запись', () => {
+  const root = tmpDir();
+  const agent = tmpDir();
+  const store = join(root, '.store');
+  writeFileSync(join(agent, 'models.json'), '{"providers":{}}');
+  mkdirSync(join(agent, 'skills', 'own'), { recursive: true });
+  writeFileSync(join(agent, 'skills', 'own', 'SKILL.md'), 'own');
+  const res = createEnvironment(root, { name: 'e7', skills: [{ name: 'own', path: join(agent, 'skills', 'own') }] },
+    agent, 'ru', { storeFile: join(store, 'models', 'models.json'), storeModels: true, storeDir: store, storeRoots: true });
+  assert.equal(res.ok, true, res.error);
+  const settings = readSettings(join(root, 'e7'))!;
+  assert.deepEqual(settings.skills, [join(agent, 'skills', 'own')]);
+  assert.equal(existsSync(join(store, 'skills', 'own')), false, 'в общий каталог ничего не скопировано');
+});
+
+test('updateEnvironmentAt на связанном окружении: файлы хранилища не удаляются и не копируются', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'e8');
+  mkdirSync(join(env), { recursive: true });
+  for (const root_ of ['extensions', 'skills', 'prompts', 'themes', 'agents']) {
+    mkdirSync(join(store, root_), { recursive: true });
+    symlinkSync(join(store, root_), join(env, root_), 'dir');
+  }
+  mkdirSync(join(store, 'skills', 'shared-a'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'shared-a', 'SKILL.md'), 'a');
+  mkdirSync(join(store, 'skills', 'shared-b'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'shared-b', 'SKILL.md'), 'b');
+  writeFileSync(join(store, 'extensions', 'shared.ts'), 'x');
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({ skills: ['skills/shared-a', 'skills/shared-b'] }));
+  // Отмечен только shared-a: раньше это означало «удалить shared-b из окружения».
+  const res = updateEnvironmentAt(env, { name: 'e8', skills: [{ name: 'shared-a', path: join(store, 'skills', 'shared-a') }] },
+    { allTools: [], allSkills: [{ name: 'shared-a', path: join(store, 'skills', 'shared-a') }, { name: 'shared-b', path: join(store, 'skills', 'shared-b') }] },
+    { rename: true, syncResources: true, storeDir: store, linkedRoots: ['extensions', 'skills'] }, 'ru');
+  assert.equal(res.ok, true, res.error);
+  assert.ok(existsSync(join(store, 'skills', 'shared-b', 'SKILL.md')), 'файл общего каталога не удалён');
+  assert.ok(existsSync(join(store, 'extensions', 'shared.ts')));
+  const settings = readSettings(env)!;
+  assert.deepEqual(settings.skills, ['-skills/shared-b']);
+});
+
+test('updateEnvironmentAt на связанном окружении: отметка снимает `-`-запись, чужие списки не тронуты', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'e9');
+  mkdirSync(env, { recursive: true });
+  for (const root_ of ['extensions', 'skills']) {
+    mkdirSync(join(store, root_), { recursive: true });
+    symlinkSync(join(store, root_), join(env, root_), 'dir');
+  }
+  mkdirSync(join(store, 'skills', 'a'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'a', 'SKILL.md'), 'a');
+  mkdirSync(join(store, 'extensions'), { recursive: true });
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({ skills: ['-skills/a'], themes: ['-themes/x.json'] }));
+  const res = updateEnvironmentAt(env, { name: 'e9', skills: [{ name: 'a', path: join(store, 'skills', 'a') }] },
+    { allTools: [], allSkills: [] },
+    { rename: true, syncResources: true, storeDir: store, linkedRoots: ['extensions', 'skills'] }, 'ru');
+  assert.equal(res.ok, true, res.error);
+  const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.equal(raw.skills, undefined, 'снимать нечего — ключ убирается (автообход включает всё общее)');
+  assert.deepEqual(raw.themes, ['-themes/x.json'], 'список корня, который форма не правит, сохранён как есть');
+});

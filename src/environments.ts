@@ -2,8 +2,8 @@ import { existsSync, readdirSync, type Dirent } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { readJsonFileDetailed, readMcpServersDetailed } from './mcp.js';
 import {
-  modelsLinkState, pkgIdentity, rootLinkState, storeModelsFile, storeRegistrySources,
-  STORE_ROOTS, type ModelsLink, type StoreRoot,
+  ARTIFACT_ROOTS, modelsLinkState, pkgIdentity, rootLinkState, storeModelsFile, storeRegistrySources,
+  storeRootConflicts, STORE_ROOTS, type ArtifactRoot, type ModelsLink, type StoreRoot,
 } from './store.js';
 
 export interface EnvDetails {
@@ -21,10 +21,16 @@ export interface EnvDetails {
   /** Как окружение получает каталог моделей (файл хранилища — симлинк, свой файл — `off`). */
 
   modelsLink: ModelsLink;
-  /** Связь каждого пакетного корня окружения с хранилищем. */
+  /** Связь каждого общего корня окружения с хранилищем (пакеты и артефакты). */
   rootLinks: Record<StoreRoot, ModelsLink>;
   /** Объявления окружения, которых нет в реестре хранилища (только при связанном `npm`). */
   missingPackages: string[];
+  /**
+   * Артефакты окружения, которые не переехали в общий каталог из-за занятия имени
+   * (`skills/e2e` уже лежал в хранилище): копия лежит в снимке `<store>/<корень>.from-…`.
+   * Непустой список — это `⚠`: содержимое общего предмета отличается от того, что было у окружения.
+   */
+  artifactConflicts: string[];
   mcpSkipped: string[];
 }
 
@@ -114,6 +120,7 @@ export function readDetails(dir: string, storeDir: string | null = null): EnvDet
     modelsLink: storeDir === null ? 'off' : modelsLinkState(dir, storeModelsFile(storeDir)),
     rootLinks: readRootLinks(dir, storeDir),
     missingPackages: readMissingPackages(dir, storeDir, packages),
+    artifactConflicts: storeDir === null ? [] : storeRootConflicts(storeDir, basename(dir)),
   };
 }
 
@@ -125,7 +132,7 @@ function listEntries(dir: string, is: (e: Dirent) => boolean): string[] {
     return [];
   }
 }
-/** Связь пакетных корней окружения с хранилищем (без хранилища — все `off`). */
+/** Связь общих корней окружения с хранилищем (без хранилища — все `off`). */
 function readRootLinks(dir: string, storeDir: string | null): Record<StoreRoot, ModelsLink> {
   const out = {} as Record<StoreRoot, ModelsLink>;
   for (const root of STORE_ROOTS) out[root] = storeDir === null ? 'off' : rootLinkState(dir, storeDir, root);
@@ -138,6 +145,27 @@ function readMissingPackages(dir: string, storeDir: string | null, packages: str
   if (rootLinkState(dir, storeDir, 'npm') !== 'linked') return [];
   const registered = new Set(storeRegistrySources(storeDir).map(pkgIdentity));
   return packages.map(pkgIdentity).filter((identity) => !registered.has(identity));
+}
+
+/** Есть ли у окружения хоть один общий корень (связанный или битый). */
+/** Все общие корни связаны: это настоящая связь «всё общее», а не частичная. */
+export function allRootsLinked(d: EnvDetails): boolean {
+  return STORE_ROOTS.every((root) => d.rootLinks[root] === 'linked');
+}
+
+/** Есть ли битый общий корень — лечится `R` на окружении. */
+export function hasBrokenRoot(d: EnvDetails): boolean {
+  return STORE_ROOTS.some((root) => d.rootLinks[root] === 'broken');
+}
+
+/** Связаны ли пакетные корни (`npm`/`git`): только тогда реестр хранилища — источник состава пакетов. */
+export function usesPackageStore(d: EnvDetails): boolean {
+  return d.rootLinks.npm === 'linked' || d.rootLinks.git === 'linked';
+}
+
+/** Артефактные корни, которые окружение получает из хранилища: их состав задают записи `settings.json`. */
+export function linkedArtifactRoots(d: EnvDetails): ArtifactRoot[] {
+  return ARTIFACT_ROOTS.filter((root) => d.rootLinks[root] === 'linked');
 }
 
 /**
@@ -194,7 +222,7 @@ export function storeRegistryGaps(envs: Environment[], registry: string[]): Regi
   for (const env of envs) {
     // Только окружения, чьи пакетные корни смотрят в хранилище: объявление окружения,
     // живущего своими `npm/`/`git/`, в общий реестр не просится.
-    if (env.details.rootLinks.npm !== 'linked' && env.details.rootLinks.git !== 'linked') continue;
+    if (!usesPackageStore(env.details)) continue;
     for (const src of env.details.packages) {
       const identity = pkgIdentity(src);
       const set = byIdentity.get(identity) ?? new Set<string>();

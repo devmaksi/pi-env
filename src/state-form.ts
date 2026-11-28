@@ -49,6 +49,8 @@ export interface CreateState {
   store: boolean;
   /** Флаг пакетного хранилища (`npm`/`git`): включается вместе с `store`, одним диалогом. */
   storeRoots: boolean;
+  /** true — артефактные корни окружения связаны: отметки меняют состав общего каталога. */
+  artifactsLinked: boolean;
   /** Хотя бы одна связь хранилища оборвана — лечится `R` на окружении. */
   storeBroken: boolean;
   /** Хранилище в этой сессии формы переключали — каталог моделей при сохранении не перезаписываем. */
@@ -86,6 +88,7 @@ export function freshCreate(over: Partial<CreateState> = {}): CreateState {
     mode: 'create', origName: null, main: false,
     tools: [], packages: [], skills: [], view: 'form', error: null, done: null,
     modelsSel: [], modelCatalog: [], modelsTouched: false, store: true, storeRoots: true, storeBroken: false, storeTouched: false,
+    artifactsLinked: false,
     removing: null, installCatalog: [], installStatus: 'idle', installing: null, query: '',
     check: 'idle', latest: {},
     mcpAdd: null, envMcp: [], mcp: [], mcpOp: null, removingMcp: null, mcpCheck: 'idle', mcpLive: null,
@@ -122,6 +125,12 @@ export function freshEdit(
   storeBroken = false,
   enabledModels: string[] = [],
   modelCatalog: Provider[] = catalog.providers,
+  /**
+   * Отметки состава связанных артефактных корней (имена общих предметов, которые
+   * окружение видит). Если заданы — `Инструменты`/`Скиллы` показывают состав общего
+   * каталога, а не файлы окружения, и сохранение меняет только записи `-<root>/<имя>`.
+   */
+  marks?: { tools: string[]; skills: string[] } | null,
 ): CreateState {
   const ext = settings.extensions ?? [];
   const sk = settings.skills ?? [];
@@ -134,13 +143,14 @@ export function freshEdit(
     cursor: 0,
     provider: settings.defaultProvider ?? null,
     model: settings.defaultModel ?? null,
-    tools: catalog.tools.filter((t) => ext.includes(`extensions/${t.name}`)).map((t) => t.name),
+    tools: marks ? [...marks.tools] : catalog.tools.filter((t) => ext.includes(`extensions/${t.name}`)).map((t) => t.name),
     packages: (settings.packages ?? []).map((s) => normalizePkgSource(s, catalog.packages)),
-    skills: catalog.skills.filter((s) => sk.includes(`skills/${envSkillDirName(s)}`)).map((s) => s.name),
+    skills: marks ? [...marks.skills] : catalog.skills.filter((s) => sk.includes(`skills/${envSkillDirName(s)}`)).map((s) => s.name),
     view: 'form',
     error: null,
     done: null,
     modelsSel: [...enabledModels], modelCatalog, modelsTouched: false, store, storeRoots, storeBroken, storeTouched: false,
+    artifactsLinked: marks != null,
     removing: null, installCatalog: [], installStatus: 'idle', installing: null, query: '',
     check: 'idle', latest: {},
     mcpAdd: null, envMcp, mcp: [], mcpOp: null, removingMcp: null, mcpCheck: 'idle', mcpLive: null,

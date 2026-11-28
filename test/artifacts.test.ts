@@ -1,0 +1,121 @@
+import { test } from 'node:test';
+import assert from 'node:assert';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  addEntry, artifactItems, artifactRel, compositionOf, disableEntry, itemDisabled, itemEnabled,
+  matchesExact, outsideEntries, parseEntry, setItemMark,
+} from '../src/artifacts.js';
+
+const dirs: string[] = [];
+function tmpDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'piart-'));
+  dirs.push(dir);
+  return dir;
+}
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+function file(path: string, body = '{}'): void {
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, body);
+}
+
+// --- Разбор записей и их префиксы ---
+
+test('parseEntry: префиксы pi и обычные записи', () => {
+  assert.deepEqual(parseEntry('-skills/foo'), { raw: '-skills/foo', kind: 'disable', target: 'skills/foo' });
+  assert.deepEqual(parseEntry('+skills/foo'), { raw: '+skills/foo', kind: 'enable', target: 'skills/foo' });
+  assert.deepEqual(parseEntry('!*.json'), { raw: '!*.json', kind: 'exclude', target: '*.json' });
+  assert.deepEqual(parseEntry('/store/skills/x'), { raw: '/store/skills/x', kind: 'include', target: '/store/skills/x' });
+});
+
+test('disableEntry/addEntry: снятие — путь относительно каталога агента, взятие — обычная запись', () => {
+  assert.equal(disableEntry('skills', 'e2e'), '-skills/e2e');
+  assert.equal(disableEntry('themes', 'dark.json'), '-themes/dark.json');
+  assert.equal(artifactRel('extensions', 'flowly.ts'), 'extensions/flowly.ts');
+  assert.equal(addEntry('/home/u/.store/skills/shared'), '/home/u/.store/skills/shared');
+});
+
+// --- Семантика: правила pi (`isEnabledByOverrides` + `matchesAnyExactPattern`) ---
+
+const AGENT = '/home/u/envs/dev';
+
+test('itemEnabled: `-skills/foo` снимает скилл (pi матчит его каталог, а не SKILL.md)', () => {
+  assert.equal(itemEnabled(['-skills/foo'], 'skills', 'foo', AGENT), false);
+  assert.equal(itemEnabled([], 'skills', 'foo', AGENT), true);
+  assert.equal(itemDisabled(['-skills/foo'], 'skills', 'foo', AGENT), true);
+  assert.equal(itemEnabled(['-skills/foo'], 'skills', 'bar', AGENT), true, 'другой скилл не затронут');
+});
+
+test('itemEnabled: путь хранилища в `-`-записи НЕ работает — проверка правила pi', () => {
+  // `matchesAnyExactPattern` сравнивает относительный путь от каталога агента и абсолютный
+  // путь файла окружения; путь `<store>/skills/foo` не матчится ни с тем, ни с другим.
+  const storePath = '/home/u/envs/.store/skills/foo';
+  assert.equal(itemEnabled([`-${storePath}`], 'skills', 'foo', AGENT), true, 'иначе снятие выглядело бы работающим');
+  assert.equal(matchesExact(storePath, join(AGENT, 'skills', 'foo', 'SKILL.md'), AGENT), false);
+  assert.equal(matchesExact('skills/foo', join(AGENT, 'skills', 'foo', 'SKILL.md'), AGENT), true);
+  assert.equal(matchesExact('themes/dark.json', join(AGENT, 'themes', 'dark.json'), AGENT), true);
+});
+
+test('itemEnabled: `-` перебивает `+`, расширение снимается файлом, тема — файлом', () => {
+  assert.equal(itemEnabled(['+skills/foo', '-skills/foo'], 'skills', 'foo', AGENT), false);
+  assert.equal(itemEnabled(['-extensions/flowly.ts'], 'extensions', 'flowly.ts', AGENT), false);
+  assert.equal(itemEnabled(['-themes/dark.json'], 'themes', 'dark.json', AGENT), false);
+  assert.equal(itemEnabled(['-agents/reviewer.md'], 'agents', 'reviewer.md', AGENT), false);
+  assert.equal(itemEnabled(['-prompts/deploy.md'], 'prompts', 'deploy.md', AGENT), false);
+});
+
+test('itemEnabled: скилл формой `.md` верхнего уровня снимается своей записью', () => {
+  assert.equal(itemEnabled(['-skills/ponytail.md'], 'skills', 'ponytail.md', AGENT), false);
+  assert.equal(itemEnabled(['-skills/ponytail'], 'skills', 'ponytail.md', AGENT), true);
+});
+
+test('setItemMark: отметка снимает `-`-запись, снятие отметки ставит её (обычные записи не плодятся)', () => {
+  const off = setItemMark(['-skills/foo'], 'skills', 'foo', false);
+  assert.deepEqual(off, ['-skills/foo']);
+  assert.deepEqual(setItemMark(off, 'skills', 'foo', true), []);
+  assert.deepEqual(setItemMark(['skills/bar'], 'skills', 'foo', false), ['skills/bar', '-skills/foo']);
+});
+
+test('compositionOf: `-` только на общие предметы вне выбора', () => {
+  assert.deepEqual(compositionOf('skills', ['a', 'b', 'c'], new Set(['b'])), ['-skills/a', '-skills/c']);
+  assert.deepEqual(compositionOf('themes', ['x.json'], new Set(['x.json'])), []);
+});
+
+test('outsideEntries: записи вне общего корня сохраняются, записи общего корня уходят', () => {
+  const store = '/home/u/envs/.store';
+  const kept = outsideEntries(
+    ['skills/mine', 'skills/theirs', `${store}/skills/extra`, '/home/u/own/skill'],
+    'skills', store, ['mine', 'theirs'],
+  );
+  // Записи общего корня (относительные и абсолютные) убираются: их заменяет автообход
+  // связанного каталога, а запись вне хранилища остаётся — снять её можно только удалив.
+  assert.deepEqual(kept, ['/home/u/own/skill']);
+});
+
+// --- Что pi считает предметом корня ---
+
+test('artifactItems: предметы каждого корня по правилам коллекторов pi', () => {
+  const dir = tmpDir();
+  file(join(dir, 'extensions', 'one.ts'));
+  file(join(dir, 'extensions', 'two.js'));
+  file(join(dir, 'extensions', 'notes.md'));
+  file(join(dir, 'extensions', 'pkg', 'index.ts'));
+  file(join(dir, 'extensions', 'plain', 'thing.ts'));    // каталог без index/манифеста — не предмет
+  file(join(dir, 'skills', 'skill-a', 'SKILL.md'));
+  file(join(dir, 'skills', 'deep', 'inner', 'SKILL.md'));
+  file(join(dir, 'skills', 'loose.md'));
+  file(join(dir, 'skills', 'not-a-skill', 'readme.md'));
+  file(join(dir, 'prompts', 'deploy.md'));
+  file(join(dir, 'themes', 'dark.json'));
+  file(join(dir, 'themes', 'notes.md'));
+  file(join(dir, 'agents', 'reviewer.md'));
+  file(join(dir, '.hidden', 'SKILL.md'));
+  assert.deepEqual(artifactItems(join(dir, 'extensions'), 'extensions'), ['one.ts', 'pkg', 'two.js']);
+  assert.deepEqual(artifactItems(join(dir, 'skills'), 'skills'), ['deep', 'loose.md', 'skill-a']);
+  assert.deepEqual(artifactItems(join(dir, 'prompts'), 'prompts'), ['deploy.md']);
+  assert.deepEqual(artifactItems(join(dir, 'themes'), 'themes'), ['dark.json']);
+  assert.deepEqual(artifactItems(join(dir, 'agents'), 'agents'), ['reviewer.md']);
+  assert.deepEqual(artifactItems(join(dir, 'нет-такого-каталога'), 'skills'), []);
+});

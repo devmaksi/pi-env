@@ -3,7 +3,7 @@
  * связывание/разрыв симлинка и снимки общего файла. Вся работа с файлами — здесь,
  * слой эффектов (`run-side.ts`) только вызывает и убирает копии в корзину.
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { t } from './i18n.js';
 import { copyRecursive } from './fscopy.js';
@@ -40,27 +40,42 @@ export function envModelsFile(envDir: string): string {
   return join(envDir, 'models.json');
 }
 
-/** Пакетные корни: общие `npm` и `git`, которые окружения получают симлинками. */
-export type StoreRoot = 'npm' | 'git';
-export const STORE_ROOTS: readonly StoreRoot[] = ['npm', 'git'];
+/**
+ * Общие корни окружения: `npm`/`git` — пакеты, `extensions`/`skills`/`prompts`/`themes`/`agents`
+ * — артефакты. Все они окружению достаются симлинком каталога целиком: pi обновляет пакеты
+ * только по корням `npm`/`git` и обходит артефактные каталоги через симлинк (проверено на
+ * pi 1.6.1 и 1.7.0), поэтому вынести содержимое по-другому нельзя.
+ */
+export type StoreRoot = 'npm' | 'git' | 'extensions' | 'skills' | 'prompts' | 'themes' | 'agents';
+export const STORE_ROOTS: readonly StoreRoot[] = ['npm', 'git', 'extensions', 'skills', 'prompts', 'themes', 'agents'];
+
+/** Корни, за которые отвечает пакетный менеджер pi (`pi install`/`update`/`remove`). */
+export const PACKAGE_ROOTS: readonly StoreRoot[] = ['npm', 'git'];
+
+/**
+ * Артефактные корни: их pi не создаёт и не чинит — каталоги хранилища обязана создавать
+ * pi-env, а состав внутри общего каталога задают записи `settings.json` (см. `artifacts.ts`).
+ */
+export type ArtifactRoot = Exclude<StoreRoot, 'npm' | 'git'>;
+export const ARTIFACT_ROOTS: readonly ArtifactRoot[] = ['extensions', 'skills', 'prompts', 'themes', 'agents'];
 
 /** Реестр пакетов хранилища: `settings.json` каталога агента, которым является хранилище. */
 export function storeSettingsFile(storeDir: string): string {
   return join(storeDir, 'settings.json');
 }
 
-/** Общий пакетный корень хранилища (`<store>/npm` | `<store>/git`). */
+/** Общий корень хранилища (`<store>/npm`, `<store>/skills`, …). */
 export function storePackagesRoot(storeDir: string, root: StoreRoot): string {
   return join(storeDir, root);
 }
 
-/** Пакетный корень внутри окружения: обычный каталог либо симлинк на хранилище. */
+/** Корень внутри окружения: обычный каталог либо симлинк на хранилище. */
 export function envRootDir(envDir: string, root: StoreRoot): string {
   return join(envDir, root);
 }
 
 /**
- * Есть ли общий пакетный корень хранилища как каталог. `false` — корень пропал (чистка,
+ * Есть ли общий корень хранилища как каталог. `false` — корень пропал (чистка,
  * переезд `PI_ENV_STORE`): тогда «нет файлов» у каждого пакета — это одна общая причина,
  * а не N разных поломок.
  */
@@ -228,9 +243,102 @@ export function storeRootHasContent(storeDir: string, root: StoreRoot): boolean 
   return true;
 }
 
-/** Имя снимка лишней своей копии пакетного корня: `<корень>.from-<окружение>-<мс>` внутри хранилища. */
+/** Имя снимка своей копии корня: `<корень>.from-<окружение>-<мс>` внутри хранилища. */
 export function storeRootSnapshotName(root: StoreRoot, envName: string, now: number): string {
-  return `${root}.from-${envName.replace(/[/@\\s]/g, '-')}-${now}`;
+  return `${storeRootSnapshotPrefix(root, envName)}${now}`;
+}
+
+/** Префикс имени снимка копии корня (по нему же снимок находится при перечитывании хранилища). */
+export function storeRootSnapshotPrefix(root: StoreRoot, envName: string): string {
+  return `${root}.from-${envName.replace(/[/@\\s]/g, '-')}-`;
+}
+
+/** Артефактный ли корень (тот, чей состав задают записи `settings.<root>`). */
+export function isArtifactRoot(root: StoreRoot): root is ArtifactRoot {
+  return (ARTIFACT_ROOTS as readonly StoreRoot[]).includes(root);
+}
+
+/** Корень, чью копию содержит снимок (`skills.from-e0-1732…` → `skills`); null — имя не снимок. */
+function snapshotRoot(name: string): StoreRoot | null {
+  const dot = name.indexOf('.from-');
+  if (dot <= 0) return null;
+  const root = name.slice(0, dot);
+  return (STORE_ROOTS as readonly string[]).includes(root) ? (root as StoreRoot) : null;
+}
+
+/**
+ * Предметы артефактных корней, которые НЕ переехали в хранилище из-за занятия имени
+ * (`skills/e2e` уже лежал в общем каталоге): их копия лежит в снимке
+ * `<store>/<корень>.from-<окружение>-<мс>`. Список вида `skills/e2e` — источник `⚠`
+ * в списке окружений: конфликт не перезаписал чужой файл молча, но о нём надо сказать.
+ */
+export function storeRootConflicts(storeDir: string, envName: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(storeDir);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const name of names) {
+    const root = snapshotRoot(name);
+    if (root === null || !isArtifactRoot(root)) continue;
+    if (!name.startsWith(storeRootSnapshotPrefix(root, envName))) continue;
+    try {
+      for (const item of readdirSync(join(storeDir, name))) out.push(`${root}/${item}`);
+    } catch {
+      /* снимок не читается — предмет не показываем, сам факт переезда виден по снимку */
+    }
+  }
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
+/** Результат слияния своего содержимого артефактного корня с общим каталогом хранилища. */
+export interface RootMerge {
+  moved: string[];
+  conflicts: string[];
+}
+
+/**
+ * Переезд своего содержимого артефактного корня в общий каталог по предметам:
+ * свободные имена переходят в хранилище и становятся общими, занятые имена НЕ
+ * перезаписываются, а уходят в снимок `<store>/<корень>.from-<окружение>-<мс>`.
+ * Освободившийся каталог окружения удаляется (он обязан быть пуст — иначе откат).
+ */
+export function mergeRootContents(
+  envDir: string, storeDir: string, root: StoreRoot, envName: string, now: number,
+): { ok: boolean; error: string; merged: RootMerge } {
+  const from = envRootDir(envDir, root);
+  const target = storePackagesRoot(storeDir, root);
+  const merged: RootMerge = { moved: [], conflicts: [] };
+  let names: string[];
+  try {
+    names = readdirSync(from);
+  } catch {
+    return { ok: false, error: '', merged };
+  }
+  const snap = join(storeDir, storeRootSnapshotName(root, envName, now));
+  try {
+    mkdirSync(target, { recursive: true });
+    for (const item of names) {
+      if (existsSync(join(target, item))) {
+        merged.conflicts.push(item);
+        mkdirSync(snap, { recursive: true });
+        renameSync(join(from, item), join(snap, item));
+        continue;
+      }
+      merged.moved.push(item);
+      renameSync(join(from, item), join(target, item));
+    }
+    if (merged.conflicts.length === 0) {
+      // Каталог окружения пуст: его снимок не нужен, а пустой каталог помешал бы поставить симлинк.
+      rmSync(snap, { recursive: true, force: true });
+    }
+    rmdirSync(from);
+  } catch {
+    return { ok: false, error: '', merged };
+  }
+  return { ok: true, error: '', merged };
 }
 
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */
@@ -464,7 +572,7 @@ function placeRootLink(envDir: string, storeDir: string, root: StoreRoot, lang: 
 }
 
 /**
- * Включение пакетного хранилища на окружении: для каждого корня в состоянии `off` или
+ * Включение общего хранилища на окружении: для каждого корня в состоянии `off` или
  * `broken` — сначала перенос своего содержимого (`own.move` решает, куда: переезд в
  * хранилище при первом включении или корзина), затем симлинк. Провал откатывает уже
  * сделанные корни через `own.undo`; `linked` корень не трогается (идемпотентность).

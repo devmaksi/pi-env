@@ -15,8 +15,9 @@ from pathlib import Path
 from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON
 from demo.ptycheck import (M_ABOUT, M_EXT, M_LIST, M_MCP, M_SETTINGS, M_STORE_CONFIRM,
                            M_STORE_LINKED, M_STORE_OFF, M_STORE_ON, M_TRASH, ENV_PKG,
-                           EXIT_MARK, MAIN_PKG, fingerprint, make_fixture,
-                           store_linked_checks, store_off_checks, stream_checks, tab_checks)
+                           ALL_ROOTS, EXIT_MARK, MAIN_PKG, fingerprint, make_fixture,
+                           read_json, store_linked_checks, store_off_checks, stream_checks,
+                           tab_checks, write_json)
 
 COLS, ROWS = 100, 32
 RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
@@ -131,14 +132,23 @@ class StoreChecksTest(unittest.TestCase):
         """Состояние после включения: общие корни, симлинки окружения и основного агента."""
 
         store, env, agent = fx["store"], fx["env"], fx["agent"]
-        for name in ("npm", "git"):
-            # содержимое общего корня как его кладёт pi: npm/node_modules/<имя>, git/<host>/<путь>
-            (store / name / ("node_modules/p" if name == "npm"
-                             else "github.com/acme/main-ext")).mkdir(parents=True, exist_ok=True)
+        for name in ALL_ROOTS:
+            (store / name).mkdir(parents=True, exist_ok=True)
             rm(env / name)
             (env / name).symlink_to(store / name, target_is_directory=True)
             rm(agent / name)
             (agent / name).symlink_to(store / name, target_is_directory=True)
+        # содержимое общего корня как его кладёт pi: npm/node_modules/<имя>, git/<host>/<путь>,
+        # а артефакты — файлы (скилл — каталог с SKILL.md)
+        (store / "npm" / "node_modules").mkdir(parents=True, exist_ok=True)
+        (store / "git" / "github.com" / "acme" / "main-ext").mkdir(parents=True, exist_ok=True)
+        (store / "skills" / "sk").mkdir(parents=True, exist_ok=True)
+        (store / "skills" / "sk" / "SKILL.md").write_text("# sk\n", encoding="utf-8")
+        (store / "extensions" / "tool.ts").write_text("export default {};\n", encoding="utf-8")
+        # состав — записи pi относительно каталога агента
+        write_json(agent / "settings.json", {**(read_json(agent / "settings.json")),
+                                             "extensions": ["-extensions/tool.ts"],
+                                             "skills": ["-skills/sk"]})
         (store / "models").mkdir(parents=True, exist_ok=True)
         (store / "models" / "models.json").write_text('{"providers": {}}', encoding="utf-8")
         (env / "models.json").unlink()
@@ -170,7 +180,7 @@ class StoreChecksTest(unittest.TestCase):
             fx = self.sandbox(d)
             self.link(fx)
             store, env = fx["store"], fx["env"]
-            for name in ("npm", "git"):
+            for name in ALL_ROOTS:
                 (env / name).unlink()
                 shutil.copytree(store / name, env / name)
             (env / "models.json").unlink()

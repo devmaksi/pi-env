@@ -80,6 +80,9 @@ export function buildCreateRequest(catalog: Catalog, cr: CreateState): CreateReq
       .map((n) => catalog.skills.find((s) => s.name === n))
       .filter((s): s is SkillItem => s !== undefined),
     packages: cr.packages,
+    // Имена отметок состава: у связанного окружения это предметы общего каталога, которых
+    // может не быть в каталоге main-агента (они пришли из другого окружения).
+    artifactMarks: { extensions: [...cr.tools], skills: cr.skills.map((n) => n.replace(/\//g, '-')) },
     mcp: cr.mcp
       .map((n) => catalog.mcp.find((s) => s.name === n))
       .filter((s): s is McpServer => s !== undefined),

@@ -22,7 +22,7 @@ import {
 } from './state.js';
 import type { Environment } from './environments.js';
 import type { PkgItem } from './catalog.js';
-import { conflictSources, foreignSources, packageConflicts, pkgIdentity, storePackageUsage } from './environments.js';
+import { conflictSources, foreignSources, packageConflicts, pkgIdentity, storePackageUsage, usesPackageStore, linkedArtifactRoots } from './environments.js';
 import { filterPackages } from './catalog.js';
 import { liveMarker, mergeLive } from './mcp.js';
 import { formatTs, trashLabel, type TrashEntry } from './trash.js';
@@ -104,6 +104,8 @@ function createForm(cr: CreateState, ctx: Ctx): Section {
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.esc') + c(ANSI.reset, ctx.useColor));
   if (cr.error) right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + cr.error + c(ANSI.reset, ctx.useColor));
   if (cr.done !== null) right.push(c(ANSI.bold, ctx.useColor) + (cr.mode === 'edit' ? t(ctx.lang, 'form.updated', { v: cr.done }) : t(ctx.lang, 'form.created', { v: cr.done })) + c(ANSI.reset, ctx.useColor));
+  // Артефактные корни связаны: отметки — это состав общего каталога, а не файлы окружения.
+  if (cr.artifactsLinked) right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.marks') + c(ANSI.reset, ctx.useColor));
   return { left, right, cursorRow: cr.cursor };
 }
 
@@ -377,6 +379,14 @@ function busySection<S>(
 /** Число позиций секции детализации, показываемых в инфо-панели. */
 const MAX_DETAIL_ITEMS = 4;
 
+/** Строка детализации: какие артефактные корни окружение берёт из хранилища. */
+function pushArtifactRoots(d: Environment['details'], right: string[], ctx: Ctx): void {
+  const roots = linkedArtifactRoots(d);
+  if (roots.length === 0) return;
+  right.push(t(ctx.lang, 'envs.artifacts', { v: t(ctx.lang, 'envs.artifacts-store') }));
+  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'envs.artifacts.list', { v: roots.join(', ') }) + c(ANSI.reset, ctx.useColor));
+}
+
 /** Секция детализации: счётчик + до MAX_DETAIL_ITEMS позиций, дальше «+N ещё». */
 function detailSection(title: string, items: string[], lines: string[], w: number, lang: string): void {
   lines.push(title + ': ' + items.length);
@@ -401,6 +411,7 @@ function envProblems(d: Environment['details'], lang: string): string[] {
   const brokenRoots = Object.entries(d.rootLinks).filter(([, s]) => s === 'broken').map(([r]) => r);
   if (brokenRoots.length > 0) out.push(t(lang, 'envs.problem.store', { v: brokenRoots.join(', ') }));
   if (d.missingPackages.length > 0) out.push(t(lang, 'envs.problem.missing', { v: d.missingPackages.join(', ') }));
+  if (d.artifactConflicts.length > 0) out.push(t(lang, 'envs.problem.artifact', { v: d.artifactConflicts.join(', ') }));
   return out;
 }
 
@@ -456,9 +467,10 @@ export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, tr
     if (d.modelsLink === 'linked') {
       right.push(t(ctx.lang, 'envs.models', { v: t(ctx.lang, 'envs.models-store') }));
     }
-    if (d.rootLinks.npm === 'linked' || d.rootLinks.git === 'linked') {
+    if (usesPackageStore(d)) {
       right.push(t(ctx.lang, 'envs.pkgs', { v: t(ctx.lang, 'envs.pkgs-store') }));
     }
+    pushArtifactRoots(d, right, ctx);
     for (const problem of envProblems(d, ctx.lang)) {
       right.push(c(ANSI.dim, ctx.useColor) + problem + c(ANSI.reset, ctx.useColor));
     }
@@ -544,9 +556,10 @@ export function renderCloneTab(cl: CloneState, source: Environment | undefined, 
     if (d.modelsLink === 'linked') {
       right.push(t(ctx.lang, 'envs.models', { v: t(ctx.lang, 'envs.models-store') }));
     }
-    if (d.rootLinks.npm === 'linked' || d.rootLinks.git === 'linked') {
+    if (usesPackageStore(d)) {
       right.push(t(ctx.lang, 'envs.pkgs', { v: t(ctx.lang, 'envs.pkgs-store') }));
     }
+    pushArtifactRoots(d, right, ctx);
     for (const problem of envProblems(d, ctx.lang)) right.push(dim(problem));
     detailSection(t(ctx.lang, 'envs.tools'), d.tools, right, ctx.L.rightWidth, ctx.lang);
     detailSection(t(ctx.lang, 'envs.skills'), d.skills, right, ctx.L.rightWidth, ctx.lang);

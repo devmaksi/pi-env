@@ -10,6 +10,7 @@ import {
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
+  ARTIFACT_ROOTS, mergeRootContents, storeRootConflicts, storeRootSnapshotName,
 } from '../src/store.js';
 import { t } from '../src/i18n.js';
 
@@ -272,11 +273,11 @@ test('storeLinkSummary: off / linked / partial / broken', () => {
   const store = join(root, STORE_DIR);
   mkdirSync(env);
   assert.equal(storeLinkSummary(env, store), 'off');
-  mkdirSync(join(store, 'npm'), { recursive: true });
-  mkdirSync(join(store, 'git'), { recursive: true });
-  symlinkSync(join(store, 'npm'), join(env, 'npm'), 'dir');
-  symlinkSync(join(store, 'git'), join(env, 'git'), 'dir');
-  assert.equal(storeLinkSummary(env, store), 'linked');
+  for (const r of STORE_ROOTS) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  assert.equal(storeLinkSummary(env, store), 'linked', 'linked — когда связаны ВСЕ корни');
   rmSync(join(env, 'git'));
   mkdirSync(join(env, 'git'));                       // git снова своя копия
   assert.equal(storeLinkSummary(env, store), 'partial');
@@ -325,27 +326,27 @@ test('enableStoreRoots: первый переезжает, второй полу
   assert.equal(lstatSync(join(e1, 'npm')).isSymbolicLink(), true);
   assert.equal(rootLinkState(e1, store, 'npm'), 'linked');
   assert.ok(existsSync(join(store, 'npm', 'package.json')));   // переехал, не скопирован
+  assert.deepEqual(moved, [...STORE_ROOTS], 'переезжают все семь корней, не только npm/git');
 
   const e2 = join(root, 'e2');
-  mkdirSync(join(e2, 'npm'), { recursive: true });
-  mkdirSync(join(e2, 'git'), { recursive: true });
+  for (const r of STORE_ROOTS) mkdirSync(join(e2, r), { recursive: true });
   const r2 = enableStoreRoots(e2, store, STORE_ROOTS, 'ru', {
-    move: (r) => { moved.push(r); rmSync(envRootDir(e2, r), { recursive: true }); return { ok: true }; },
+    move: (r) => { moved.push(r); rmSync(envRootDir(e2, r), { recursive: true, force: true }); return { ok: true }; },
     undo: () => {},
   });
   assert.equal(r2.ok, true);
-  assert.deepEqual(moved, ['npm', 'git', 'npm', 'git']);
+  assert.deepEqual(moved, [...STORE_ROOTS, ...STORE_ROOTS]);
   assert.equal(rootLinkState(e2, store, 'npm'), 'linked');
+  for (const r of ARTIFACT_ROOTS) assert.equal(rootLinkState(e2, store, r), 'linked', `связан корень ${r}`);
 });
 
 test('enableStoreRoots: уже linked — no-op без move', () => {
   const { store, env } = mkStoreEnv();
-  mkdirSync(join(store, 'npm'), { recursive: true });
-  mkdirSync(join(store, 'git'), { recursive: true });
-  rmSync(join(env, 'npm'), { recursive: true });
-  rmSync(join(env, 'git'), { recursive: true });
-  symlinkSync(join(store, 'npm'), join(env, 'npm'), 'dir');
-  symlinkSync(join(store, 'git'), join(env, 'git'), 'dir');
+  for (const r of STORE_ROOTS) {
+    mkdirSync(join(store, r), { recursive: true });
+    rmSync(join(env, r), { recursive: true, force: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
   let calls = 0;
   const r = enableStoreRoots(env, store, STORE_ROOTS, 'ru', {
     move: () => { calls++; return { ok: true }; }, undo: () => { calls++; },
@@ -365,6 +366,76 @@ test('enableStoreRoots: путь окружения остался занят �
   assert.deepEqual(undone, ['git']);
   assert.equal(lstatSync(join(env, 'git')).isSymbolicLink(), false);
   assert.ok(existsSync(join(env, 'git', 'package.json')));  // своё содержимое на месте
+});
+
+test('семь корней: включение ставит семь симлинков, R чинит themes, выключение возвращает копии', () => {
+  const { store, env } = mkStoreEnv();
+  const r = enableStoreRoots(env, store, STORE_ROOTS, 'ru', {
+    move: (root) => { mkdirSync(store, { recursive: true }); renameSync(envRootDir(env, root), storePackagesRoot(store, root)); return { ok: true }; },
+    undo: () => {},
+  });
+  assert.equal(r.ok, true, r.error);
+  for (const root of STORE_ROOTS) {
+    assert.equal(rootLinkState(env, store, root), 'linked', `корень ${root} связан`);
+  }
+  // `R` по битому корню артефактов (symлинк в никуда) — корень починен.
+  unlinkSync(join(env, 'themes'));
+  symlinkSync(join(store, 'themes-missing'), join(env, 'themes'), 'dir');
+  assert.equal(rootLinkState(env, store, 'themes'), 'broken');
+  assert.equal(repairStoreRootLinks(env, store, ['themes'], 'ru').ok, true);
+  assert.equal(rootLinkState(env, store, 'themes'), 'linked');
+  // Выключение — обычная копия общего содержимого вместо симлинка.
+  assert.equal(disableStoreRoots(env, store, STORE_ROOTS, 'ru').ok, true);
+  for (const root of STORE_ROOTS) {
+    assert.equal(lstatSync(join(env, root)).isSymbolicLink(), false, `корень ${root} снова каталог`);
+    assert.ok(existsSync(join(env, root, 'package.json')), `содержимое ${root} вернулось`);
+  }
+});
+
+test('mergeRootContents: свободные имена переезжают, занятое имя не перезаписывается, а уходит в снимок', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const env = join(root, 'e1');
+  mkdirSync(join(env, 'skills', 'mine'), { recursive: true });
+  writeFileSync(join(env, 'skills', 'mine', 'SKILL.md'), 'own');
+  mkdirSync(join(env, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(env, 'skills', 'dup', 'SKILL.md'), 'копия окружения');
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'копия хранилища');
+  const r = mergeRootContents(env, store, 'skills', 'e1', 1000);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.merged.moved, ['mine']);
+  assert.deepEqual(r.merged.conflicts, ['dup']);
+  assert.ok(existsSync(join(store, 'skills', 'mine', 'SKILL.md')), 'свободное имя переехало в хранилище');
+  assert.equal(readFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'utf8'), 'копия хранилища', 'занятое имя не перезаписано');
+  assert.ok(existsSync(join(store, storeRootSnapshotName('skills', 'e1', 1000), 'dup', 'SKILL.md')), 'копия конфликта осталась в снимке');
+  assert.equal(existsSync(join(env, 'skills')), false, 'каталог окружения освобождён под симлинк');
+  assert.deepEqual(storeRootConflicts(store, 'e1'), ['skills/dup']);
+});
+
+test('mergeRootContents: без конфликтов снимок не плодится, чужие окружения не затронуты', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const env = join(root, 'e2');
+  mkdirSync(join(env, 'themes'), { recursive: true });
+  writeFileSync(join(env, 'themes', 'mine.json'), '{}');
+  mkdirSync(join(store, 'themes'), { recursive: true });
+  writeFileSync(join(store, 'themes', 'theirs.json'), '{}');
+  const r = mergeRootContents(env, store, 'themes', 'e2', 2000);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.merged.conflicts, []);
+  assert.ok(existsSync(join(store, 'themes', 'mine.json')));
+  assert.ok(existsSync(join(store, 'themes', 'theirs.json')));
+  assert.deepEqual(readdirSync(store).filter((n) => n.includes('from-')), [], 'пустой снимок не создаётся');
+  assert.deepEqual(storeRootConflicts(store, 'e2'), []);
+});
+
+test('storeRootConflicts: снимок другого окружения ему не приписывается', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
+  assert.deepEqual(storeRootConflicts(store, 'e1'), ['skills/dup']);
+  assert.deepEqual(storeRootConflicts(store, 'e2'), []);
+  assert.deepEqual(storeRootConflicts(join(store, 'нет-такого-каталога'), 'e1'), []);
 });
 
 test('repairStoreRootLinks: чинит только broken, linked не трогает', () => {

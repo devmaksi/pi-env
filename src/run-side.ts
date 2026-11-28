@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { cloneEnvironment, createEnvironment, readSettings, updateEnvironmentAt } from './create.js';
+import { basename, join, relative } from 'node:path';
+import { cloneEnvironment, createEnvironment, patchSettings, readSettings, settingsListOf, updateEnvironmentAt } from './create.js';
 import { copyMcpEntry, removeMcpEntry, readMcpServers } from './mcp.js';
 import {
   deleteTrashFileForever, deleteTrashForever, moveFileToTrash, moveToTrash,
@@ -9,8 +9,10 @@ import {
 import {
   archiveEnvModelsIntoStore, enableModelsStorage, restoreFromStoreSnapshot, unlinkModels,
   disableStoreRoots, enableStoreRoots, envRootDir, snapshotStoreManifest, STORE_ROOTS,
-  mergeStoreRegistry, rootLinkState, storePackagesRoot, storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type StoreResult, type StoreRoot,
+  ARTIFACT_ROOTS, isArtifactRoot, mergeStoreRegistry, mergeRootContents, rootLinkState, storePackagesRoot,
+  storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
+import { artifactItems, disableEntry, outsideEntries } from './artifacts.js';
 import { t } from './i18n.js';
 import { reducer, makeCtx, storeEnableIntent, storeSummaryOf } from './state.js';
 import { buildCreateRequest } from './pi-actions.js';
@@ -362,12 +364,20 @@ function storeOperation(loop: Loop, names: string[]): void {
   const now = Date.now();
   let res: StoreResult = { ok: true };
   let mainNote: string | null = null;
-  // Первое включение: общий пакетный корень ещё не создан. Основной агент подключается тем же
+  // Занятые имена артефактов: чужой предмет в общем каталоге не перезаписывается, копия
+  // уезжает в снимок, а окружение получает об этом сообщение (и `⚠` в списке).
+  const conflicts: string[] = [];
+  const notes: string[] = [];
+  // Первое включение: общий корень ещё не занят содержимым. Основной агент подключается тем же
   // диалогом — иначе он молча останется на своей копии и версии пакеты разойдутся снова.
   const fresh = !STORE_ROOTS.some((r) => storeRootHasContent(store, r));
   const agent = loop.agentDir;
+  // Остальные агенты, уже смотрящие в хранилище: их видимость надо беречь и при чужом включении.
+  const otherAgents = (): string[] => [agent, ...loop.envs().map((e) => e.path)];
+  // Имя основного агента для имён снимка — basename каталога: именно по нему `scan` находит
+  // конфликты артефактов и ставит `⚠` (пометка считается от имени окружения).
   const linkMain = (): StoreResult =>
-    enableStoreRoots(agent, store, STORE_ROOTS, lang, rootsOwn(agent, 'main', store, now, lang));
+    enableAgentRoots(agent, basename(agent), store, lang, now, conflicts, notes, otherAgents());
   const mainHasOwn = STORE_ROOTS.some((r) => {
     try { return lstatSync(envRootDir(agent, r), { throwIfNoEntry: false })?.isDirectory() === true; } catch { return false; }
   });
@@ -387,7 +397,7 @@ function storeOperation(loop: Loop, names: string[]): void {
           : fileTrashOwn(loop.root, envName, now, lang));
     if (res.ok) {
       snapshotStoreManifest(store, now);
-      res = enableStoreRoots(dir, store, STORE_ROOTS, lang, rootsOwn(dir, envName, store, now, lang));
+      res = enableAgentRoots(dir, envName, store, lang, now, conflicts, notes, otherAgents());
     }
     if (res.ok && fresh && mainNote === null) {
       // Реестр хранилища заполняется объявлениями тех, чьё содержимое только что переехало:
@@ -405,11 +415,18 @@ function storeOperation(loop: Loop, names: string[]): void {
     const main = linkMain();
     if (!main.ok) mainNote = t(lang, 'status.store-main-partial', { v: main.error });
   }
+  // Успех — главное сообщение операции, к нему добавки про артефакты: их видно и в списке (`⚠`),
+  // но причина должна звучать сразу, а не прятаться в инфо-панели.
+  const parts: string[] = [];
+  if (conflicts.length > 0) parts.push(t(lang, 'status.store-artifacts', { v: conflicts.join(', ') }));
+  parts.push(...notes);
+  // Статусная строка одна и короткая: если есть что сказать про артефакты, важнее это, а не
+  // общий факт включения (он виден по строке «Хранилище: общие каталоги» и по связям).
   const message = res.ok
-    ? (mainNote ?? t(lang, wanted ? 'status.store-enabled' : 'status.store-disabled'))
+    ? (mainNote ?? (parts.length > 0 ? parts.join('; ') : t(lang, wanted ? 'status.store-enabled' : 'status.store-disabled')))
     : res.error;
   loop.status(message);
-  loop.invalidate(); // менялись models.json и пакетные корни окружения (или их не стало)
+  loop.invalidate(); // менялись models.json и общие корни окружения (или их не стало)
   // Провал — флаги остаются прежними: файловое состояние не изменилось, врать про него нельзя.
   loop.setState(reducer(loop.state(), {
     type: 'store-result', ok: res.ok, message,
@@ -426,14 +443,18 @@ function storeOperation(loop: Loop, names: string[]): void {
 }
 
 /**
- * Куда деть своё содержимое пакетного корня при включении: при первом включении оно
- * переезжает в хранилище и становится общим, иначе это лишняя копия — снимок внутри
- * хранилища. В файловую корзину каталог класть нельзя (он там не виден).
+ * Куда деть своё содержимое корня при включении. Пакетные корни (`npm`, `git`): при первом
+ * включении содержимое переезжает в хранилище целиком и становится общим, иначе это лишняя
+ * копия — снимок внутри хранилища (в файловую корзину каталог класть нельзя, там он не виден).
+ * Артефактные корни: содержимое сливается по предметам — свободные имена переезжают в общий
+ * каталог, занятые имена НЕ перезаписываются, а уходят в снимок и попадают в `conflicts`
+ * (имена вида `skills/foo`) для сообщения и `⚠` в списке окружений.
  */
 function rootsOwn(
-  envDir: string, envName: string, storeDir: string, now: number, lang: string,
+  envDir: string, envName: string, storeDir: string, now: number, lang: string, conflicts: string[],
 ): { move: (root: StoreRoot) => StoreResult; undo: (root: StoreRoot) => void } {
   const snapshots = new Map<StoreRoot, string>();
+  const merged = new Map<StoreRoot, string[]>();
   return {
     move: (root) => {
       const from = envRootDir(envDir, root);
@@ -447,6 +468,13 @@ function rootsOwn(
       if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, error: t(lang, 'err.link-root') };
       const target = storePackagesRoot(storeDir, root);
       const busy = storeRootHasContent(storeDir, root);
+      if (isArtifactRoot(root) && busy) {
+        const r = mergeRootContents(envDir, storeDir, root, envName, now);
+        if (!r.ok) return { ok: false, error: t(lang, 'err.link-root') };
+        merged.set(root, r.merged.moved);
+        for (const item of r.merged.conflicts) conflicts.push(`${root}/${item}`);
+        return { ok: true };
+      }
       const dest = busy ? join(storeDir, storeRootSnapshotName(root, envName, now)) : target;
       try {
         mkdirSync(storeDir, { recursive: true });
@@ -460,15 +488,122 @@ function rootsOwn(
     },
     undo: (root) => {
       const snap = snapshots.get(root);
-      if (snap === undefined) return;
+      if (snap !== undefined) {
+        try {
+          renameSync(snap, envRootDir(envDir, root));
+          snapshots.delete(root);
+        } catch {
+          /* содержимое осталось в хранилище — симлинк снят, потеря невозможна */
+        }
+        return;
+      }
+      const moved = merged.get(root);
+      if (moved === undefined) return;
+      // Откат слияния: переехавшие предметы возвращаются в каталог окружения,
+      // занявшие имя копии остаются в снимке хранилища (они видны как `⚠`).
       try {
-        renameSync(snap, envRootDir(envDir, root));
-        snapshots.delete(root);
+        mkdirSync(envRootDir(envDir, root), { recursive: true });
+        for (const item of moved) {
+          const into = join(storePackagesRoot(storeDir, root), item);
+          if (existsSync(into)) renameSync(into, join(envRootDir(envDir, root), item));
+        }
+        merged.delete(root);
       } catch {
-        /* содержимое осталось в хранилище — симлинк снят, потеря невозможна */
+        /* предмет остался в хранилище — симлинк снят, потеря невозможна */
       }
     },
   };
+}
+
+/**
+ * Включение общих корней одного агента: переезд/слияние своего содержимого, симлинки и
+ * сохранение видимости артефактов. Порядок важен: имена артефактов снимаются ДО переезда,
+ * иначе после симлинка «свои» имена станут общим содержимым хранилища.
+ */
+function enableAgentRoots(
+  dir: string, name: string, store: string, lang: string, now: number, conflicts: string[], notes: string[],
+  others: readonly string[] = [],
+): StoreResult {
+  // До включения снимаем, какие артефактные корни ещё НЕ связаны, и их собственные предметы:
+  // у уже связанного корня «свои» предметы — это содержимое хранилища (симлинк), и повторное
+  // включение (достройка после сбоя) стёрло бы отметки и открыло окружению всё общее.
+  const targets = ARTIFACT_ROOTS.filter((root) => rootLinkState(dir, store, root) !== 'linked');
+  const own = ownArtifactItems(dir, targets);
+  const res = enableStoreRoots(dir, store, STORE_ROOTS, lang, rootsOwn(dir, name, store, now, lang, conflicts));
+  if (res.ok) {
+    applyArtifactMarks(dir, store, own, targets, lang, notes);
+    markAddedForOthers(store, own, others.filter((other) => other !== dir), lang, notes);
+  }
+  return res;
+}
+
+/** Предметы артефактных корней окружения (его собственные файлы, до переезда). */
+function ownArtifactItems(dir: string, roots: readonly ArtifactRoot[]): Partial<Record<ArtifactRoot, string[]>> {
+  const out: Partial<Record<ArtifactRoot, string[]>> = {};
+  for (const root of roots) out[root] = artifactItems(join(dir, root), root);
+  return out;
+}
+
+/**
+ * Включение сохраняет видимость: общий каталог обходится целиком, поэтому каждый предмет,
+ * которого у окружения раньше не было, получает `-<root>/<имя>`. Иначе окружение молча
+ * получило бы все артефакты остальных агентов (у main-агента это десятки скиллов).
+ * Обычные записи вне общего каталога (свой артефакт по пути) сохраняются.
+ */
+function applyArtifactMarks(
+  dir: string, store: string, own: Partial<Record<ArtifactRoot, string[]>>, targets: readonly ArtifactRoot[],
+  lang: string, notes: string[],
+): void {
+  const patch: Record<string, unknown> = {};
+  const unset: string[] = [];
+  for (const root of targets) {
+    if (rootLinkState(dir, store, root) !== 'linked') continue;
+    const items = artifactItems(join(store, root), root);
+    const had = new Set(own[root] ?? []);
+    const entries = items.filter((item) => !had.has(item)).map((item) => disableEntry(root, item));
+    entries.push(...outsideEntries(settingsListOf(dir, root), root, store, items));
+    if (entries.length > 0) patch[root] = entries;
+    else unset.push(root);
+  }
+  if (Object.keys(patch).length === 0 && unset.length === 0) return;
+  try {
+    patchSettings(dir, patch, unset);
+  } catch {
+    // Корни уже связаны, а отметки не записаны: окружение увидело бы все общие артефакты.
+    // Операцию это не отменяет (связь настоящая), но молчать нельзя.
+    notes.push(t(lang, 'status.store-marks-failed'));
+  }
+}
+
+/**
+ * Предмет, который окружение принесло в общий каталог, не должен молча появиться у других
+ * связанных агентов: каждому из них он тоже ставится в `-`-запись (то же правило
+ * «включение сохраняет видимость»). Существующие записи другого агента сохраняются как есть —
+ * к ним только дописываются недостающие снятия.
+ */
+function markAddedForOthers(
+  store: string, own: Partial<Record<ArtifactRoot, string[]>>, others: readonly string[], lang: string, notes: string[],
+): void {
+  for (const other of others) {
+    const patch: Record<string, unknown> = {};
+    for (const root of ARTIFACT_ROOTS) {
+      if (rootLinkState(other, store, root) !== 'linked') continue;
+      const added = (own[root] ?? []).filter((item) => existsSync(join(store, root, item)));
+      if (added.length === 0) continue;
+      const entries = settingsListOf(other, root);
+      for (const item of added) {
+        const off = disableEntry(root, item);
+        if (!entries.includes(off)) entries.push(off);
+      }
+      patch[root] = entries;
+    }
+    if (Object.keys(patch).length === 0) continue;
+    try {
+      patchSettings(other, patch);
+    } catch {
+      notes.push(t(lang, 'status.store-marks-failed'));
+    }
+  }
 }
 
 /** Своя копия `models.json` окружения внутрь `<root>` — в корзину файлов, с откатом. */
@@ -512,12 +647,16 @@ function doSubmit(loop: Loop, names: string[]): void {
   if (cr.modelsTouched) req.enabledModels = cr.modelsSel;
   const lang = loop.state().language;
   const store = { storeFile: loop.storeFile(), storeModels: cr.store, storeDir: loop.storeDir, storeRoots: cr.storeRoots };
+  // Связанные корни берутся из снимка окружений, а не из флагов формы: флаги меняются
+  // переключателем хранилища в этой же форме, а файлы уже переехали.
+  const row = cr.mode === 'edit' ? loop.envs().find((e) => e.name === (cr.origName ?? cr.name)) : undefined;
+  const linkedRoots = STORE_ROOTS.filter((r) => row?.details.rootLinks[r] === 'linked');
   const res = cr.mode === 'edit'
     // Основное окружение: имя каталога и ресурсы (extensions/, skills/) не трогаются,
     // settings.json правится точечно.
     ? updateEnvironmentAt(formInstallDir(loop), req, { allTools: cat.tools, allSkills: cat.skills },
       {
-        rename: !cr.main, syncResources: !cr.main, ...store,
+        rename: !cr.main, syncResources: !cr.main, ...store, linkedRoots,
         // После переключения хранилища каталог моделей уже разобран (симлинк или своя копия) —
         // copying из main-агента молча перезаписал бы результат.
         modelSource: cr.main || cr.storeTouched ? undefined : loop.agentDir,
