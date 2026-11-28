@@ -112,6 +112,18 @@ the file trash entry, an empty debug log). Each take is kept as `demo/out/ptyche
 for post-mortems. Markers are strings from `src/locales/ru.json`; `demo/test_ptycheck.py`
 fails if they drift apart.
 
+The same command runs in CI: `.github/workflows/tests.yml` has a step after `npm test` —
+`python3 -m unittest demo.test_ptycheck` (the checks themselves, without a PTY) followed by
+`python3 -m demo.ptycheck`. Both callers invoke that reusable workflow, `ci.yml` (push/PR) and
+`publish.yml` (tag), so the regression gates a release too: a binary that fails the TUI checks
+is never published. Nothing extra is needed on the runner — `python3` ships with the
+`ubuntu-24.04` image, the stand never goes to the network, and the regression uses neither the
+`pi` CLI nor the `agg` binary (verified by running it locally with a `PATH` that has no `pi`).
+One difference from a local run: a runner has no live agent directory, so the “live directories
+untouched” check has nothing to compare there and is only meaningful when the check runs
+locally. `test/ci.test.ts` keeps the step in place and forbids `ci.yml` and `publish.yml` from
+running their own copy.
+
 A detailed description of the environments model, current status, and roadmap — in
 `AGENTS.md`.
 

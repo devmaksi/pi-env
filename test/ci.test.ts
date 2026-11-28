@@ -96,6 +96,26 @@ test('tests.yml: реюз-воркфлоу проверки с матрицей 
   }
 });
 
+/**
+ * PTY-регрессия (`demo/ptycheck.py`) — часть проверки, а не «ручная команда перед тегом»:
+ * шаг стоит в реюз-воркфлоу, поэтому его получают и `ci.yml` (push/PR), и гейт публикации.
+ * Порядок шагов важен: прогону нужен собранный `dist/index.js`.
+ */
+test('tests.yml: PTY-регрессия собранного бинаря — шаг проверки после сборки', () => {
+  const y = repo('.github/workflows/tests.yml');
+  assert.match(y, /python3 -m unittest demo\.test_ptycheck/,
+    'tests.yml: нет demo.test_ptycheck — расхождение маркеров со словарём всплывёт таймаутом, а не падением теста');
+  assert.match(y, /python3 -m demo\.ptycheck/);
+  const at = y.indexOf('python3 -m demo.ptycheck');
+  for (const before of ['npm run build', 'npm test']) {
+    assert.ok(y.indexOf(before) < at, `tests.yml: PTY-прогон обязан идти после «${before}»`);
+  }
+  // Единственный источник правды: ни один из вызывающих воркфлоу не гоняет её заново.
+  for (const f of WORKFLOWS) {
+    assert.doesNotMatch(repo(f), /ptycheck/, `${f}: своя PTY-регрессия — источник правды снова два`);
+  }
+});
+
 test('матрица tests.yml покрывает engines', () => {
   const floor = enginesMajor();
   const nodes = matrixNodes();

@@ -27,3 +27,11 @@ jobs:
       - run: npm run build
 
       - run: npm test
+
+      # Регрессия настоящего TUI: собранный `dist/index.js` в настоящем PTY на одноразовой
+      # песочнице. Стенд сам закрепляет `--root`, `PI_CODING_AGENT_DIR` и `HOME`, в сеть не
+      # ходит; `python3` на образце ubuntu-24.04 есть, `pi` и бинарник `agg` прогону не нужны.
+      - name: PTY-регрессия собранного бинаря
+        run: |
+          python3 -m unittest demo.test_ptycheck
+          python3 -m demo.ptycheck
