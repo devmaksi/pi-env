@@ -77,6 +77,18 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   read together (at startup and in `reloadCatalog`): an optional boolean let `undefined` silently
   choose the “not enabled” branch, and a registry that disappears mid-session now has to move the tab
   back to “Store is not enabled”. The list line and its hint come from one helper.
+  Three follow-ups from the review of that change: `installRepairs` now requires the target's **parent
+  to be a directory** — `existsSync` also passed when the parent was a regular file, where the write
+  cannot happen at all (`statSync(…, { throwIfNoEntry: false })` swallows ENOENT and ENOTDIR alike,
+  and pi 1.7.0 in that shape again exits 0, prints “Installed”, writes nothing). An unreadable
+  registry no longer produces registry gaps: “Declared outside the store: N” claimed the declaration
+  is missing from a file that could not be read, and `S` offered a reconcile whose `pi install` writes
+  nothing there — it would have reported success while the link stayed broken. And “the store is
+  connected” is derived from a live (or broken, repairable by `R`) package-root link and a readable
+  registry, not from the registry being unreadable: with nothing linked and no shared root the tab
+  says “Store is not enabled” instead of advising `R`, which does nothing on an unlinked environment.
+  Side effect of that last rule: environments whose root links are broken are recognised as connected,
+  so the tab points at the documented `R` instead of at the enable-form.
 - **A source conflict is resolved in one action.** A package name declared by different sources used
   to be a permanent `⚠` with no way out: whichever environment updated last silently won, because the
   store registry keeps exactly one declaration per package name. Now the info panel of a conflicting

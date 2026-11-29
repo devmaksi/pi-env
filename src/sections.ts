@@ -22,7 +22,7 @@ import {
 } from './state.js';
 import type { Environment } from './environments.js';
 import type { PkgItem } from './catalog.js';
-import { conflictSources, foreignSources, packageConflicts, pkgIdentity, storePackageUsage, usesPackageStore, linkedArtifactRoots } from './environments.js';
+import { conflictSources, foreignSources, hasBrokenRoot, packageConflicts, pkgIdentity, storePackageUsage, usesPackageStore, linkedArtifactRoots } from './environments.js';
 import { filterPackages } from './catalog.js';
 import { liveMarker, mergeLive } from './mcp.js';
 import { formatTs, trashLabel, type TrashEntry } from './trash.js';
@@ -701,19 +701,27 @@ function nameOfSourceIn(pkgs: PkgItem[], src: string): string {
  * состояние, иначе метка и совет разойдутся.
  */
 function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean; path: string | null } {
-  // Подключено — если на месте реестр ИЛИ хоть одно окружение смотрит в общие пакетные корни.
-  // Только файл реестра для этого не достаточен: его могут удалить вручную (переезд
-  // `PI_ENV_STORE`, чистка каталога), и тогда подсказка «включите хранилище» отправляла бы
-  // включать уже включённое: при связи `linked` Enter строки «Хранилище» её выключает
-  // (`storeEnableIntent`). Объявлений при этом нет ни у кого — `pi install` поставит реестр заново.
-  // `present` — файл на месте; `broken` — симлинк на отсутствующую цель (хранилище подключено,
-  // реестр не читается); `absent` — файла нет, и сам по себе он ничего не подключает.
+  // `present` — файл реестра на месте и читается; `broken` — симлинк на отсутствующую цель либо
+  // запись-не-файл на пути реестра; `absent` — файла нет вовсе.
   const reg = ctx.state.storeRegistryFile;
-  const storeOn = reg !== 'absent' || ctx.envs.some((e) => usesPackageStore(e.details));
-  // Ни реестра, ни общих корней: хранилище пакетов правда не подключено — лечится формой
+  // Хранилище подключено, если окружение смотрит в общие пакетные корни (живая связь `linked`
+  // или битая, которую чинит `R`) либо если на месте читаемый реестр: пустой `packages` в нём —
+  // штатный след pi после удаления последнего пакета, то есть хранилище включали.
+  // Нечитаемый файл сам по себе ничего не подключает: на этом пути мог встать каталог или
+  // остаться ссылка после переезда `PI_ENV_STORE`, когда к хранилищу не связан никто.
+  const linked = ctx.envs.some((e) => usesPackageStore(e.details));
+  const brokenLinks = ctx.envs.some((e) => hasBrokenRoot(e.details));
+  const storeOn = linked || brokenLinks || reg === 'present';
+  // Ни связи, ни читаемого реестра: хранилище пакетов правда не подключено — лечится формой
   if (!storeOn) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false, path: null };
-  // Хранилище подключено, а общего каталога пакетов нет: лечится `R` на окружении
-  if (ctx.state.storeNpmRoot === false) return { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true, path: null };
+  // Хранилище подключено, а общего каталога пакетов нет. `R` на окружении восстанавливает связь,
+  // поэтому он и подсказка про него честны только там, где связь есть (живая или битая); если
+  // окружение с корнями ни одно, чинить нечего и ответ — про включение.
+  if (ctx.state.storeNpmRoot === false) {
+    return linked || brokenLinks
+      ? { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true, path: null }
+      : { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false, path: null };
+  }
   // Реестр на месте, но не читается: висячая симлинк-ссылка либо каталог (иная запись-не-файл)
   // на пути `<store>/settings.json`. «Реестр пуст» было бы неправдой: объявлений нет не потому,
   // что реестр пуст, а потому, что его не прочесть.

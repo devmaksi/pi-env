@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache } from './env-cache.js';
-import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -118,7 +118,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     // вкладка, поэтому состояние корня читается вместе со списком. Наличие самого файла реестра
     // читается там же: пустой список без него значит «хранилище не подключено», с ним — «реестр пуст»
     storeNpmRoot: storeRootExists(storeDir, 'npm'),
-    ...registrySnapshot(storeDir),
+    ...registrySnapshot(),
     colorToggle: app.color, recheckUpdates: app.recheckUpdates, recheckMcp: app.recheckMcp, language: lang0,
   };
   let statusMsg: string | null = null;
@@ -208,8 +208,9 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   // Разрывы читаются по снимку и журналу,
   // поэтому после создания кэша и журнала.
-  storeGaps = readStoreGaps();
-  state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans() };
+  const reg0 = registrySnapshot();
+  storeGaps = readStoreGaps(reg0.storeRegistryFile);
+  state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(), ...reg0 };
 
   function load(): { envs: Environment[]; status: string | null } {
     const scanned = cache.get().envs;
@@ -262,9 +263,22 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     );
   }
 
-  function readStoreGaps(): RegistryGap[] {
-    // `storeRegistrySources` отдаёт `string[]` (пусто — когда файла нет или в нём нет
-    // `packages`): отдельного состояния «реестра нет» здесь нет и ветки `null` быть не должно.
+  /**
+   * Разрывы реестра (окружения согласны, а в хранилище этого объявления нет).
+   * `storeRegistrySources` отдаёт `string[]` (пусто — когда файла нет или в нём нет
+   * `packages`): отдельного состояния «реестра нет» здесь нет и ветки `null` быть не должно.
+   * Когда же реестр НЕ ЧИТАЕТСЯ (`broken`: висячая ссылка, каталог вместо файла), пустой
+   * список — не «реестр пуст», а «мы не знаем»: разрыв утверждает, что в хранилище объявления
+   * нет, чего по нечитаемому реестру утверждать нельзя. Вход `S` на таких разрывах обещал бы
+   * приведение, а `pi install` в `<store>` по оборванной ссылке пишет только когда каталог цели
+   * на месте (проверено на pi 1.7.0: иначе код 0, «Installed» и ноль файлов) — то есть операция
+   * рапортовала бы «Реестр приведён», оставив тот же нечитаемый файл. Поэтому разрывов ноль.
+   */
+  function readStoreGaps(fileState: StoreRegistryFile): RegistryGap[] {
+    if (fileState === 'broken') {
+      storeRegistry = [];
+      return [];
+    }
     const registry = storeRegistrySources(storeDir);
     storeRegistry = registry;
     return storeRegistryGaps(load().envs, registry);
@@ -276,15 +290,11 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   }
 
   /**
-   * Перечитывает каталог main-агента (формы, MCP) и реестр общего хранилища
-   * (вкладка «Расширения»); при ошибке соответствующий список остаётся старый.
-   */
-  /**
    * Факт о файле реестра одним блоком: состояние и (когда оно `broken`) цель ссылки с ответом,
    * сможет ли установка восстановить файл. Два поля читаются вместе и обязаны приходить в кадр
    * вместе: подсказка «＋ Установить» без второго поля обещала бы то, что pi не делает.
    */
-  function registrySnapshot(storeDir: string) {
+  function registrySnapshot(): { storeRegistryFile: StoreRegistryFile; storeRegistryBroken: StoreRegistryBroken | null } {
     const fileState = storeRegistryFileState(storeDir);
     return {
       storeRegistryFile: fileState,
@@ -292,6 +302,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     };
   }
 
+  /**
+   * Перечитывает каталог main-агента (формы, MCP) и реестр общего хранилища
+   * (вкладка «Расширения»); при ошибке соответствующий список остаётся старый.
+   */
   function reloadCatalog(): void {
     try {
       catalog = loadCatalog(agentDir);
@@ -304,11 +318,12 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     } catch (err) {
       log('catalog', `${storeDir}: ${errText(err)}`);
     }
-    storeGaps = readStoreGaps();
+    const reg = registrySnapshot();
+    storeGaps = readStoreGaps(reg.storeRegistryFile);
     state = {
       ...state, catalog, storePackages, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(),
       storeNpmRoot: storeRootExists(storeDir, 'npm'),
-      ...registrySnapshot(storeDir),
+      ...reg,
     };
   }
 

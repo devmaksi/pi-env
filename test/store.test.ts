@@ -376,8 +376,24 @@ test('storeRegistryBrokenInfo: цель ссылки и можно ли восс
   unlinkSync(storeSettingsFile(store));
   symlinkSync(join(store, 'gone', 'settings.json'), storeSettingsFile(store), 'file');
   assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'gone', 'settings.json'), installRepairs: false });
-  // ссылка на каталог: цель существует, и запись по такому пути не выйдет
+  // на месте каталога цели — обычный файл: запись по такому пути невозможна (ENOTDIR), и
+  // настоящий pi 1.7.0 в этой форме тоже выходит 0 с «Installed» и не создаёт ничего.
+  // `statSync(target, { throwIfNoEntry: false })` гасит и ENOENT, и ENOTDIR, поэтому один он
+  // неотличил бы «цели нет» от «цели негде создаться»: родителя проверяет isDirectory
   unlinkSync(storeSettingsFile(store));
+  writeFileSync(join(store, 'foo'), 'x');
+  symlinkSync(join(store, 'foo', 'settings.json'), storeSettingsFile(store), 'file');
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'foo', 'settings.json'), installRepairs: false });
+  unlinkSync(storeSettingsFile(store));
+  rmSync(join(store, 'foo'), { force: true });
+  // каталог цели — сам симлинк на существующий каталог: `stat` проходит цепочку, запись выйдет
+  mkdirSync(join(store, 'real2'), { recursive: true });
+  symlinkSync(join(store, 'real2'), join(store, 'linkdir'), 'dir');
+  symlinkSync(join(store, 'linkdir', 'settings.json'), storeSettingsFile(store), 'file');
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'linkdir', 'settings.json'), installRepairs: true });
+  unlinkSync(storeSettingsFile(store));
+  // ссылка на каталог: цель существует, и запись по такому пути не выйдет
+  unlinkSync(join(store, 'linkdir'));
   mkdirSync(join(store, 'adir'), { recursive: true });
   symlinkSync(join(store, 'adir'), storeSettingsFile(store), 'dir');
   assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'adir'), installRepairs: false });

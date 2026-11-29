@@ -610,12 +610,34 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  *
  * `installRepairs` — не предположение, а проверенное на pi 1.7.0 поведение: по оборванной
  * ссылке pi пишет реестр, только когда каталог цели на месте; если каталога цели нет, он
- * завершается кодом 0 с «Installed» и не создаёт ни реестра, ни файлов пакета. Каталог вместо
- * файла установкой не лечится вовсе. Цель разворачивается на один уровень симлинков: цепочки
- * ссылок здесь не разворачиваются (экзотика дороже стоимости неверного обещания — подсказка
- * тогда остаётся ручной починкой).
+ * завершается кодом 0 с «Installed» и не создаёт ни реестра, ни файлов пакета (проверено и на
+ * отсутствующем каталоге, и на обычном файле на месте каталога цели: код 0, «Installed», ноль файлов).
+ * Каталог вместо файла установкой не лечится вовсе.
+ *
+ * Показывается первый шаг цепочки ссылок (`readlink`), а существование цели проверяется `stat`
+ * со прохождением всей цепочки. `{ throwIfNoEntry: false }` гасит и ENOENT, и ENOTDIR, поэтому
+ * «цели нет» бывает и когда путь негде создать: родителя обязательно проверяет `isDirectory`,
+ * иначе обещание установки оказалось бы данным там, где запись невозможна.
  */
 export type StoreRegistryBroken = { target: string | null; installRepairs: boolean };
+
+/** Каталог ли это (любой сбой чтения — «нет»: обещать запись нельзя). */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/** Существует ли запись по пути (ведь `stat` проходит и цепочки симлинков). */
+function entryAt(path: string) {
+  try {
+    return statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
 
 export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   const file = storeSettingsFile(storeDir);
@@ -627,9 +649,9 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   }
   if (link === null) return { target: null, installRepairs: false };
   const target = isAbsolute(link) ? link : resolve(dirname(file), link);
-  const at = statSync(target, { throwIfNoEntry: false });
-  // цель уже есть и это каталог → запись по пути не выйдет; каталога цели нет → pi молчит и не пишет
-  return { target, installRepairs: at === undefined && existsSync(dirname(target)) };
+  // цель уже есть (в том числе каталог) → запись по пути не выйдет; каталог цели отсутствует →
+  // pi молчит и ничего не пишет; обычный файл на месте каталога цели — то же самое (ENOTDIR)
+  return { target, installRepairs: entryAt(target) === undefined && isDirectory(dirname(target)) };
 }
 
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */

@@ -235,6 +235,95 @@ test('оборванная ссылка реестра и нет общего к
   assert.ok(!s.includes(t('ru', 'ext.store.registry-broken')), s);
 });
 
+// Читемый реестр с пустым `packages` — следствие штатной работы pi (удаление последнего пакета),
+// то есть хранилище включали. Поэтому читаемый файл подключает хранилище и без связанного
+// окружения, в отличие от нечитаемого (тест ниже): два края одного условия `storeOn`.
+test('читаемый пустой реестр без связанного окружения: «реестр пуст», а не «не подключено»', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const s = render({ state, envs: [own], width: 90, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Нечитаемость файла реестра сама по себе хранилище не подключает. Если ни одно окружение не
+// связано с общими корнями и общего пакетного корня нет, советовать `R` нельзя: обработчик `R`
+// (src/run.ts) требует битой связи либо битого `models.json` и на такой строке не делает ничего,
+// а «Хранилище не подключено» при этом не появлялось бы вовсе.
+// Пограничный снимок: `broken` + off-связи + нет корня — ответ про включение, а не про ремонт.
+test('реестр не читается, а хранилище не включено: «не подключено», а не совет жать R', () => {
+  const state = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
+  };
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const s = render({ state, envs: [own], width: 90, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken')), s);
+});
+
+// Читаемый реестр без общего корня и без связей: `R` жать негде (связей нет), поэтому честен
+// ответ про включение, а не «нет общего каталога пакетов» с подсказкой про `R`.
+test('читаемый реестр, но ни связей, ни общего корня: ответ про включение, не про R', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: false };
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const s = render({ state, envs: [own], width: 90, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot.hint')), s);
+});
+
+// Битая связь — это тоже подключённое хранилище, и `R` на окружении её чинит
+// (`repairStoreRootLinks` работает по корням в состоянии `broken`). Без этого признака вкладка
+// совала бы «включите хранилище» там, где нужен документированный `R`.
+test('связи окружения биты, файла реестра нет и общего корня нет: подсказка про R', () => {
+  const broken = { name: 'dev', path: '/root/dev', details: det({ rootLinks: { npm: 'broken', git: 'broken', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }) };
+  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
+  const s = render({ state, envs: [broken], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
+});
+
+// Второй край того же правила: общий каталог `<store>/npm` сам по себе хранилище не подключает
+// (его оставляет уже отключённое хранилище), поэтому при несвязанном окружении ответ всё тот же —
+// про включение. Включение формы при нечитаемом реестре отвечает `err.store-registry`, так что
+// пользователь получает причину там, а не совет жать `R`.
+test('нечитаемый реестр и несвязанное окружение: говорит про включение, а не про корень', () => {
+  const state = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
+  };
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const s = render({ state, envs: [own], width: 90, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken')), s);
+});
+
+// А когда окружение с общими корнями связано, нечитаемый реестр показывается честно:
+// подключённость даёт связь, а не файл.
+test('нечитаемый реестр и связанное окружение: строка про реестр, а не про включение', () => {
+  const state = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
 // Ни файла реестра, ни окружения с общими корнями — это и есть «хранилище не подключено»,
 // прежняя строка и подсказка. Окружение обязано быть со СВОИМИ корнями: связанное окружение —
 // уже подключённое хранилище (см. тест выше).

@@ -189,7 +189,10 @@ test('сквозной: пустой реестр включённого хра�
 });
 
 // Тот же пустой реестр, но общего пакетного корня нет: причина — корень, и лечит её `R`
-// на окружении, а не форма включения хранилища.
+// на окружении, а не форма включения хранилища. Окружение обязано быть СВЯЗАНО с корнем
+// (ссылка висит, каталога хранилища нет → состояние `broken`): иначе `R` на таком окружении
+// ничего не чинит, и подсказка про `R` была бы ложью (ср. тест «читаемый реестр, но ни связей,
+// ни общего корня»).
 test('сквозной: пустой реестр без общего корня — вкладка говорит про корень', async () => {
   const agent = agentWithPackage();
   const rt = tmpDir();
@@ -199,6 +202,7 @@ test('сквозной: пустой реестр без общего корня
   const store = join(rt, '.store');
   mkdirSync(store, { recursive: true });
   writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  symlinkSync(join(store, 'npm'), join(rt, 'e0', 'npm'), 'dir');
   const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
   const frames = painted.join('\n');
   assert.ok(painted.some((f) => f.includes('⚠ ' + t('ru', 'ext.store.noroot'))), frames.slice(-2500));
@@ -265,6 +269,9 @@ test('сквозной: реестр хранилища — висячая сс�
   mkdirSync(join(rt, 'e0'), { recursive: true });
   writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
   mkdirSync(join(rt, '.store', 'npm'), { recursive: true });
+  // окружение связано с общими корнями: хранилище включено, и именно это отличает
+  // нечитаемый реестр от «хранилища не подключено»
+  symlinkSync(join(rt, '.store', 'npm'), join(rt, 'e0', 'npm'), 'dir');
   symlinkSync(join(rt, '.store', 'gone.json'), join(rt, '.store', 'settings.json'));
   const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
   const frames = painted.join('\n');
@@ -291,6 +298,7 @@ test('сквозной: реестр — ссылка в отсутствующ�
   mkdirSync(join(rt, 'e0'), { recursive: true });
   writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
   mkdirSync(join(rt, '.store', 'npm'), { recursive: true });
+  symlinkSync(join(rt, '.store', 'npm'), join(rt, 'e0', 'npm'), 'dir');
   symlinkSync(join(rt, '.store', 'gone', 'settings.json'), join(rt, '.store', 'settings.json'));
   const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
   const frames = painted.join('\n');
@@ -299,6 +307,48 @@ test('сквозной: реестр — ссылка в отсутствующ�
   assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.path', { v: '' })) && f.includes('/.store/gone/settings')), frames.slice(-2500));
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty.hint'))), frames.slice(-2500));
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+});
+
+// Нечитаемый реестр — это НЕ пустой реестр. Разрыв реестра утверждает «окружения согласны, а в
+// хранилище этого объявления нет», чего по оборванной ссылке не знать нельзя. До правки кадр
+// ставил «Пакетов вне хранилища: N» рядом с «Реестр хранилища не читается», а `S` открывал
+// приведение и запускал `pi install` в `<store>` — по проверенному на pi 1.7.0 поведению при
+// отсутствующем каталоге цели он выходит 0 и не пишет ничего, то есть рапорт «Реестр хранилища
+// приведён» был бы ложью. Поэтому при `broken` разрывов не публикуется и вход `S` закрыт.
+test('сквозной: нечитаемый реестр — разрывы не публикуются, приводить нечем', async () => {
+  const agent = tmpDir();
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({}));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { p: { models: { m: {} } } } }));
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  // файлы пакета в хранилище есть, объявление у окружения тоже — то есть без правки на
+  // нечитаемом реестре получился бы ровно один разрыв
+  const pkg = join(store, 'npm', 'node_modules', 'probe-ext');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'probe-ext', version: '1.0.0' }));
+  const dir = join(rt, 'e0');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ packages: ['npm:probe-ext'] }));
+  symlinkSync(join(store, 'npm'), join(dir, 'npm'), 'dir');
+  // реестр — висячая ссылка в отсутствующий каталог: установка в `<store>` ничего не напишет
+  symlinkSync(join(store, 'gone', 'settings.json'), join(store, 'settings.json'), 'file');
+
+  const launches: Launch[] = [];
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  // TAB — вкладка, S — попытка открыть приведение, два Enter — подтверждение, ↓×2 — финал команды
+  const { painted } = await driveAt(rt, ['tab', 'S', 'enter', 'enter', 'down', 'down', 'ctrlc'], agent, cmd);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.gaps', { n: 1 }))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.gap.title', { n: 1 }))), 'вход S не открывается: ' + frames.slice(-2500));
+  assert.equal(launches.filter((l) => piLaunch(l) && l.args[0] === 'install').length, 0,
+    'в хранилище не запускается установка, которую нечем довести: ' + JSON.stringify(launches));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'status.registry-repaired', { winner: 'npm:probe-ext', name: 'npm:probe-ext' }))), frames.slice(-2500));
 });
 
 // Факт о файле реестра обязан перечитываться вместе с каталогом, а не только на старте: иначе
