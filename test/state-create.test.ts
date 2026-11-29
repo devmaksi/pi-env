@@ -453,6 +453,25 @@ test('install: кириллица в поиске каталога попада�
   assert.equal(s.create!.installing, 'пакет-а');
 });
 
+// Находка 1 ревью 575c74e: поиск каталога в форме окружения стирал символ по
+// кодовому блоку — после эмодзи в запросе оставался невидимый одиночный суррогат.
+test('install: Backspace в поиске стирает символ вне BMP целиком', () => {
+  const items: CatalogPkg[] = [{ name: 'пакет-а', types: [], downloads: 0, description: null, author: null }];
+  let s: AppState = {
+    ...initialState(catalog),
+    sub: 'create',
+    create: { ...freshEdit('dev', {}, catalog), view: 'install' as const, installCatalog: items, installStatus: 'ready' as const },
+  };
+  s = reducer(s, '😀', rc([]));
+  s = reducer(s, 'x', rc([]));
+  assert.equal(s.create!.query, '😀x');
+  s = reducer(s, 'backspace', rc([]));
+  assert.equal(s.create!.query, '😀');
+  assert.ok(s.create!.query.isWellFormed(), 'в запросе остался одиночный суррогат');
+  s = reducer(s, 'backspace', rc([]));
+  assert.equal(s.create!.query, '', 'эмодзи стёрт целиком');
+});
+
 test('форма основного агента: строки формы без «Удалить»', async () => {
   const { formRows, FORM_ROWS } = await import('../src/state.js');
   assert.equal(formRows('edit', true), FORM_ROWS);

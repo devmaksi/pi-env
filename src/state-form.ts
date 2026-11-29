@@ -1,6 +1,7 @@
 import { validateName, envSkillDirName, type EnvSettings } from './create.js';
 import { normalizePkgSource, type Catalog, type CatalogPkg, type Provider } from './catalog.js';
 import { isPrintable, type McpFormAdd } from './state-mcp.js';
+import { backspaceBefore, caretNext, caretPrev } from './text.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import type { Action, PkgCheck } from './state.js';
 
@@ -190,13 +191,16 @@ export function formReducer(c: CreateState, action: Action, envNames: string[], 
     return { ...c, cursor: (c.cursor + delta + formRows(c.mode, c.main)) % formRows(c.mode, c.main) };
   }
   if (c.cursor === ROW_NAME) {
-    if (action === 'left') return { ...c, caret: Math.max(0, c.caret - 1) };
-    if (action === 'right') return { ...c, caret: Math.min(c.name.length, c.caret + 1) };
+    // ←/→ и Backspace — по кодовым точкам (src/text.ts): символ вне BMP занимает два
+    // кодовых блока, и шаг/удаление на один блок резали бы пару суррогатов.
+    if (action === 'left') return { ...c, caret: caretPrev(c.name, c.caret) };
+    if (action === 'right') return { ...c, caret: caretNext(c.name, c.caret) };
     // Имя основного агента — имя его каталога: оно не редактируется (каретка ходит).
     if (c.main) return c;
     if (action === 'backspace') {
-      if (c.caret === 0) return c;
-      return { ...c, name: c.name.slice(0, c.caret - 1) + c.name.slice(c.caret), caret: c.caret - 1, error: null };
+      const cut = backspaceBefore(c.name, c.caret);
+      if (cut.text === c.name) return c;
+      return { ...c, name: cut.text, caret: cut.caret, error: null };
     }
     if (isPrintable(action)) {
       if (c.name.length >= MAX_NAME) return c;

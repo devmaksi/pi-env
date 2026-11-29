@@ -305,16 +305,28 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   (`src/terminal.ts`) has always decoded UTF-8 itself, so Cyrillic, accented Latin, CJK and
   characters outside the BMP reach the field and show up in the frame. Service actions (`enter`,
   `space`, `backspace`, arrows — several code points each) and control codes stay non-characters,
-  and the caret advances by the length of the inserted character, so a surrogate pair is never cut
-  in half.
+  and the caret advances past the whole inserted character.
+- **The caret moves and deletes by code point, not by UTF-16 block.** A character outside the BMP is
+  two code units, so deleting one block after an emoji left a lone surrogate in the field
+  (`isWellFormed()` became false, the frame drew replacement glyphs instead of the character, and an
+  invisible remainder kept a package search from matching), and `←` could put the caret inside the
+  pair so the next keystroke cut the character in half. `src/text.ts` — `clampCaret`, `caretPrev`,
+  `caretNext`, `backspaceBefore` — is now the single place where a text caret moves: clone name,
+  form name, MCP form fields and both package searches. Backspace erases the character before the
+  caret; in the MCP form it used to erase the last character of the value no matter where the caret
+  stood.
 - **The reason comes from validation, not from an input filter.** Names of environments and MCP
   servers stay restricted where the filesystem and `pi` require it: Enter or «Save» answers with
   «Name: Latin letters, digits, "_" and "-" only» (`err.name-invalid`, `err.mcp-name-invalid`)
   instead of the field silently dropping the letter.
 - Tests: the `isPrintable` matrix in `test/state-mcp.test.ts` (non-ASCII passes; service actions,
-  space, `0x7f`, C1 and object actions do not) plus a cyrillic MCP name rejected on submit,
-  `test/state-clone.test.ts` (cyrillic in the clone name, `err.name-invalid` on Enter, a character
-  outside the BMP kept whole with the caret behind it), `test/state.test.ts` and
+  space, `0x7f`, C1 and object actions do not) plus a cyrillic MCP name rejected on submit, and the
+  caret boundary — `test/text.test.ts` walks every caret position of a string with two emoji and
+  asserts that neither a step, nor a clamp, nor a delete splits a surrogate pair; the same boundary
+  is asserted per field (clone name, form name, MCP name, both package searches). Mutating the step
+  or the deletion back to one code unit, and mutating `+ action.length` into `+ 1`, each drop a test
+  in every one of those fields. Also `test/state-clone.test.ts` (cyrillic in the clone name,
+  `err.name-invalid` on Enter, a character outside the BMP kept whole with the caret behind it), `test/state.test.ts` and
   `test/state-ext.test.ts`/`test/state-create.test.ts` (cyrillic in a form name and in a package
   search), `test/render-clone.test.ts` (the frame invariant on a name with cyrillic and a character
   outside the BMP), `test/app-keys-case.test.ts` (a real `run()` cycle: the typed cyrillic is visible

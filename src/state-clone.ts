@@ -2,6 +2,7 @@ import { validateName } from './create.js';
 import { t } from './i18n.js';
 import { isPrintable } from './state-mcp.js';
 import { MAX_NAME } from './state-form.js';
+import { backspaceBefore, caretNext, caretPrev } from './text.js';
 import { realNamesOf } from './state.js';
 import type { AppState, Action, ReducerCtx } from './state.js';
 
@@ -37,12 +38,14 @@ export function cloneMachine(state: AppState, action: Action, ctx: ReducerCtx): 
   if (action === 'esc') return { ...state, clone: null };
   if (action === 'tab' || action === 'ctrlc') return state; // суб-экран не меняет вкладку; Ctrl+C — на уровне reducer
   if (cl.pending) return state; // копирование уже исполняется эффектом
-  if (action === 'left') return { ...state, clone: { ...cl, caret: Math.max(0, cl.caret - 1) } };
-  if (action === 'right') return { ...state, clone: { ...cl, caret: Math.min(cl.name.length, cl.caret + 1) } };
+  // ←/→ и Backspace идут по кодовым точкам: эмодзи — два кодовых блока, шаг или
+  // удаление на один блок резало бы пару суррогатов (src/text.ts).
+  if (action === 'left') return { ...state, clone: { ...cl, caret: caretPrev(cl.name, cl.caret) } };
+  if (action === 'right') return { ...state, clone: { ...cl, caret: caretNext(cl.name, cl.caret) } };
   if (action === 'backspace') {
-    if (cl.caret === 0) return state;
-    const name = cl.name.slice(0, cl.caret - 1) + cl.name.slice(cl.caret);
-    return { ...state, clone: { ...cl, name, caret: cl.caret - 1, error: null } };
+    const cut = backspaceBefore(cl.name, cl.caret);
+    if (cut.text === cl.name) return state;
+    return { ...state, clone: { ...cl, name: cut.text, caret: cut.caret, error: null } };
   }
   if (action === 'enter') {
     const err = validateName(cl.name, realNamesOf(ctx), state.language);

@@ -217,6 +217,30 @@ test('edit: кириллица в поле имени формы попадае�
   assert.equal(s.create!.error, null, 'ввод не обязан сопровождаться ошибкой: она — на «Сохранить»');
 });
 
+// Находка 2 ревью 575c74e: каретка по кодовым точкам была закреплена тестом только
+// в суб-экране клонирования, правка в имени формы ничего не проверяла.
+test('edit: символ вне BMP в имени формы — каретка после пары, Backspace стирает целиком', () => {
+  const base = 'env0'.length;
+  let s = editState('env0', 0);
+  s = reducer(s, '😀', rc(envs(2)));
+  assert.equal(s.create!.name, 'env0😀');
+  assert.equal(s.create!.caret, base + 2, 'каретка шагает на длину символа, а не на 1');
+  s = reducer(s, 'y', rc(envs(2)));
+  assert.equal(s.create!.name, 'env0😀y');
+  assert.ok(s.create!.name.isWellFormed(), 'вставка после пары прорезала суррогат');
+  s = reducer(s, 'backspace', rc(envs(2)));
+  assert.ok(s.create!.name.isWellFormed(), 'Backspace оставил в имени одиночный суррогат');
+  assert.equal(s.create!.name, 'env0😀');
+  s = reducer(s, 'backspace', rc(envs(2)));
+  assert.equal(s.create!.name, 'env0', 'эмодзи стёрт целиком');
+  assert.equal(s.create!.caret, base);
+  let l = editState('env0', 0);
+  l = reducer(l, '😀', rc(envs(2)));
+  l = reducer(l, 'left', rc(envs(2)));
+  assert.equal(l.create!.caret, base, '← должно сесть к левому краю пары, а не внутрь неё');
+  assert.ok(reducer(l, 'y', rc(envs(2))).create!.name.isWellFormed(), 'вставка после ← прорезала пару');
+});
+
 test('edit: курсор «Удалить» → confirm-delete, Esc — в форму, Enter → deleting', () => {
   let s = editState('env0', ROW_DELETE);
   s = reducer(s, 'enter', rc(envs(2)));

@@ -212,6 +212,33 @@ test('символ вне BMP: пара суррогатов целая, кар�
   assert.equal(next.clone!.name.isWellFormed(), true);
 });
 
+// Находка 1 ревью 575c74e: каретка и Backspace обязаны идти по кодовым точкам.
+// Со старым `caret - 1` / `slice(0, caret - 1)` после эмодзи в имени оставался
+// одиночный старший суррогат (`isWellFormed() === false`), а ← заводило каретку
+// внутрь пары, и следующая вставка резала символ пополам.
+test('символ вне BMP: ← и Backspace не режут пару суррогатов', () => {
+  const s = reducer(open({ name: '', caret: 0 }), '😀', ctx);
+
+  const left = reducer(s, 'left', ctx);
+  assert.equal(left.clone!.caret, 0, '← должно сесть к левому краю пары, а не внутрь неё');
+  assert.ok(reducer(left, 'y', ctx).clone!.name.isWellFormed(), 'вставка после ← прорезала пару');
+  assert.equal(reducer(s, 'right', ctx).clone!.caret, 2, '→ на конце строки ни шага');
+
+  const bs = reducer(s, 'backspace', ctx);
+  assert.equal(bs.clone!.name, '', 'Backspace оставил в имени одиночный суррогат');
+  assert.equal(bs.clone!.caret, 0);
+  assert.ok(bs.clone!.name.isWellFormed());
+
+  // эмодзи не перед кареткой: стирается соседний символ, пара остаётся целой
+  let m = reducer(open({ name: '', caret: 0 }), '😀', ctx);
+  m = reducer(m, 'a', ctx);
+  assert.equal(m.clone!.caret, 3);
+  m = reducer(m, 'backspace', ctx);
+  assert.equal(m.clone!.name, '😀');
+  assert.equal(m.clone!.caret, 2);
+  assert.ok(m.clone!.name.isWellFormed());
+});
+
 test('суб-экран клонирования: ↑↓ и Tab не создают копию, Enter по имени — pending', () => {
   const s = open();
   assert.equal(reducer(s, 'up', ctx).clone!.pending, false);

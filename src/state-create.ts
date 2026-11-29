@@ -1,5 +1,6 @@
 import { filterPackages, type Catalog } from './catalog.js';
 import { freshMcpForm, mcpFormStep, mcpListNames, isPrintable } from './state-mcp.js';
+import { backspaceBefore } from './text.js';
 import {
   clampToLen, formRows, packageListSources, formReducer, listViewReducer, modelRows, defaultModelRef,
   UPDATE_ALL_ROW, INSTALL_ROW,
@@ -150,7 +151,8 @@ const viewPackages: ViewHandler = (c, action, catalog) => {
 
 const viewInstall: ViewHandler = (c, action) => {
   if (action === 'backspace') {
-    const query = c.query.slice(0, -1);
+    // по кодовым точкам, как в поиске вкладки «Расширения»
+    const query = backspaceBefore(c.query, c.query.length).text;
     return { ...c, query, cursor: clampToLen(c.cursor, filterPackages(c.installCatalog, query).length) };
   }
   const pkgs = filterPackages(c.installCatalog, c.query);

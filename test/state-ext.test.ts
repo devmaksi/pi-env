@@ -357,6 +357,21 @@ test('каталог: кириллица попадает в строку пои
   assert.equal(s.ext!.query, 'па');
 });
 
+// Находка 1 ревью 575c74e: `query.slice(0, -1)` после эмодзи оставлял в запросе
+// одиночный суррогат: список пуст, невидимый остаток, причина не названа.
+test('каталог: Backspace стирает символ вне BMP из поиска целиком', () => {
+  let s = reducer({ ...tab(), selected: 2 }, 'enter', rc());
+  s = { ...s, ext: { ...s.ext!, catalogStatus: 'ready', catalog: [{ name: 'пакет', types: [], downloads: 0, description: null, author: null }] } };
+  s = reducer(s, '😀', rc());
+  s = reducer(s, 'x', rc());
+  assert.equal(s.ext!.query, '😀x');
+  s = reducer(s, 'backspace', rc());
+  assert.equal(s.ext!.query, '😀');
+  assert.ok(s.ext!.query.isWellFormed(), 'в запросе остался одиночный суррогат');
+  s = reducer(s, 'backspace', rc());
+  assert.equal(s.ext!.query, '', 'эмодзи стёрт целиком');
+});
+
 // ─── одна команда «Убрать осиротевшие пакеты (N)» ────────────────────
 
 // Снимок `storeOrphans` — единственное место, откуда вкладка знает про осиротевших: по нему

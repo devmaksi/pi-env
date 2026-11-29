@@ -2,6 +2,7 @@ import { filterPackages, type CatalogPkg } from './catalog.js';
 import { conflictSources, type ConflictSource, type PackageConflict } from './environments.js';
 import { clampToLen } from './state-form.js';
 import { isPrintable } from './state-mcp.js';
+import { backspaceBefore } from './text.js';
 import type { AppState, Action, ReducerCtx } from './state.js';
 
 /** Подэкраны вкладки «Расширения». */
@@ -144,7 +145,8 @@ function extCatalog(state: AppState, ext: ExtState, action: Action): AppState | 
     return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + n) % n } };
   }
   if (action === 'backspace') {
-    const query = ext.query.slice(0, -1);
+    // по кодовым точкам: `slice(0, -1)` оставлял в запросе одиночный суррогат
+    const query = backspaceBefore(ext.query, ext.query.length).text;
     return { ...state, ext: { ...ext, query, cursor: clampToLen(ext.cursor, filterPackages(ext.catalog, query).length) } };
   }
   if (action === 'esc') return { ...state, ext: null };

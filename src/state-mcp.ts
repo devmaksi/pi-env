@@ -1,4 +1,5 @@
 import { validateMcpForm, type McpFormFields, type McpLiveReport, type McpServer, type McpType } from './mcp.js';
+import { backspaceBefore, caretNext, caretPrev, clampCaret } from './text.js';
 import type { AppState, Action } from './state.js';
 
 /**
@@ -107,7 +108,8 @@ export function mcpFormStep(form: McpFormAdd, action: Action, language: string):
     }
     if (!textRow) return { kind: 'form', form };
     const v = form[row as TextField];
-    const caret = Math.min(v.length, Math.max(0, form.caret + delta));
+    // шаг по кодовым точкам: каретка не должна попадать внутрь пары суррогатов
+    const caret = delta < 0 ? caretPrev(v, form.caret) : caretNext(v, form.caret);
     return { kind: 'form', form: { ...form, caret } };
   }
   if (action === 'enter') {
@@ -121,7 +123,10 @@ export function mcpFormStep(form: McpFormAdd, action: Action, language: string):
   if (action === 'backspace') {
     if (!textRow) return { kind: 'form', form };
     const v = form[row as TextField];
-    return { kind: 'form', form: { ...form, [row]: v.slice(0, -1), caret: Math.max(0, form.caret - 1) } as McpFormAdd };
+    // стирается кодовая точка ПЕРЕД кареткой (не последний символ строки), и целиком:
+    // `slice(0, -1)` оставлял одиночный суррогат после эмодзи
+    const cut = backspaceBefore(v, form.caret);
+    return { kind: 'form', form: { ...form, [row]: cut.text, caret: cut.caret } as McpFormAdd };
   }
   if (action === 'esc') {
     return { kind: 'close' };
@@ -129,7 +134,7 @@ export function mcpFormStep(form: McpFormAdd, action: Action, language: string):
   if (isPrintable(action)) {
     if (!textRow) return { kind: 'form', form };
     const v = form[row as TextField];
-    const caret = Math.min(v.length, form.caret);
+    const caret = clampCaret(v, form.caret);
     // каретка шагает на длину символа: эмодзи — два кодовых блока, +1 разрезал бы пару суррогатов
     return { kind: 'form', form: { ...form, [row]: v.slice(0, caret) + action + v.slice(caret), caret: caret + action.length } as McpFormAdd };
   }

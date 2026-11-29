@@ -56,7 +56,9 @@ test('Форма: ввод имени, caret, backspace', () => {
   s = reducer(s, 'left', rc(envs(1)));
   assert.equal(s.mcp?.form?.caret, 1);
   s = reducer(s, 'backspace', rc(envs(1)));
-  assert.equal(s.mcp?.form?.name, 'f');
+  // стирается символ ПЕРЕД кареткой (находка 1 ревью: `slice(0, -1)` стирал последний
+  // символ строки, куда бы ни смотрела каретка)
+  assert.equal(s.mcp?.form?.name, 's');
   assert.equal(s.mcp?.form?.caret, 0);
 });
 
@@ -184,6 +186,41 @@ test('Форма: кириллица в имени видна сразу, «До
   s = reducer(s, 'enter', rc(envs(1)));
   assert.equal(s.mcp?.view, 'add', 'submit с невалидным именем не должен был состояться');
   assert.equal(s.mcp?.form?.error, t('ru', 'err.mcp-name-invalid'));
+});
+
+// Находки 1 и 2 ревью 575c74e: имя MCP-сервера — третье поле (после имени копии и имени
+// формы), где каретка по кодовым точкам и Backspace по символу не были закреплены тестом.
+test('Форма MCP: символ вне BMP — каретка после пары, Backspace стирает его целиком', () => {
+  let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  s = reducer(s, '😀', rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, '😀');
+  assert.equal(s.mcp?.form?.caret, 2, 'каретка шагает на длину символа, а не на 1');
+  s = reducer(s, 'y', rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, '😀y');
+  assert.ok(s.mcp?.form?.name?.isWellFormed(), 'вставка после пары прорезала суррогат');
+  s = reducer(s, 'backspace', rc(envs(1)));
+  assert.ok(s.mcp?.form?.name?.isWellFormed(), 'Backspace оставил одиночный суррогат');
+  assert.equal(s.mcp?.form?.name, '😀');
+  s = reducer(s, 'backspace', rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, '', 'эмодзи стёрт целиком');
+  assert.equal(s.mcp?.form?.caret, 0);
+  let l = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  l = reducer(l, '😀', rc(envs(1)));
+  l = reducer(l, 'left', rc(envs(1)));
+  assert.equal(l.mcp?.form?.caret, 0, '← должно сесть к левому краю пары, а не внутрь неё');
+  assert.ok(reducer(l, 'y', rc(envs(1))).mcp?.form?.name?.isWellFormed(), 'вставка после ← прорезала пару');
+});
+
+// Backspace стирает символ ПЕРЕД кареткой, а не последний символ строки: каретка
+// может стоять в середине значения (URL, аргументы), и раньше стеря уезжала в конец.
+test('Форма MCP: Backspace стирает символ перед кареткой', () => {
+  let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  for (const ch of 'abc') s = reducer(s, ch, rc(envs(1)));
+  s = reducer(s, 'left', rc(envs(1)));
+  assert.equal(s.mcp?.form?.caret, 2);
+  s = reducer(s, 'backspace', rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, 'ac');
+  assert.equal(s.mcp?.form?.caret, 1);
 });
 
 test('mcp-result (main) — закрыть вкладку', () => {
