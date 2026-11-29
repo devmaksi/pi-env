@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { render, visibleWidth } from '../src/render.js';
-import { freshExt, initialState } from '../src/state.js';
+import { freshExt, initialState, type AppState } from '../src/state.js';
+import { renderExtTab, type Ctx } from '../src/sections.js';
+import { computeLayout } from '../src/layout.js';
 import { type Environment } from '../src/environments.js';
 import { type CatalogPkg, type PkgItem } from '../src/catalog.js';
 import { t } from '../src/i18n.js';
@@ -649,4 +651,57 @@ test('подсказка X только на строках пакетов: на
     assert.ok(s.includes(t('ru', 'ext.store.orphans', { n: 2 })), `selected=${selected}`);
     assert.ok(s.includes(t('ru', 'ext.store.hint.gap')), `selected=${selected}`);
   }
+});
+
+// `cursorRow` секции — 0-based индекс курсорной строки в `left` (по нему `scrollTop` держит
+// курсор в окне). Перед кнопками идут «— пусто —» (пустой реестр) или строка-разделитель
+// (непустой), поэтому индекс кнопки нельзя выводить арифметикой из числа пакетов.
+function extSection(state: AppState, envs: Environment[], width = 110, height = 24) {
+  const L = computeLayout({ width, height });
+  const ctx: Ctx = {
+    state, envs, L, useColor: false, inner: width - 2, contentRows: height - 4,
+    twoCol: L.twoColumns, root: '/root', lang: 'ru',
+  };
+  return renderExtTab(null, ctx);
+}
+// Курсорная строка помечена «> », но индекс нужен и у строк без курсора — ищем по тексту.
+const rowOf = (s: { left: string[] }, label: string): number => s.left.findIndex((l) => l.includes(label));
+
+test('Вкладка «Расширения»: cursorRow — фактический индекс строки курсора в left', () => {
+  const envs = purgeEnv();
+
+  // Пустой реестр: заголовок, «Хранилище не подключено», «Обновить все», «Установить» —
+  // кнопки стоят на 2 и 3, а арифметика по `pkgs.length` отдавала 1 и 2.
+  const empty = extSection({ ...st, selected: 0 }, envs);
+  const upd = rowOf(empty, '↑ ' + t('ru', 'btn.update-all'));
+  const inst = rowOf(empty, '＋ ' + t('ru', 'btn.install'));
+  assert.ok(upd >= 0 && inst >= 0, empty.left.join('\n'));
+  assert.equal(upd, 2); assert.equal(inst, 3);
+  assert.equal(empty.cursorRow, upd, `пустой реестр, «Обновить все»: expected ${upd}, got ${empty.cursorRow}`);
+  assert.equal(extSection({ ...st, selected: 1 }, envs).cursorRow, inst, 'пустой реестр, «Установить»');
+
+  // Строка чистки при пустом реестре — ряд 4 (`n + 4` совпадало случайно: за «— пусто —» кнопок
+  // с разделителем две, а не три).
+  const emptyPurge = extSection({ ...st, selected: 2, storeOrphans: ['npm:gone'] }, envs);
+  const purge = rowOf(emptyPurge, '⚠ ' + t('ru', 'btn.purge-orphans', { n: 1 }));
+  assert.ok(purge >= 0, emptyPurge.left.join('\n'));
+  assert.equal(purge, 4);
+  assert.equal(emptyPurge.cursorRow, purge, 'пустой реестр, строка чистки');
+
+  // Непустой реестр: заголовок, три пакета, разделитель, две кнопки, строка чистки.
+  const full = extSection(purgeState(5), envs);
+  assert.equal(full.cursorRow, 7);              // n=3: кнопки 5 и 6, чистка 7
+  assert.equal(rowOf(full, '⚠ ' + t('ru', 'btn.purge-orphans', { n: 2 })), 7);
+  const onPkg = extSection(purgeState(1), envs);
+  assert.equal(onPkg.cursorRow, rowOf(onPkg, 'pi-orphan-ext'));
+
+  // Курсор за списком (`selected` больше `listLength`, которую держит редьюсер): страховка —
+  // индекс обязан остаться на последней нарисованной строке, а не уйти за кадр.
+  for (const sel of [3, 4, 5]) {
+    const gone = extSection({ ...purgeState(sel), storeOrphans: [] }, envs);
+    assert.ok(gone.cursorRow <= gone.left.length - 1, `selected=${sel}: ${gone.left.join('\n')}`);
+  }
+  assert.equal(extSection({ ...purgeState(5), storeOrphans: [] }, envs).cursorRow,
+    extSection({ ...purgeState(5), storeOrphans: [] }, envs).left.length - 1,
+    'курсор за списком — именно последняя нарисованная строка');
 });

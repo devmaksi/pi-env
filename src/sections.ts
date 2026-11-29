@@ -60,8 +60,11 @@ export interface Ctx {
 /**
  * Результат секции: колонки и позиция курсора.
  *
- * `cursorRow` — 0-based индекс курсорной строки в `left` (−1 — списка нет): так его понимают
- * `scrollTop` и все секции (`renderEnvList` — `state.selected`, списки с заголовком — `1 + курсор`).
+ * `cursorRow` — 0-based индекс курсорной строки в `left` (−1 — списка нет): так его понимает
+ * `scrollTop`. Секция обязана брать этот индекс из строк, которые нарисовала сама
+ * (`renderEnvList` — `state.selected`, списки с заголовком — `1 + курсор`, строка кнопки —
+ * `left.length - 1` сразу после `push`): между списком и кнопкой стоит то строка-разделитель,
+ * то строка пустого списка, и арифметика по числу элементов этого не видит.
  * Значение обязано быть НЕ МЕНЬШЕ фактического индекса строки, иначе `scrollTop` опустит окно
  * ниже курсора и строка окажется за нижней границей кадра.
  */
@@ -134,8 +137,12 @@ function createPackages(cr: CreateState, ctx: Ctx): Section {
   });
   const buttons: Array<[string, string]> = [['↑', t(ctx.lang, 'btn.update-all')]];
   if (cr.mode === 'edit') buttons.push(['＋', t(ctx.lang, 'btn.install')]);
+  // Фактический индекс каждой кнопки в `left` (см. `Section.cursorRow`): перед кнопками стоит
+  // строка пустого списка, поэтому ряд кнопки не выводится из числа пакетов.
+  const buttonRows: number[] = [];
   buttons.forEach(([icon, label], j) => {
     left.push(listRow(sources.length + j, cr.cursor, icon + ' ' + label, ctx.L.leftWidth, ctx.useColor));
+    buttonRows.push(left.length - 1);
   });
   const curSrc = sources[cr.cursor];
   const cur = curSrc !== undefined ? ctx.state.catalog.packages.find((x) => x.source === curSrc) : undefined;
@@ -164,7 +171,13 @@ function createPackages(cr: CreateState, ctx: Ctx): Section {
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.delete') + c(ANSI.reset, ctx.useColor));
   }
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: 1 + cr.cursor };
+  // 0-based индекс курсорной строки (см. `Section.cursorRow`): заголовок занимает индекс 0,
+  // поэтому строка списка `i` — это `1 + i`, а кнопки — их фактические индексы из `left`.
+  // Курсор вне нарисованного списка — страховка: последняя нарисованная строка.
+  const cursorRow = cr.cursor < sources.length
+    ? 1 + cr.cursor
+    : (buttonRows[cr.cursor - sources.length] ?? left.length - 1);
+  return { left, right, cursorRow };
 }
 
 /** Пикер каталога pi.dev: установка в окружение. */
@@ -202,8 +215,12 @@ function createMcp(cr: CreateState, ctx: Ctx): Section {
     const marker = cr.mode === 'edit' && inMain(n) && !inEnv(n) ? '  ' + t(ctx.lang, 'mcp.in-main') : '';
     left.push(listRow(i, cr.cursor, (checked ? '✓ ' : '  ') + n + liveSuffix(n) + marker, ctx.L.leftWidth, ctx.useColor));
   });
+  let buttonRow = -1;
   if (cr.mode === 'edit') {
     left.push(listRow(names.length, cr.cursor, '＋ ' + t(ctx.lang, 'mcp.add'), ctx.L.leftWidth, ctx.useColor));
+    // Фактический индекс кнопки в `left` (см. `Section.cursorRow`): перед ней стоит строка
+    // пустого списка, поэтому ряд кнопки не выводится из числа серверов.
+    buttonRow = left.length - 1;
   }
   const curName = names[cr.cursor];
   if (curName !== undefined) {
@@ -224,7 +241,11 @@ function createMcp(cr: CreateState, ctx: Ctx): Section {
   }
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.hint.refresh') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: 1 + cr.cursor };
+  // 0-based индекс курсорной строки (см. `Section.cursorRow`): строка сервера `i` — это `1 + i`,
+  // кнопка «＋ Добавить» — её фактический индекс `buttonRow` (он есть только в edit-режиме).
+  // Курсор вне нарисованного списка — страховка: последняя нарисованная строка.
+  const cursorRow = cr.cursor < names.length ? 1 + cr.cursor : (buttonRow >= 0 ? buttonRow : left.length - 1);
+  return { left, right, cursorRow };
 }
 
 /** Форма добавления MCP (общая для вкладки и формы окружения). */
@@ -708,8 +729,13 @@ function extList(ctx: Ctx): Section {
   const buttons: Array<[string, string]> = [['↑', t(ctx.lang, 'btn.update-all')], ['＋', t(ctx.lang, 'btn.install')]];
   // Строка чистки — только когда чистить есть что: иначе кнопка обещала бы работу без работы.
   if (orphans.size > 0) buttons.push(['⚠', t(ctx.lang, 'btn.purge-orphans', { n: orphans.size })]);
+  // Фактический индекс каждой кнопки в `left` (см. `Section.cursorRow`): перед кнопками стоит
+  // строка пустого реестра либо строка-разделитель, поэтому ряд кнопки не выводится из числа
+  // пакетов (на пустом реестре арифметика давала 1 и 2 вместо 2 и 3).
+  const buttonRows: number[] = [];
   buttons.forEach(([icon, label], j) => {
     left.push(listRow(pkgs.length + j, ctx.state.selected, icon + ' ' + label, ctx.L.leftWidth, ctx.useColor));
+    buttonRows.push(left.length - 1);
   });
   // Имя пакета по объявлению реестра: чистить пользователь должен понимать за что.
   const nameOfSource = (src: string): string => nameOfSourceIn(pkgs, src);
@@ -810,11 +836,11 @@ function extList(ctx: Ctx): Section {
   }
   const n = pkgs.length;
   const s = ctx.state.selected;
-  const cursorRow =
-    s < n ? 1 + s
-    : s === n ? (n === 0 ? 1 : n + 2)
-    : s === n + 1 ? (n === 0 ? 2 : n + 3)
-    : n + 4; // строка «Убрать осиротевшие пакеты (N)»
+  // 0-based индекс курсорной строки (см. `Section.cursorRow`): заголовок занимает индекс 0,
+  // поэтому строка списка `i` — это `1 + i`, а кнопки — их фактические индексы из `left`.
+  // Курсор вне нарисованного списка (`selected` больше длины списка, которую клампит
+  // редьюсер) — страховка: последняя нарисованная строка, а не ряд за ней.
+  const cursorRow = s < n ? 1 + s : (buttonRows[s - n] ?? left.length - 1);
   return { left, right, cursorRow };
 }
 

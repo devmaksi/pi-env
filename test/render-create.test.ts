@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { render } from '../src/render.js';
-import { initialState, freshCreate, type AppState, type Catalog } from '../src/state.js';
+import { initialState, freshCreate, freshEdit, type AppState, type Catalog, type CreateState } from '../src/state.js';
+import { renderCreate, type Ctx } from '../src/sections.js';
+import { computeLayout } from '../src/layout.js';
 import type { Environment } from '../src/environments.js';
+import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
 
 const catalog: Catalog = {
@@ -336,4 +339,78 @@ test('«Хранилище»: подтверждение подключения 
   const op = render({ state: editState({ view: 'store-op' }), envs, width: 100, height: 14, root: '/root', useColor: false, status: null });
   assert.ok(op.includes(t('ru', 'busy.store-op')), op);
   assert.ok(!op.includes('Esc — прервать'), 'операция синхронна — прерывать нечего, подсказки нет');
+});
+
+// ─── cursorRow в списках формы: индекс строки курсора из нарисованного столбца ───
+
+// Список формы отделяет от кнопок строка «— пусто —» (пустой список), поэтому ряд кнопки
+// нельзя выводить арифметикой из числа строк списка (`1 + cursor` промахивается на пустом).
+const catNoPkgs: Catalog = { ...catalog, packages: [] };
+const srv = (name: string): McpServer => ({ name, type: 'stdio', command: 'npx', args: [], env: {}, headers: {}, exposure: 'client' });
+const catMcp: Catalog = { ...catalog, mcp: [srv('fs'), srv('docs')] };
+
+function createSection(cr: CreateState, cat: Catalog) {
+  const W = 110, H = 24;
+  const L = computeLayout({ width: W, height: H });
+  const ctx: Ctx = {
+    state: { ...initialState(cat), sub: 'create', create: cr }, envs, L,
+    useColor: false, inner: W - 2, contentRows: H - 4, twoCol: L.twoColumns, root: '/root', lang: 'ru',
+  };
+  return renderCreate(cr, ctx);
+}
+const rowOf = (s: { left: string[] }, label: string): number => s.left.findIndex((l) => l.includes(label));
+
+// Пакеты формы (edit): заголовок, «— пусто —», «Обновить все», «Установить» → кнопки на 2 и 3.
+test('Форма: cursorRow на кнопках списка пакетов — индекс из left', () => {
+  const upd = t('ru', 'btn.update-all');
+  const inst = t('ru', 'btn.install');
+
+  const empty = createSection({ ...freshEdit('dev', {}, catNoPkgs, []), view: 'packages', cursor: 0 }, catNoPkgs);
+  assert.equal(rowOf(empty, '↑ ' + upd), 2);
+  assert.equal(rowOf(empty, '＋ ' + inst), 3);
+  assert.equal(empty.cursorRow, 2, `пустой список, «Обновить все»: got ${empty.cursorRow}`);
+  assert.equal(createSection({ ...freshEdit('dev', {}, catNoPkgs, []), view: 'packages', cursor: 1 }, catNoPkgs).cursorRow, 3);
+
+  // Курсор за списком (`selected` больше допустимого): фолбэк — последняя нарисованная строка,
+  // а не ряд за ней и не нуль.
+  const stale = createSection({ ...freshEdit('dev', {}, catNoPkgs, []), view: 'packages', cursor: 2 }, catNoPkgs);
+  assert.equal(stale.cursorRow, stale.left.length - 1, stale.left.join('\n'));
+
+  // create-режим: кнопки «Установить» нет, «Обновить все» — ряд 2
+  const created = createSection({ ...freshCreate(), view: 'packages', cursor: 0 }, catNoPkgs);
+  assert.equal(rowOf(created, '↑ ' + upd), 2);
+  assert.equal(rowOf(created, '＋ ' + inst), -1);
+  assert.equal(created.cursorRow, 2);
+
+  // Непустый список: заголовок, пакет, кнопки сразу за ним — rows 1, 2, 3
+  const full = createSection({ ...freshEdit('dev', {}, catalog, []), view: 'packages', cursor: 0 }, catalog);
+  assert.equal(full.cursorRow, rowOf(full, 'pkg-a'), 'строка пакета');
+  for (const [cursor, label] of [[1, '↑ ' + upd], [2, '＋ ' + inst]] as Array<[number, string]>) {
+    const sec = createSection({ ...freshEdit('dev', {}, catalog, []), view: 'packages', cursor }, catalog);
+    assert.equal(rowOf(sec, label), 1 + cursor, `label ${label}cursor=${cursor}`);
+    assert.equal(sec.cursorRow, 1 + cursor, `cursor=${cursor}: got ${sec.cursorRow}`);
+  }
+});
+
+// MCP формы (edit): заголовок, «— пусто —», «＋ Добавить» → кнопка на ряду 2.
+test('Форма: cursorRow на кнопке «Добавить» в списке MCP — индекс из left', () => {
+  const add = t('ru', 'mcp.add');
+  const empty = createSection({ ...freshEdit('dev', {}, catNoPkgs, []), view: 'mcp', cursor: 0 }, catNoPkgs);
+  assert.equal(rowOf(empty, '＋ ' + add), 2);
+  assert.equal(empty.cursorRow, 2, `пустой список MCP: got ${empty.cursorRow}`);
+
+  // Непустый: серверы на 1 и 2 (имена сортируются: docs, fs), кнопка на 3
+  const full = createSection({ ...freshEdit('dev', {}, catMcp, catMcp.mcp), view: 'mcp', cursor: 0 }, catMcp);
+  assert.equal(rowOf(full, 'docs'), 1); assert.equal(rowOf(full, 'fs'), 2);
+  assert.equal(full.cursorRow, rowOf(full, 'docs'), 'первый сервер');
+  assert.equal(createSection({ ...freshEdit('dev', {}, catMcp, catMcp.mcp), view: 'mcp', cursor: 1 }, catMcp).cursorRow, rowOf(full, 'fs'));
+  const onAdd = createSection({ ...freshEdit('dev', {}, catMcp, catMcp.mcp), view: 'mcp', cursor: 2 }, catMcp);
+  assert.equal(rowOf(onAdd, '＋ ' + add), 3);
+  assert.equal(onAdd.cursorRow, 3);
+
+  // create-режим: кнопки «Добавить» нет и курсорной строки тоже — индекс обязан остаться
+  // на последней нарисованной строке (фолбэк), а не уйти за список
+  const created = createSection({ ...freshCreate(), view: 'mcp', cursor: 0 }, catNoPkgs);
+  assert.equal(rowOf(created, '＋ ' + add), -1, created.left.join('\n'));
+  assert.equal(created.cursorRow, created.left.length - 1, created.left.join('\n'));
 });
