@@ -57,7 +57,14 @@ export interface Ctx {
   lang: string;
 }
 
-/** Результат секции: колонки и номер курсорной строки в left (−1 — нет списка). */
+/**
+ * Результат секции: колонки и позиция курсора.
+ *
+ * `cursorRow` — 0-based индекс курсорной строки в `left` (−1 — списка нет): так его понимают
+ * `scrollTop` и все секции (`renderEnvList` — `state.selected`, списки с заголовком — `1 + курсор`).
+ * Значение обязано быть НЕ МЕНЬШЕ фактического индекса строки, иначе `scrollTop` опустит окно
+ * ниже курсора и строка окажется за нижней границей кадра.
+ */
 export interface Section {
   left: string[];
   right: string[];
@@ -623,6 +630,10 @@ function mcpList(ctx: Ctx): Section {
   });
   if (entries.length > 0) left.push(c(ANSI.dim, ctx.useColor) + '─'.repeat(ctx.L.leftWidth - 2) + c(ANSI.reset, ctx.useColor));
   left.push(listRow(entries.length, state.selected, '＋ ' + t(ctx.lang, 'mcp.add'), ctx.L.leftWidth, ctx.useColor));
+  // Индекс строки кнопки в `left`: после заголовка идут строки списка, при непустом списке —
+  // строка-разделитель, при пустом — «— пусто —». Берём из `left`, а не из арифметики по `n`
+  // (арифметика и дала прошлый промах: при пустом списке кнопки ряд 2, а считалось 1).
+  const buttonRow = left.length - 1;
   const cur = entries[state.selected];
   if (cur !== undefined) {
     right.push(...mcpInfoLines(cur.config, ctx.L, ctx.useColor, ctx.lang, cur.live));
@@ -642,7 +653,9 @@ function mcpList(ctx: Ctx): Section {
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.hint.refresh') + c(ANSI.reset, ctx.useColor));
   const n = entries.length;
   const sel = state.selected;
-  const cursorRow = sel < n ? 1 + sel : n === 0 ? 1 : n + 2;
+  // 0-based индекс курсорной строки (см. `Section.cursorRow`): заголовок занимает индекс 0,
+  // поэтому строка списка `i` — это `1 + i`, а кнопка — её фактический индекс `buttonRow`.
+  const cursorRow = sel < n ? 1 + sel : buttonRow;
   return { left, right, cursorRow };
 }
 

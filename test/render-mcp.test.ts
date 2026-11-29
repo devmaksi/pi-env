@@ -5,6 +5,8 @@ import { initialState, freshMcpForm, freshCreate, freshEdit, type AppState, type
 import { Environment } from '../src/environments.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
+import { renderMcpTab, type Ctx } from '../src/sections.js';
+import { computeLayout } from '../src/layout.js';
 
 // Колонка, где нарисован последний символ строки (все символы по 1 клетке).
 function lastCol(line: string, cells: (ch: string) => number, width: number): number {
@@ -134,6 +136,35 @@ test('Форма окружения: подсказка X — только на 
   assert.ok(row(1).includes(t('ru', 'mcp.in-main')), row(1));
   assert.ok(!row(2).includes(t('ru', 'hint.delete')), row(2));  // «＋ Добавить»
   assert.ok(row(2).includes(t('ru', 'mcp.hint.add')), row(2));
+});
+
+// `cursorRow` секции — 0-based индекс курсорной строки в `left` (по нему `scrollTop` держит
+// курсор в окне). Строка между списком и кнопкой — разделитель, при пустом списке — «— пусто —»,
+// поэтому индекс кнопки нельзя выводить арифметикой из числа серверов.
+function mcpSection(state: AppState, width = 100, height = 24) {
+  const L = computeLayout({ width, height });
+  const ctx: Ctx = {
+    state, envs, L, useColor: false, inner: width - 2, contentRows: height - 4,
+    twoCol: L.twoColumns, root: '/root', lang: 'ru',
+  };
+  return renderMcpTab(null, ctx);
+}
+
+test('Вкладка MCP: cursorRow — фактический индекс строки курсора в left', () => {
+  const withRows = mcpSection(mcpState({ selected: 2 }));                 // docs, fs, «Добавить»
+  const btn = withRows.left.findIndex((l) => l.includes('> ' + '＋ ' + t('ru', 'mcp.add')));
+  assert.ok(btn >= 0, withRows.left.join('\n'));
+  assert.equal(withRows.cursorRow, btn, `кнопка: expected ${btn}, got ${withRows.cursorRow}`);
+  assert.equal(withRows.cursorRow, 4);          // заголовок, docs, fs, разделитель, кнопка
+
+  const empty = mcpSection({ ...mcpState(), catalog: { ...catalog, mcp: [] } });
+  const btnEmpty = empty.left.findIndex((l) => l.includes('> ' + '＋ ' + t('ru', 'mcp.add')));
+  assert.ok(btnEmpty >= 0, empty.left.join('\n'));
+  assert.equal(empty.cursorRow, btnEmpty, `пустой список: expected ${btnEmpty}, got ${empty.cursorRow}`);
+  assert.equal(empty.cursorRow, 2);             // заголовок, «— пусто —», кнопка
+
+  const onServer = mcpSection(mcpState({ selected: 1 }));                 // fs — строка списка
+  assert.equal(onServer.cursorRow, onServer.left.findIndex((l) => l.includes('> fs')));
 });
 
 test('Форма stdio: строки, caret', () => {
