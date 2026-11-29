@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { cloneEnvironment, createEnvironment, patchSettings, readSettings, settingsListOf, updateEnvironmentAt } from './create.js';
 import { copyMcpEntry, removeMcpEntry, readMcpServers } from './mcp.js';
 import {
@@ -9,7 +9,8 @@ import {
 import {
   archiveEnvModelsIntoStore, enableModelsStorage, restoreFromStoreSnapshot, unlinkModels,
   disableStoreRoots, enableStoreRoots, envRootDir, snapshotStoreManifest, STORE_ROOTS,
-  ARTIFACT_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot, mergeStoreRegistry, mergeRootContents, rootLinkState, storePackagesRoot,
+  ARTIFACT_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot, mergeStoreRegistry, mergeRootContents, rootLinkState,
+  storeAgentKey, storePackagesRoot,
   storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
 import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
@@ -374,10 +375,7 @@ function storeOperation(loop: Loop, names: string[]): void {
   const agent = loop.agentDir;
   // Остальные агенты, уже смотрящие в хранилище: их видимость надо беречь и при чужом включении.
   const otherAgents = (): string[] => [agent, ...loop.envs().map((e) => e.path)];
-  // Имя основного агента для имён снимка — basename каталога: именно по нему `scan` находит
-  // конфликты артефактов и ставит `⚠` (пометка считается от имени окружения).
-  const linkMain = (): StoreResult =>
-    enableAgentRoots(agent, basename(agent), store, lang, now, conflicts, notes, otherAgents());
+  const linkMain = (): StoreResult => enableAgentRoots(agent, store, lang, now, conflicts, notes, otherAgents());
   const mainHasOwn = STORE_ROOTS.some((r) => {
     try { return lstatSync(envRootDir(agent, r), { throwIfNoEntry: false })?.isDirectory() === true; } catch { return false; }
   });
@@ -397,7 +395,7 @@ function storeOperation(loop: Loop, names: string[]): void {
           : fileTrashOwn(loop.root, envName, now, lang));
     if (res.ok) {
       snapshotStoreManifest(store, now);
-      res = enableAgentRoots(dir, envName, store, lang, now, conflicts, notes, otherAgents());
+      res = enableAgentRoots(dir, store, lang, now, conflicts, notes, otherAgents());
     }
     if (res.ok && fresh && mainNote === null) {
       // Реестр хранилища заполняется объявлениями тех, чьё содержимое только что переехало:
@@ -460,7 +458,7 @@ interface RootMover {
 }
 
 function rootsOwn(
-  envDir: string, envName: string, storeDir: string, now: number, lang: string, conflicts: string[],
+  envDir: string, agentKey: string, storeDir: string, now: number, lang: string, conflicts: string[],
 ): RootMover {
   const snapshots = new Map<StoreRoot, string>();
   const merged = new Map<StoreRoot, string[]>();
@@ -480,7 +478,7 @@ function rootsOwn(
       const target = storePackagesRoot(storeDir, root);
       const busy = storeRootHasContent(storeDir, root);
       if (isArtifactRoot(root) && busy) {
-        const r = mergeRootContents(envDir, storeDir, root, envName, now);
+        const r = mergeRootContents(envDir, storeDir, root, agentKey, now);
         if (!r.ok) return { ok: false, error: t(lang, 'err.link-root') };
         merged.set(root, r.merged.moved);
         moved.set(root, r.merged.moved);
@@ -488,7 +486,7 @@ function rootsOwn(
         for (const item of r.merged.conflicts) conflicts.push(`${root}/${item}`);
         return { ok: true };
       }
-      const dest = busy ? join(storeDir, storeRootSnapshotName(root, envName, now)) : target;
+      const dest = busy ? join(storeDir, storeRootSnapshotName(root, agentKey, now)) : target;
       try {
         mkdirSync(storeDir, { recursive: true });
         if (!busy) rmSync(target, { recursive: true, force: true }); // пустая папка освобождает место под переезд
@@ -538,7 +536,7 @@ function rootsOwn(
  * иначе после симлинка «свои» имена станут общим содержимым хранилища.
  */
 function enableAgentRoots(
-  dir: string, name: string, store: string, lang: string, now: number, conflicts: string[], notes: string[],
+  dir: string, store: string, lang: string, now: number, conflicts: string[], notes: string[],
   others: readonly string[] = [],
 ): StoreResult {
   // До включения снимаем, какие артефактные корни ещё НЕ связаны, и их собственные предметы:
@@ -546,7 +544,9 @@ function enableAgentRoots(
   // включение (достройка после сбоя) стёрло бы отметки и открыло окружению всё общее.
   const targets = ARTIFACT_ROOTS.filter((root) => rootLinkState(dir, store, root) !== 'linked');
   const own = ownArtifactItems(dir, targets);
-  const mover = rootsOwn(dir, name, store, now, lang, conflicts);
+  // Снимки принадлежат агенту, а не имени: ключ считается от каталога, поэтому основной агент
+  // (`~/.pi/agent`) и окружение `<root>/agent` не делят ни `⚠`, ни пунинг.
+  const mover = rootsOwn(dir, storeAgentKey(dir), store, now, lang, conflicts);
   const res = enableStoreRoots(dir, store, STORE_ROOTS, lang, mover);
   if (res.ok) {
     // Отметки ставятся по реальным переездам этого агента: предмет, который не переехал

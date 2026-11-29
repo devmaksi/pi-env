@@ -3,7 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { readJsonFileDetailed, readMcpServersDetailed } from './mcp.js';
 import {
   ARTIFACT_ROOTS, modelsLinkState, pkgIdentity, rootLinkState, storeModelsFile, storeRegistrySources,
-  storeRootConflicts, STORE_ROOTS, type ArtifactRoot, type ModelsLink, type StoreRoot,
+  storeAgentKey, storeRootConflicts, STORE_ROOTS, type ArtifactRoot, type ModelsLink, type StoreRoot,
 } from './store.js';
 
 export interface EnvDetails {
@@ -120,7 +120,7 @@ export function readDetails(dir: string, storeDir: string | null = null): EnvDet
     modelsLink: storeDir === null ? 'off' : modelsLinkState(dir, storeModelsFile(storeDir)),
     rootLinks: readRootLinks(dir, storeDir),
     missingPackages: readMissingPackages(dir, storeDir, packages),
-    artifactConflicts: storeDir === null ? [] : storeRootConflicts(storeDir, basename(dir)),
+    artifactConflicts: storeDir === null ? [] : storeRootConflicts(storeDir, storeAgentKey(dir)),
   };
 }
 

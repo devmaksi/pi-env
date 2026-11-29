@@ -101,7 +101,8 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     write_json(agent / "models.json", models)
     add_pkg(agent, "main-pkg", "1.0.0")
     # git-корень с содержимым: тогда переезд в хранилище настоящий, а пустой git
-    # окружения — лишняя копия, которая обязана стать снимком `<root>.from-<окр>-<мс>`.
+    # окружения — лишняя копия, которая обязана стать снимком
+    # `<root>.from-<ключ агента>-<мс>` (ключ — каталог агента, см. `storeAgentKey`).
     gitext = agent / "git" / "github.com" / "acme" / "main-ext"
     write_json(gitext / "package.json", {"name": "main-ext", "version": "1.0.0"})
 
@@ -325,9 +326,10 @@ def store_linked_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> 
     expect(checks, any("e0--models.json" in name for name in trash),
            f"своя копия моделей окружения ушла в файловую корзину: {trash}")
 
-    snapshots = sorted(p.name for p in store.glob("*.from-e0-*"))
-    expect(checks, any(name.startswith("npm.from-e0") for name in snapshots)
-           and any(name.startswith("git.from-e0") for name in snapshots),
+    snapshots = sorted(p.name for p in store.glob("*.from-e0*"))
+    # снимок именуется ключом каталога агента (`storeAgentKey`): `<корень>.from-<окр>.h<хеш6>-<мс>`
+    key_named = re.compile(r"^(npm|git)\.from-e0\.h[0-9a-f]{6}-\d+$")
+    expect(checks, any(key_named.match(name) for name in snapshots),
            f"лишние свои копии пакетных корней окружения — снимки в хранилище: {snapshots}")
 
     registry = {}

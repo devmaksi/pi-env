@@ -3,6 +3,7 @@
  * связывание/разрыв симлинка и снимки общего файла. Вся работа с файлами — здесь,
  * слой эффектов (`run-side.ts`) только вызывает и убирает копии в корзину.
  */
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { t } from './i18n.js';
@@ -258,17 +259,42 @@ export function storeRootHasContent(storeDir: string, root: StoreRoot): boolean 
   return true;
 }
 
-/** Имя снимка своей копии корня: `<корень>.from-<окружение>-<мс>` внутри хранилища. */
-export function storeRootSnapshotName(root: StoreRoot, envName: string, now: number): string {
-  return `${storeRootSnapshotPrefix(root, envName)}${now}`;
+/**
+ * Ключ агента — владельца снимка: `<basename каталога>.h<хеш6 от абсолютного пути>`.
+ * Имени окружения для ключа мало. Владелец снимка считался именем (`basename` каталога), и
+ * основной агент (`PI_CODING_AGENT_DIR`, по умолчанию `~/.pi/agent` — basename `agent`) делил
+ * ключ с любым окружением `<root>/agent`: ревью `0add12a` показало, что переименование такого
+ * ОКРУЖЕНИЯ переносит снимки основного агента под ключ окружения, а основной агент теряет `⚠`
+ * своего живого конфликта и окно пунинга своей копии.
+ * Хеш считается от абсолютного пути каталога, поэтому:
+ * - один и тот же каталог даёт один ключ в любой роли (окружение он или основной агент —
+   иначе окружение, которое одновременно является основным, не увидело бы свои снимки);
+ * - разные каталоги с равными basename (`<root>/a/dev` и `<root>/b/dev`, `~/agent` и
+   `<root>/agent`) дают разные ключи, и `⚠` и пунинг не лезут в чужие копии.
+ * Ключ НЕ обратим: путь из него не восстанавливается, потому что владельца проверяют
+ * вычислением ключа от каталога, а не разбором имени снимка.
+ * Снимки старого формата (`<корень>.from-<имя>-<мс>`, их писали сборки этой незакрытой ветки)
+ * новым ключам не принадлежат: они остаются в хранилище без владельца — ни `⚠`, ни пунинга.
+ * Мигрировать их нельзя: старый ключ неоднозначен (тот же `asb` мог быть свёрнут из `a-b`),
+ * поэтому перенос такого имени вернул бы чужие `⚠` и чужой пунинг.
+ */
+export function storeAgentKey(agentDir: string): string {
+  const abs = resolve(agentDir);
+  const hash = createHash('sha256').update(abs).digest('hex').slice(0, 6);
+  return `${storeEnvPart(basename(abs))}.h${hash}`;
+}
+
+/** Имя снимка своей копии корня: `<корень>.from-<ключ агента>-<мс>` внутри хранилища. */
+export function storeRootSnapshotName(root: StoreRoot, agentKey: string, now: number): string {
+  return `${storeRootSnapshotPrefix(root, agentKey)}${now}`;
 }
 
 /** Префикс имени снимка копии корня (только для создания имени: по нему снимки НЕ ищутся). */
-export function storeRootSnapshotPrefix(root: StoreRoot, envName: string): string {
-  return `${root}.from-${storeEnvPart(envName)}-`;
+export function storeRootSnapshotPrefix(root: StoreRoot, agentKey: string): string {
+  return `${root}.from-${storeEnvPart(agentKey)}-`;
 }
 
-/** Как имя окружения попадает в имя снимка: в односегментном имени недопустимы `/` и `@`
+/** Как часть попадает в односегментное имя снимка: в нём недопустимы `/` и `@`
  * (разделитель корзины), сворачиваются ещё пробелы. Класс символов обязан быть именно `[/@\s]`:
  * в регулярном литерале `[/@\\s]` — это `/`, `@`, обратная косая и буква `s`, из-за чего каждая
  * `s` сворачивалась в `-` и разные имена давали один ключ (`asb` и `a-b`). Ключ владельца снимка
@@ -280,14 +306,14 @@ function storeEnvPart(envName: string): string {
 /** Разобранное имя снимка копии корня. */
 export interface StoreRootSnapshot {
   root: StoreRoot;
-  /** Окружение снимка в его «имя-в-файловой-системе» форме (ср. `storeEnvPart`). */
-  envName: string;
+  /** Владелец снимка — ключ агента (ср. `storeAgentKey`), а не имя окружения. */
+  agentKey: string;
   /** Метки времени создания. */
   at: number;
 }
 
 /**
- * Точный разбор имени снимка: `<корень>.from-<окружение>-<мс>`.
+ * Точный разбор имени снимка: `<корень>.from-<ключ агента>-<мс>`.
  * Снимки НЕ ищутся префиксом `from-<окружение>-`: окружение `dev-copy` начинает снимки
  * `skills.from-dev-copy-…`, и префикс окружения `dev` (`skills.from-dev-`) матчит их тоже
  * — чужой `⚠` и, что хуже, чужие копии удаляются пунингом. Имена окружения разрешены
@@ -301,7 +327,7 @@ export function parseStoreRootSnapshot(name: string): StoreRootSnapshot | null {
   const at = m?.groups?.at;
   if (root === undefined || env === undefined || at === undefined) return null;
   if (!(STORE_ROOTS as readonly string[]).includes(root)) return null;
-  return { root: root as StoreRoot, envName: env, at: Number(at) };
+  return { root: root as StoreRoot, agentKey: env, at: Number(at) };
 }
 
 /** Артефактный ли корень (тот, чей состав задают записи `settings.<root>`). */
@@ -325,26 +351,29 @@ function storeSnapshots(storeDir: string): Snapshot[] {
     .sort((a, b) => b.at - a.at);
 }
 
-/** Снимки одного корня одного окружения: имя окружения обязано совпасть целиком. */
-function rootSnapshots(storeDir: string, root: StoreRoot, envName: string): Snapshot[] {
-  const env = storeEnvPart(envName);
-  return storeSnapshots(storeDir).filter((s) => s.root === root && s.envName === env);
+/** Снимки одного корня одного агента: ключ владельца обязан совпасть целиком. */
+function rootSnapshots(storeDir: string, root: StoreRoot, agentKey: string): Snapshot[] {
+  const key = storeEnvPart(agentKey);
+  return storeSnapshots(storeDir).filter((s) => s.root === root && s.agentKey === key);
 }
 
 /**
- * Переименование окружения переносит его снимки: `<корень>.from-<старое>-<мс>` →
- * `<корень>.from-<новое>-<мс>`. Без этого хроника конфликта остаётся на диске, а `⚠`
- * исчезает: и отметка, и пунинг ищут снимки по имени окружения, то есть переименование
- * молча превращало копии в бесхозные и снимало метку с живого конфликта.
- * Занятое имя снимка (у нового имени уже есть снимок тех же мс) — копия остаётся под старым
- * именем: переезд одного окружения не имеет права стирать хронику другого.
+ * Переименование окружения переносит его снимки: ключ пересчитывается от старого каталога
+ * (`fromDir`) к новому (`toDir`), и `<корень>.from-<старый ключ>-<мс>` получает новый ключ.
+ * Без этого хроника конфликта остаётся на диске, а `⚠` исчезает: и отметка, и пунинг ищут
+ * снимки по ключу агента, то есть переименование молча превращало копии в бесхозные и снимало
+ * метку с живого конфликта. Оба каталога участвуют только как пути (ключ — чистая функция от
+ * пути), поэтому вызов возможен уже после `renameSync`.
+ * Занятое имя снимка (у нового каталога уже есть снимок тех же мс) — копия остаётся под старым
+ * именем: переезд одного агента не имеет права стирать хронику другого.
  */
-export function renameStoreRootSnapshots(storeDir: string, fromName: string, toName: string): void {
-  if (fromName === toName) return;
-  const from = storeEnvPart(fromName);
+export function renameStoreRootSnapshots(storeDir: string, fromDir: string, toDir: string): void {
+  const from = storeEnvPart(storeAgentKey(fromDir));
+  const to = storeAgentKey(toDir);
+  if (from === to) return;
   for (const snap of storeSnapshots(storeDir)) {
-    if (snap.envName !== from) continue;
-    const name = storeRootSnapshotName(snap.root, toName, snap.at);
+    if (snap.agentKey !== from) continue;
+    const name = storeRootSnapshotName(snap.root, to, snap.at);
     if (name === snap.name) continue;
     try {
       renameSync(join(storeDir, snap.name), join(storeDir, name));
@@ -362,14 +391,15 @@ export function renameStoreRootSnapshots(storeDir: string, fromName: string, toN
  * Предмет считается конфликтом только пока копия лежит в снимке, а имя в общем каталоге по-прежнему
  * занято чужим файлом: освободившееся имя (конфликт разрешили) `⚠` не даёт — иначе метка жила бы
  * вечно, потому что снимки остаются. `R` чинит ссылки, а не содержимое, поэтому конфликта он не
- * снимает; список дедуплицирован по именам. Снимки берутся точным разбором имени (`envName` обязан
- * совпасть целиком), иначе `dev` получил бы `⚠` по снимкам `dev-copy`.
+ * снимает; список дедуплицирован по именам. Снимки берутся точным разбором имени (`agentKey` обязан
+ * совпасть целиком), иначе `dev` получил бы `⚠` по снимкам `dev-copy`, а основной агент — по
+ * снимкам окружения с тем же basename, что и его каталог.
  */
-export function storeRootConflicts(storeDir: string, envName: string): string[] {
-  const env = storeEnvPart(envName);
+export function storeRootConflicts(storeDir: string, agentKey: string): string[] {
+  const key = storeEnvPart(agentKey);
   const out = new Set<string>();
   for (const snap of storeSnapshots(storeDir)) {
-    if (!isArtifactRoot(snap.root) || snap.envName !== env) continue;
+    if (!isArtifactRoot(snap.root) || snap.agentKey !== key) continue;
     try {
       for (const item of readdirSync(join(storeDir, snap.name))) {
         if (!existsSync(join(storeDir, snap.root, item))) continue;   // имя свободно — копия уже не конфликт
@@ -395,11 +425,11 @@ const ROOT_SNAPSHOT_KEEP = 5;
  * окружения вместе с `⚠` о нём. Граница роста: на каждое неразрешённое имя остаётся ровно
  * одна (самая свежая) копия, поэтому рост ограничен числом конфликтных имён.
  */
-export function pruneRootSnapshots(storeDir: string, root: StoreRoot, envName: string, keep = ROOT_SNAPSHOT_KEEP): void {
+export function pruneRootSnapshots(storeDir: string, root: StoreRoot, agentKey: string, keep = ROOT_SNAPSHOT_KEEP): void {
   const target = storePackagesRoot(storeDir, root);
   const covered = new Set<string>();   // имена, чья копия уже есть в более свежем оставленном снимке
   let window = keep;
-  for (const snap of rootSnapshots(storeDir, root, envName)) {   // от свежего к старому
+  for (const snap of rootSnapshots(storeDir, root, agentKey)) {   // от свежего к старому
     let items: string[];
     try {
       items = readdirSync(join(storeDir, snap.name));
@@ -435,7 +465,7 @@ export interface RootMerge {
  * Освободившийся каталог окружения удаляется (он обязан быть пуст — иначе откат).
  */
 export function mergeRootContents(
-  envDir: string, storeDir: string, root: StoreRoot, envName: string, now: number,
+  envDir: string, storeDir: string, root: StoreRoot, agentKey: string, now: number,
 ): { ok: boolean; error: string; merged: RootMerge } {
   const from = envRootDir(envDir, root);
   const target = storePackagesRoot(storeDir, root);
@@ -446,7 +476,7 @@ export function mergeRootContents(
   } catch {
     return { ok: false, error: '', merged };
   }
-  const snap = join(storeDir, storeRootSnapshotName(root, envName, now));
+  const snap = join(storeDir, storeRootSnapshotName(root, agentKey, now));
   try {
     mkdirSync(target, { recursive: true });
     for (const item of names) {
@@ -465,7 +495,7 @@ export function mergeRootContents(
     }
     // Снимков конфликта плодит столько же, сколько включений с занятым именем, поэтому пунинг
     // идёт при ЛЮБОМ слиянии: разрешённая история обязана уходить и без нового конфликта.
-    pruneRootSnapshots(storeDir, root, envName);
+    pruneRootSnapshots(storeDir, root, agentKey);
     rmdirSync(from);
   } catch {
     return { ok: false, error: '', merged };

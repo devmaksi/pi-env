@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
   allRootsLinked, conflictSources, foreignSources, hasBrokenRoot, linkedArtifactRoots, scan, withMain,
   realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment,
 } from '../src/environments.js';
-import { renameStoreRootSnapshots, rewritePackages } from '../src/store.js';
+import { renameStoreRootSnapshots, rewritePackages, storeAgentKey, storeRootSnapshotName } from '../src/store.js';
 import { patchSettings } from '../src/create.js';
 import { symlinkSync } from 'node:fs';
 
@@ -549,7 +549,7 @@ test('scan: конфликт артефакта помечен, пока имя 
     const env = join(dir, 'e1');
     mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
     writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
-    mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
+    mkdirSync(join(store, storeRootSnapshotName('skills', storeAgentKey(env), 1000), 'dup'), { recursive: true });
     mkdirSync(env, { recursive: true });
     symlinkSync(join(store, 'skills'), join(env, 'skills'));
     const of = () => scan(dir, store)?.find((e) => e.name === 'e1')?.details.artifactConflicts;
@@ -561,18 +561,51 @@ test('scan: конфликт артефакта помечен, пока имя 
   }
 });
 
+// Равный basename каталога: основной агент (`PI_CODING_AGENT_DIR`, по умолчанию `~/.pi/agent`)
+// и окружение `<root>/agent`. Пока владельцем снимка было имя, они делили и `⚠`, и пунинг.
+test('scan: основной агент и окружение с равным basename имеют разные снимки и разные ⚠', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
+  try {
+    const store = join(dir, '.store');
+    const agentDir = join(dir, 'home/.pi/agent');            // basename «agent»
+    const env = join(dir, 'agent');                          // то же basename
+    mkdirSync(join(agentDir, 'skills'), { recursive: true });
+    mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+    writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+    const snap = join(store, storeRootSnapshotName('skills', storeAgentKey(agentDir), 1000), 'dup');
+    mkdirSync(snap, { recursive: true });
+    writeFileSync(join(snap, 'SKILL.md'), 'копия основного агента');
+    mkdirSync(env, { recursive: true });
+    writeFileSync(join(env, 'settings.json'), '{}');
+    symlinkSync(join(store, 'skills'), join(env, 'skills'));
+
+    const mark = (who: 'main' | 'agent') => (withMain(scan(dir, store) ?? [], agentDir, store)
+      .find((e) => (e.main ? 'main' : e.name) === who))?.details.artifactConflicts ?? [];
+    assert.deepEqual(mark('main'), ['skills/dup'], 'метка у владельца копии');
+    assert.deepEqual(mark('agent'), [], 'окружение с равным basename чужой снимок не видит');
+
+    renameStoreRootSnapshots(store, env, join(dir, 'agent2'));   // переименовали ОКРУЖЕНИЕ
+    assert.ok(existsSync(snap), 'хроника основного агента не уехала под ключ окружения');
+    assert.deepEqual(mark('main'), ['skills/dup'], 'и `⚠` основного агента осталась');
+    assert.deepEqual(mark('agent'), [], 'переименование окружения чужих меток не плодит');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('scan: после переименования снимков `⚠` конфликта остаётся на окружении', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
   try {
     const store = join(dir, '.store');
     mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
     writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
-    mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
-    mkdirSync(join(dir, 'e1'));
+    const env = join(dir, 'e1');
+    mkdirSync(join(store, storeRootSnapshotName('skills', storeAgentKey(env), 1000), 'dup'), { recursive: true });
+    mkdirSync(env);
     writeFileSync(join(dir, 'e1', 'settings.json'), '{}');
     symlinkSync(join(store, 'skills'), join(dir, 'e1', 'skills'));
-    renameStoreRootSnapshots(store, 'e1', 'e1-renamed');
-    renameSync(join(dir, 'e1'), join(dir, 'e1-renamed'));
+    renameStoreRootSnapshots(store, env, join(dir, 'e1-renamed'));
+    renameSync(env, join(dir, 'e1-renamed'));
     const e = (scan(dir, store) ?? []).find((x) => x.name === 'e1-renamed');
     assert.ok(e, 'окружение видно под новым именем');
     assert.deepEqual(e.details.artifactConflicts, ['skills/dup'], 'метка конфликта не теряется при переименовании');

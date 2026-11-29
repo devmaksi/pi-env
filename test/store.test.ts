@@ -11,11 +11,16 @@ import {
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneRootSnapshots, renameStoreRootSnapshots,
-  storeRootConflicts, storeRootSnapshotName,
+  storeRootConflicts, storeRootSnapshotName, storeAgentKey,
 } from '../src/store.js';
 import { t } from '../src/i18n.js';
 
 const dirs: string[] = [];
+/** Ключ агента-владельца снимка: как его считает хранилище — от каталога агента.
+ * Тесты называют окружение по имени, поэтому фикстура даёт имени свой каталог.
+ */
+const K = (name: string, dir = `/agents/${name}`) => storeAgentKey(dir);
+
 function tmpDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'pistore-'));
   dirs.push(dir);
@@ -403,15 +408,15 @@ test('mergeRootContents: свободные имена переезжают, з�
   writeFileSync(join(env, 'skills', 'dup', 'SKILL.md'), 'копия окружения');
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
   writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'копия хранилища');
-  const r = mergeRootContents(env, store, 'skills', 'e1', 1000);
+  const r = mergeRootContents(env, store, 'skills', K('e1'), 1000);
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.merged.moved, ['mine']);
   assert.deepEqual(r.merged.conflicts, ['dup']);
   assert.ok(existsSync(join(store, 'skills', 'mine', 'SKILL.md')), 'свободное имя переехало в хранилище');
   assert.equal(readFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'utf8'), 'копия хранилища', 'занятое имя не перезаписано');
-  assert.ok(existsSync(join(store, storeRootSnapshotName('skills', 'e1', 1000), 'dup', 'SKILL.md')), 'копия конфликта осталась в снимке');
+  assert.ok(existsSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup', 'SKILL.md')), 'копия конфликта осталась в снимке');
   assert.equal(existsSync(join(env, 'skills')), false, 'каталог окружения освобождён под симлинк');
-  assert.deepEqual(storeRootConflicts(store, 'e1'), ['skills/dup']);
+  assert.deepEqual(storeRootConflicts(store, K('e1')), ['skills/dup']);
 });
 
 test('mergeRootContents: без конфликтов снимок не плодится, чужие окружения не затронуты', () => {
@@ -422,46 +427,46 @@ test('mergeRootContents: без конфликтов снимок не плод�
   writeFileSync(join(env, 'themes', 'mine.json'), '{}');
   mkdirSync(join(store, 'themes'), { recursive: true });
   writeFileSync(join(store, 'themes', 'theirs.json'), '{}');
-  const r = mergeRootContents(env, store, 'themes', 'e2', 2000);
+  const r = mergeRootContents(env, store, 'themes', K('e2'), 2000);
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.merged.conflicts, []);
   assert.ok(existsSync(join(store, 'themes', 'mine.json')));
   assert.ok(existsSync(join(store, 'themes', 'theirs.json')));
   assert.deepEqual(readdirSync(store).filter((n) => n.includes('from-')), [], 'пустой снимок не создаётся');
-  assert.deepEqual(storeRootConflicts(store, 'e2'), []);
+  assert.deepEqual(storeRootConflicts(store, K('e2')), []);
 });
 
 test('storeRootConflicts: снимок другого окружения ему не приписывается', () => {
   const store = tmpDir();
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
-  mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
-  assert.deepEqual(storeRootConflicts(store, 'e1'), ['skills/dup']);
-  assert.deepEqual(storeRootConflicts(store, 'e2'), []);
-  assert.deepEqual(storeRootConflicts(join(store, 'нет-такого-каталога'), 'e1'), []);
+  mkdirSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup'), { recursive: true });
+  assert.deepEqual(storeRootConflicts(store, K('e1')), ['skills/dup']);
+  assert.deepEqual(storeRootConflicts(store, K('e2')), []);
+  assert.deepEqual(storeRootConflicts(join(store, 'нет-такого-каталога'), K('e1')), []);
 });
 
 test('storeRootConflicts: освободившееся имя больше не конфликт, `⚠` не живёт вечно', () => {
   const store = tmpDir();
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
-  mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
-  assert.deepEqual(storeRootConflicts(store, 'e1'), ['skills/dup']);
+  mkdirSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup'), { recursive: true });
+  assert.deepEqual(storeRootConflicts(store, K('e1')), ['skills/dup']);
   rmSync(join(store, 'skills', 'dup'), { recursive: true, force: true });   // конфликт разрешили руками
-  assert.deepEqual(storeRootConflicts(store, 'e1'), [], 'снимок остался, а сигнала нет: имя свободно');
+  assert.deepEqual(storeRootConflicts(store, K('e1')), [], 'снимок остался, а сигнала нет: имя свободно');
 });
 
 test('pruneRootSnapshots: снимков конфликта одной пары не больше пяти', () => {
   const store = tmpDir();
   for (const at of [1, 2, 3, 4, 5, 6, 7]) {
-    mkdirSync(join(store, storeRootSnapshotName('skills', 'e1', at), 'dup'), { recursive: true });
+    mkdirSync(join(store, storeRootSnapshotName('skills', K('e1'), at), 'dup'), { recursive: true });
   }
-  pruneRootSnapshots(store, 'skills', 'e1');
-  const left = readdirSync(store).filter((n) => n.startsWith('skills.from-e1-')).sort();
-  assert.deepEqual(left, [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', 'e1', n)), 'старые копии убраны');
+  pruneRootSnapshots(store, 'skills', K('e1'));
+  const left = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e1')}-`)).sort();
+  assert.deepEqual(left, [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', K('e1'), n)), 'старые копии убраны');
 });
 
 test('parseStoreRootSnapshot: окружение с дефисом и время в суффиксе', () => {
-  assert.deepEqual(parseStoreRootSnapshot('skills.from-dev-copy-1700'), { root: 'skills', envName: 'dev-copy', at: 1700 });
-  assert.deepEqual(parseStoreRootSnapshot('skills.from-e1-2-1700'), { root: 'skills', envName: 'e1-2', at: 1700 },
+  assert.deepEqual(parseStoreRootSnapshot('skills.from-dev-copy-1700'), { root: 'skills', agentKey: 'dev-copy', at: 1700 });
+  assert.deepEqual(parseStoreRootSnapshot('skills.from-e1-2-1700'), { root: 'skills', agentKey: 'e1-2', at: 1700 },
     'время — последняя группа `-<цифры>`, окружение `e1-2` читается целиком');
   assert.equal(parseStoreRootSnapshot('skills.from-e1'), null, 'без метки времени это не снимок');
   assert.equal(parseStoreRootSnapshot('skills.from-e1-x'), null);
@@ -472,18 +477,18 @@ test('storeRootConflicts: снимок `dev-copy` не приписываетс�
   const store = tmpDir();
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
   writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'общий');
-  mkdirSync(join(store, 'skills.from-dev-copy-1000', 'dup'), { recursive: true });
-  assert.deepEqual(storeRootConflicts(store, 'dev'), [], 'у dev своих снимков нет — `⚠` быть не должно');
-  assert.deepEqual(storeRootConflicts(store, 'dev-copy'), ['skills/dup']);
+  mkdirSync(join(store, storeRootSnapshotName('skills', K('dev-copy'), 1000), 'dup'), { recursive: true });
+  assert.deepEqual(storeRootConflicts(store, K('dev')), [], 'у dev своих снимков нет — `⚠` быть не должно');
+  assert.deepEqual(storeRootConflicts(store, K('dev-copy')), ['skills/dup']);
 });
 
 test('pruneRootSnapshots: окружение `dev` не удаляет снимки `dev-copy`', () => {
   const store = tmpDir();
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
   for (const at of [1000, 2000, 3000, 4000, 5000, 6000]) {
-    mkdirSync(join(store, storeRootSnapshotName('skills', 'dev-copy', at), 'dup'), { recursive: true });
+    mkdirSync(join(store, storeRootSnapshotName('skills', K('dev-copy'), at), 'dup'), { recursive: true });
   }
-  pruneRootSnapshots(store, 'skills', 'dev');   // у dev нет ни одного снимка
+  pruneRootSnapshots(store, 'skills', K('dev'));   // у dev нет ни одного снимка
   const left = readdirSync(store).filter((n) => n.startsWith('skills.from-')).sort();
   assert.equal(left.length, 6, `чужие копии целы: ${JSON.stringify(left)}`);
 });
@@ -497,21 +502,21 @@ test('pruneRootSnapshots: копия неразрешённого конфлик
   const merge = (name: string, at: number) => {
     mkdirSync(join(env, 'skills', name), { recursive: true });
     writeFileSync(join(env, 'skills', name, 'SKILL.md'), `своя ${name} ${at}`);
-    const r = mergeRootContents(env, store, 'skills', 'e9', at);
+    const r = mergeRootContents(env, store, 'skills', K('e9'), at);
     rmSync(join(env, 'skills'), { recursive: true, force: true });
     return r.merged.conflicts;
   };
   assert.deepEqual(merge('dup-a', 1), ['dup-a']);
   mkdirSync(join(store, 'skills', 'dup-b'), { recursive: true });
   for (const at of [2, 3, 4, 5, 6]) assert.deepEqual(merge('dup-b', at), ['dup-b']);
-  const left = readdirSync(store).filter((n) => n.startsWith('skills.from-e9-')).sort();
-  assert.deepEqual(left, [1, 2, 3, 4, 5, 6].map((at) => storeRootSnapshotName('skills', 'e9', at)),
+  const left = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e9')}-`)).sort();
+  assert.deepEqual(left, [1, 2, 3, 4, 5, 6].map((at) => storeRootSnapshotName('skills', K('e9'), at)),
     'копия dup-a — единственная: пунинг её не трогает, хотя она старше окна');
-  assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/dup-a', 'skills/dup-b']);
+  assert.deepEqual(storeRootConflicts(store, K('e9')), ['skills/dup-a', 'skills/dup-b']);
   rmSync(join(store, 'skills', 'dup-a'), { recursive: true, force: true });   // конфликт разрешили
-  pruneRootSnapshots(store, 'skills', 'e9');
-  const after = readdirSync(store).filter((n) => n.startsWith('skills.from-e9-')).sort();
-  assert.deepEqual(after, [2, 3, 4, 5, 6].map((at) => storeRootSnapshotName('skills', 'e9', at)),
+  pruneRootSnapshots(store, 'skills', K('e9'));
+  const after = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e9')}-`)).sort();
+  assert.deepEqual(after, [2, 3, 4, 5, 6].map((at) => storeRootSnapshotName('skills', K('e9'), at)),
     'разрешённую копию за окном уборка забирает');
 });
 
@@ -692,24 +697,33 @@ test('mergeRootContents: повторные конфликты одной пар
     const env = join(root, 'e9');                       // каждое включение приносит каталог заново
     mkdirSync(join(env, 'skills', 'dup'), { recursive: true });
     writeFileSync(join(env, 'skills', 'dup', 'SKILL.md'), `копия ${at}`);
-    const r = mergeRootContents(env, store, 'skills', 'e9', at);
+    const r = mergeRootContents(env, store, 'skills', K('e9'), at);
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(r.merged.conflicts, ['dup']);
   }
-  const left = readdirSync(store).filter((n) => n.startsWith('skills.from-e9-')).sort((a, b) => a.localeCompare(b));
-  assert.deepEqual(left, [4, 5, 6, 7, 8].map((n) => storeRootSnapshotName('skills', 'e9', n)),
+  const left = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e9')}-`)).sort((a, b) => a.localeCompare(b));
+  assert.deepEqual(left, [4, 5, 6, 7, 8].map((n) => storeRootSnapshotName('skills', K('e9'), n)),
     'хроника конфликта ограничена пятью копиями');
-  assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/dup'], 'живой конфликт по-прежнему виден');
+  assert.deepEqual(storeRootConflicts(store, K('e9')), ['skills/dup'], 'живой конфликт по-прежнему виден');
 });
 
 // Класс символов в имени снимка — часть идентичности владельца: регулярный литерал `[/@\\s]`
-// сворачивал ещё букву `s`, и имена `asb` с `a-b` получали один ключ.
-test('storeRootSnapshotName: из имени окружения сворачиваются только `/`, `@` и пробелы', () => {
-  assert.equal(storeRootSnapshotName('skills', 'test-env', 1000), 'skills.from-test-env-1000', 'буква `s` обязана оставаться');
-  assert.equal(storeRootSnapshotName('skills', 'asb', 1000), 'skills.from-asb-1000');
-  assert.equal(storeRootSnapshotName('skills', 'a-b', 1000), 'skills.from-a-b-1000');
-  assert.equal(storeRootSnapshotName('skills', 'a b', 1000), 'skills.from-a-b-1000', 'пробел ломает один уровень пути');
-  assert.equal(storeRootSnapshotName('skills', 'a@b', 1000), 'skills.from-a-b-1000', '`@` — разделитель корзины');
+// сворачивал ещё букву `s`, и каталоги `…/asb` с `…/a-b` получали один ключ.
+test('storeAgentKey: из basename каталога сворачиваются только `/`, `@` и пробелы', () => {
+  assert.match(storeAgentKey('/root/test-env'), /^test-env\.h[0-9a-f]{6}$/, 'буква `s` обязана оставаться');
+  assert.equal(storeAgentKey('/root/asb').split('.h')[0], 'asb');
+  assert.equal(storeAgentKey('/root/a-b').split('.h')[0], 'a-b');
+  assert.equal(storeAgentKey('/root/a b').split('.h')[0], 'a-b', 'пробел ломает один уровень пути');
+  assert.equal(storeAgentKey('/root/a@b').split('.h')[0], 'a-b', '`@` — разделитель корзины');
+  assert.notEqual(storeAgentKey('/root/asb'), storeAgentKey('/root/a-b'), 'basename разные — ключи разные');
+});
+
+test('storeAgentKey: ключ берётся от каталога агента, а не от его имени', () => {
+  assert.equal(storeAgentKey('/root/e0'), storeAgentKey('/root/.store/../e0'), 'путь нормализуется');
+  assert.match(storeAgentKey('/root/e0'), /^e0\.h[0-9a-f]{6}$/, 'basename + короткий хеш, одним сегментом');
+  assert.notEqual(storeAgentKey('/home/u/.pi/agent'), storeAgentKey('/root/agent'),
+    'основной агент и окружение с равным basename — разные владельцы');
+  assert.notEqual(storeAgentKey('/root/a/dev'), storeAgentKey('/root/b/dev'), 'та же пара внутри корня окружений');
 });
 
 test('storeRootConflicts: `asb` и `a-b` — разные владельцы снимков, пунинг одного не трогает другого', () => {
@@ -717,15 +731,15 @@ test('storeRootConflicts: `asb` и `a-b` — разные владельцы с�
   try {
     mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
     writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
-    const snap = join(store, storeRootSnapshotName('skills', 'asb', 1000), 'dup');
+    const snap = join(store, storeRootSnapshotName('skills', K('asb'), 1000), 'dup');
     mkdirSync(snap, { recursive: true });
     writeFileSync(join(snap, 'SKILL.md'), 'копия asb');
 
-    assert.deepEqual(storeRootConflicts(store, 'a-b'), [], 'снимок `asb` не принадлежит `a-b`');
-    assert.deepEqual(storeRootConflicts(store, 'asb'), ['skills/dup']);
+    assert.deepEqual(storeRootConflicts(store, K('a-b')), [], 'снимок `asb` не принадлежит `a-b`');
+    assert.deepEqual(storeRootConflicts(store, K('asb')), ['skills/dup']);
 
-    pruneRootSnapshots(store, 'skills', 'a-b', 0);
-    assert.ok(existsSync(join(store, storeRootSnapshotName('skills', 'asb', 1000))),
+    pruneRootSnapshots(store, 'skills', K('a-b'), 0);
+    assert.ok(existsSync(join(store, storeRootSnapshotName('skills', K('asb'), 1000))),
       'пунинг чужого окружения обязан оставлять копию');
   } finally {
     rmSync(store, { recursive: true, force: true });
@@ -739,13 +753,13 @@ test('storeRootConflicts: пакетный снимок `npm.from-…` конф�
   try {
     mkdirSync(join(store, 'npm', 'node_modules', 'pkg'), { recursive: true });
     writeFileSync(join(store, 'npm', 'node_modules', 'pkg', 'index.js'), 'хранилище');
-    const snap = join(store, storeRootSnapshotName('npm', 'e0', 1000), 'node_modules');
+    const snap = join(store, storeRootSnapshotName('npm', K('e0'), 1000), 'node_modules');
     mkdirSync(snap, { recursive: true });
     writeFileSync(join(snap, 'keep'), '');
 
-    assert.deepEqual(storeRootConflicts(store, 'e0'), []);
-    pruneRootSnapshots(store, 'skills', 'e0', 0);
-    assert.ok(existsSync(join(store, storeRootSnapshotName('npm', 'e0', 1000))),
+    assert.deepEqual(storeRootConflicts(store, K('e0')), []);
+    pruneRootSnapshots(store, 'skills', K('e0'), 0);
+    assert.ok(existsSync(join(store, storeRootSnapshotName('npm', K('e0'), 1000))),
       'пунинг артефактного корня не трогает пакетный снимок');
   } finally {
     rmSync(store, { recursive: true, force: true });
@@ -757,7 +771,7 @@ test('storeRootConflicts: пакетный снимок `npm.from-…` конф�
 test('mergeRootContents: разрешённые снимки уходят и при чистом включении', () => {
   const root = tmpDir();
   const store = join(root, STORE_DIR);
-  const snaps = () => readdirSync(store).filter((n) => n.startsWith('skills.from-e9-'))
+  const snaps = () => readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e9')}-`))
     .sort((a, b) => a.localeCompare(b));
   for (const name of ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7']) {
     mkdirSync(join(store, 'skills', name), { recursive: true });
@@ -769,7 +783,7 @@ test('mergeRootContents: разрешённые снимки уходят и п�
     const env = join(root, 'e9');
     mkdirSync(join(env, 'skills', name), { recursive: true });
     writeFileSync(join(env, 'skills', name, 'SKILL.md'), `копия ${name}`);
-    const r = mergeRootContents(env, store, 'skills', 'e9', at);
+    const r = mergeRootContents(env, store, 'skills', K('e9'), at);
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(r.merged.conflicts, [name]);
   }
@@ -780,40 +794,72 @@ test('mergeRootContents: разрешённые снимки уходят и п�
   const env = join(root, 'e9');
   mkdirSync(join(env, 'skills', 'free'), { recursive: true });
   writeFileSync(join(env, 'skills', 'free', 'SKILL.md'), 'свободное имя');
-  const clean = mergeRootContents(env, store, 'skills', 'e9', 100);
+  const clean = mergeRootContents(env, store, 'skills', K('e9'), 100);
   assert.equal(clean.ok, true, clean.error);
   assert.deepEqual(clean.merged.conflicts, [], 'слияние без конфликта');
 
-  assert.deepEqual(snaps(), [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', 'e9', n)),
+  assert.deepEqual(snaps(), [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', K('e9'), n)),
     'разрешённые копии за окном убраны без нового конфликта');
-  assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/k3', 'skills/k4', 'skills/k5', 'skills/k6', 'skills/k7']);
+  assert.deepEqual(storeRootConflicts(store, K('e9')), ['skills/k3', 'skills/k4', 'skills/k5', 'skills/k6', 'skills/k7']);
 });
 
 test('renameStoreRootSnapshots: переименование переносит снимки окружения и только их', () => {
   const store = tmpDir();
+  const root = tmpDir();
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
   writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
-  for (const name of ['skills.from-e1-1000', 'npm.from-e1-2000', 'skills.from-e1-2-3000', 'skills.from-e10-4000']) {
-    mkdirSync(join(store, name, 'dup'), { recursive: true });
-    writeFileSync(join(store, name, 'dup', 'SKILL.md'), name);
-  }
-  renameStoreRootSnapshots(store, 'e1', 'prod');
+  const snap = (name: string, r: 'skills' | 'npm', at: number) => {
+    const dir = join(store, storeRootSnapshotName(r, storeAgentKey(join(root, name)), at), 'dup');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), `${name}@${at}`);
+  };
+  snap('e1', 'skills', 1000); snap('e1', 'npm', 2000); snap('e1-2', 'skills', 3000); snap('e10', 'skills', 4000);
+  renameStoreRootSnapshots(store, join(root, 'e1'), join(root, 'prod'));
   const left = readdirSync(store).filter((n) => n.includes('.from-')).sort();
-  assert.deepEqual(left, ['npm.from-prod-2000', 'skills.from-e1-2-3000', 'skills.from-e10-4000', 'skills.from-prod-1000'],
-    'снимки e1 переехали, снимки e1-2 и e10 целы: ' + JSON.stringify(left));
-  assert.deepEqual(storeRootConflicts(store, 'prod'), ['skills/dup'], 'конфликт остался под новым именем');
-  assert.deepEqual(storeRootConflicts(store, 'e1'), []);
+  assert.deepEqual(left, [
+    storeRootSnapshotName('npm', storeAgentKey(join(root, 'prod')), 2000),
+    storeRootSnapshotName('skills', storeAgentKey(join(root, 'e1-2')), 3000),
+    storeRootSnapshotName('skills', storeAgentKey(join(root, 'e10')), 4000),
+    storeRootSnapshotName('skills', storeAgentKey(join(root, 'prod')), 1000),
+  ].sort(), 'снимки e1 переехали, снимки e1-2 и e10 целы: ' + JSON.stringify(left));
+  assert.deepEqual(storeRootConflicts(store, storeAgentKey(join(root, 'prod'))), ['skills/dup'], 'конфликт остался под новым ключом');
+  assert.deepEqual(storeRootConflicts(store, storeAgentKey(join(root, 'e1'))), []);
 });
 
 test('renameStoreRootSnapshots: занятое имя снимка не стирает хронику другого окружения', () => {
   const store = tmpDir();
+  const root = tmpDir();
+  const e1 = join(root, 'e1'); const e2 = join(root, 'e2');
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
-  mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
-  writeFileSync(join(store, 'skills.from-e1-1000', 'dup', 'SKILL.md'), 'копия e1');
-  mkdirSync(join(store, 'skills.from-e2-1000', 'dup'), { recursive: true });
-  writeFileSync(join(store, 'skills.from-e2-1000', 'dup', 'SKILL.md'), 'копия e2');
-  renameStoreRootSnapshots(store, 'e1', 'e2');   // имя занято: хроника e2 не перезаписывается
-  assert.equal(readFileSync(join(store, 'skills.from-e2-1000', 'dup', 'SKILL.md'), 'utf8'), 'копия e2');
-  assert.ok(existsSync(join(store, 'skills.from-e1-1000')), 'копия e1 остаётся под старым именем');
-  assert.deepEqual(storeRootConflicts(store, 'e2'), ['skills/dup']);
+  const mk = (dir: string, text: string) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'SKILL.md'), text); };
+  mk(join(store, storeRootSnapshotName('skills', storeAgentKey(e1), 1000), 'dup'), 'копия e1');
+  mk(join(store, storeRootSnapshotName('skills', storeAgentKey(e2), 1000), 'dup'), 'копия e2');
+  renameStoreRootSnapshots(store, e1, e2);   // переезд на ключ, где снимок тех же мс занят
+  assert.equal(readFileSync(join(store, storeRootSnapshotName('skills', storeAgentKey(e2), 1000), 'dup', 'SKILL.md'), 'utf8'),
+    'копия e2', 'хроника e2 не перезаписана');
+  assert.ok(existsSync(join(store, storeRootSnapshotName('skills', storeAgentKey(e1), 1000))), 'копия e1 остаётся под старым ключом');
+  assert.deepEqual(storeRootConflicts(store, storeAgentKey(e2)), ['skills/dup']);
+});
+
+// Ключ владельца — каталог агента, а не basename: основной агент (`PI_CODING_AGENT_DIR`, по
+// умолчанию `~/.pi/agent`) и окружение `<root>/agent` имеют равные basename, и имя-ключ делил
+// их хронику (ревью `0add12a`: переименование окружения уносило снимки основного агента).
+test('storeRootConflicts: основной агент и окружение с равным basename не делят снимки', () => {
+  const store = tmpDir();
+  const main = '/home/u/.pi/agent'; const env = '/root/agent';
+  assert.notEqual(storeAgentKey(main), storeAgentKey(env), 'basename равны — ключи разные');
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+  const snap = join(store, storeRootSnapshotName('skills', storeAgentKey(main), 1000), 'dup');
+  mkdirSync(snap, { recursive: true });
+  writeFileSync(join(snap, 'SKILL.md'), 'копия основного агента');
+
+  assert.deepEqual(storeRootConflicts(store, storeAgentKey(main)), ['skills/dup'], 'конфликт принадлежит основному агенту');
+  assert.deepEqual(storeRootConflicts(store, storeAgentKey(env)), [], 'окружение с тем же basename чужую копию не видит');
+
+  pruneRootSnapshots(store, 'skills', storeAgentKey(env), 0);
+  assert.ok(existsSync(snap), 'пунинг чужого агента не трогает его единственную копию');
+  renameStoreRootSnapshots(store, env, '/root/agent2');
+  assert.ok(existsSync(snap), 'переименование окружения не переносит хронику основного агента');
+  assert.deepEqual(storeRootConflicts(store, storeAgentKey(main)), ['skills/dup'], 'и `⚠` основного агента остаётся');
 });

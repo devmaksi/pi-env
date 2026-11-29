@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { validateName, createEnvironment, readSettings, updateEnvironment, updateEnvironmentAt, cloneEnvironment } from '../src/create.js';
 import { t } from '../src/i18n.js';
 import { listSkills } from '../src/catalog.js';
-import { storeRootConflicts } from '../src/store.js';
+import { storeAgentKey, storeRootConflicts, storeRootSnapshotName } from '../src/store.js';
 
 function tmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'pi-env-create-'));
@@ -830,13 +830,15 @@ test('updateEnvironment: переименование переносит сни�
   writeFileSync(join(root, 'old', 'settings.json'), '{}');
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
   writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
-  mkdirSync(join(store, 'skills.from-old-1000', 'dup'), { recursive: true });
-  writeFileSync(join(store, 'skills.from-old-1000', 'dup', 'SKILL.md'), 'копия old');
+  const oldKey = storeAgentKey(join(root, 'old'));
+  const newKey = storeAgentKey(join(root, 'new'));
+  mkdirSync(join(store, storeRootSnapshotName('skills', oldKey, 1000), 'dup'), { recursive: true });
+  writeFileSync(join(store, storeRootSnapshotName('skills', oldKey, 1000), 'dup', 'SKILL.md'), 'копия old');
 
   const res = updateEnvironment(root, 'old', { name: 'new' }, { allTools: [], allSkills: [] }, 'ru', store);
   assert.equal(res.ok, true, res.error);
-  assert.ok(existsSync(join(store, 'skills.from-new-1000')), 'снимок переехал под новое имя');
-  assert.equal(existsSync(join(store, 'skills.from-old-1000')), false);
-  assert.deepEqual(storeRootConflicts(store, 'new'), ['skills/dup'], 'конфликт виден после переименования');
-  assert.deepEqual(storeRootConflicts(store, 'old'), []);
+  assert.ok(existsSync(join(store, storeRootSnapshotName('skills', newKey, 1000))), 'снимок переехал под новый ключ агента');
+  assert.equal(existsSync(join(store, storeRootSnapshotName('skills', oldKey, 1000))), false);
+  assert.deepEqual(storeRootConflicts(store, newKey), ['skills/dup'], 'конфликт виден после переименования');
+  assert.deepEqual(storeRootConflicts(store, oldKey), []);
 });

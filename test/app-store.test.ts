@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { storeAgentKey } from '../src/store.js';
 import { run, type RunDeps } from '../src/run.js';
 import type { CmdResult, RunFn } from '../src/cmd.js';
 import type { Term } from '../src/terminal.js';
@@ -719,7 +720,7 @@ test('сквозной: занятое имя артефакта не перез
   const { painted } = await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
   const store = join(rt, '.store');
   assert.equal(readFileSync(join(store, 'skills', 'own-a', 'SKILL.md'), 'utf8'), 'own', 'содержимое хранилища не перезаписано');
-  const snapshots = readdirSync(store).filter((n) => n.startsWith('skills.from-e1-'));
+  const snapshots = readdirSync(store).filter((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1'))}-`));
   assert.equal(snapshots.length, 1, 'копия конфликта осталась в снимке хранилища');
   assert.equal(readFileSync(join(store, snapshots[0]!, 'own-a', 'SKILL.md'), 'utf8'), 'другое содержимое');
   assert.ok(painted.some((f) => f.includes(t('ru', 'status.store-artifacts', { v: 'skills/own-a' }))), painted.join('\n').slice(-900));
@@ -736,7 +737,7 @@ test('сквозной: `⚠` конфликта не переезжает на 
   await driveAt(rt, ENABLE, agent);                                                  // включаем e0
   await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent); // и e0-copy
   const store = join(rt, '.store');
-  assert.ok(readdirSync(store).some((n) => n.startsWith('skills.from-e0-copy-')), 'снимок конфликта — у e0-copy');
+  assert.ok(readdirSync(store).some((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e0-copy'))}-`)), 'снимок конфликта — у e0-copy');
   // e0: конфликта нет → `⚠` в инфо-панели нет
   const { painted: e0 } = await driveAt(rt, ['down', 'ctrlc'], agent);
   assert.ok(!e0.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))),
@@ -806,7 +807,7 @@ test('сквозной: конфликт имени не подменяет ар
   // Под именем own-a в общем каталоге лежит чужой файл (копия e1 ушла в снимок): e1 обязан его не видеть.
   assert.ok((e1.skills as string[]).includes('-skills/own-a'), 'чужой предмет под своим именем не показывается');
   assert.ok(existsSync(join(store, 'skills', 'own-a')));
-  assert.ok(readdirSync(store).some((n) => n.startsWith('skills.from-e1-')), 'своя копия — в снимке хранилища');
+  assert.ok(readdirSync(store).some((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1'))}-`)), 'своя копия — в снимке хранилища');
 });
 
 test('сквозной: снятие общих артефактов пишется путями, которые матчит pi', async () => {
@@ -887,15 +888,15 @@ test('сквозной: переименование окружения сохр
   await driveAt(rt, ENABLE, agent);                       // e0 уезжает в хранилище: имя own-a занято
   await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
   const store = join(rt, '.store');
-  assert.ok(readdirSync(store).some((n) => n.startsWith('skills.from-e1-')), 'снимок конфликта e1 создан');
+  assert.ok(readdirSync(store).some((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1'))}-`)), 'снимок конфликта e1 создан');
 
   // E на e1, дописать символ в имени, «Сохранить» (строка 8)
   const saved = await driveAt(rt, ['down', 'down', 'e', 'z', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
   assert.ok(saved.painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e1z') }))),
     saved.painted.join('\n').slice(-500));
   const snaps = readdirSync(store).filter((n) => n.startsWith('skills.from-'));
-  assert.ok(snaps.some((n) => n.startsWith('skills.from-e1z-')), `снимки переехали: ${JSON.stringify(snaps)}`);
-  assert.ok(!snaps.some((n) => n.startsWith('skills.from-e1-')), `старых имён не осталось: ${JSON.stringify(snaps)}`);
+  assert.ok(snaps.some((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1z'))}-`)), `снимки переехали: ${JSON.stringify(snaps)}`);
+  assert.ok(!snaps.some((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1'))}-`)), `старых ключей не осталось: ${JSON.stringify(snaps)}`);
 
   const { painted } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);   // строка e1z → инфо-панель
   const head = t('ru', 'envs.problem.artifact', { v: '' }).replace(/:\s*$/, '');
@@ -912,7 +913,7 @@ test('сквозной: agents/ делится каталогом целиком
   const store = join(rt, '.store');
   assert.equal(readlinkSync(join(rt, 'e1', 'agents')), join(store, 'agents'), 'agents/ — симлинк хранилища');
   assert.ok(existsSync(join(store, 'agents', 'sub.md')), 'файл общий');
-  assert.ok(readdirSync(store).some((n) => n.startsWith('agents.from-e1-')), 'проигравшая копия — в снимке');
+  assert.ok(readdirSync(store).some((n) => n.startsWith(`agents.from-${storeAgentKey(join(rt, 'e1'))}-`)), 'проигравшая копия — в снимке');
   // pi 1.6.1/1.7.0 не читает <agent>/agents и settings.agents: писать состав — рисовать управление,
   // которого нет, поэтому записей корня у окружения и основного агента быть не должно
   assert.equal(JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8')).agents, undefined);

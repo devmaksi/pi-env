@@ -156,8 +156,8 @@ class StoreChecksTest(unittest.TestCase):
         (store / "settings.json").write_text(
             json.dumps({"packages": [ENV_PKG, MAIN_PKG]}), encoding="utf-8")
         (fx["root"] / ".trash" / "files" / "e0--models.json@1").mkdir(parents=True)
-        (store / "npm.from-e0-1").mkdir()
-        (store / "git.from-e0-1").mkdir()
+        (store / "npm.from-e0.h0000ff-1").mkdir()
+        (store / "git.from-e0.h0000ff-1").mkdir()
 
     def test_linked_state_passes_linked_checks(self):
         with tempfile.TemporaryDirectory() as d:

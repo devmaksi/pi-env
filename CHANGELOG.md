@@ -182,6 +182,18 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
 - **Renaming an environment keeps its conflict history.** The store snapshots are renamed together
   with the directory (`renameStoreRootSnapshots`). Before, renaming dropped the `⚠` of a live
   conflict, left the copies unowned and hid them from pruning.
+- **A snapshot belongs to an agent's directory, not to a name.** The owner key used to be the
+  directory basename, so the main agent (`PI_CODING_AGENT_DIR`, by default `~/.pi/agent` — basename
+  `agent`) and an environment `<root>/agent` shared one key: renaming the environment moved the main
+  agent's snapshots under the environment's key, and the main agent silently lost the `⚠` of its own
+  live conflict together with the pruning window of its copy. Now one key — `storeAgentKey(dir)`,
+  i.e. `<basename>.h<6 hex digits of the absolute path>` — labels a snapshot (`rootsOwn` /
+  `mergeRootContents`), is looked up by `storeRootConflicts` and the environment scan, is honored by
+  `pruneRootSnapshots`, and is recomputed from the old directory to the new one on rename. The hash
+  also keeps one directory at one key in any role: an environment that is also the main agent must
+  still find its own snapshots. Snapshots already written under a bare-name key stay inert (no
+  marker, no pruning) and are not migrated — a name key is ambiguous, `asb` could have been folded
+  from `a-b`.
 - **The glob boundary is stated where it is enforced.** The supported subset - `**`, `*`, `?`,
   `{a,b}`, `[abc]` and `\`-escaped literals - is pinned by a golden table of
   pattern/path/expected rows captured once from the `minimatch` of pi 1.7.0 (`test/glob-golden.ts`,
@@ -193,7 +205,9 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   precedence, `globSupported` and escaped literals), `test/glob-golden.ts` (the `minimatch` golden
   table), `test/store.test.ts`
   (seven roots on enable/repair/disable, `mergeRootContents` conflict and snapshot,
-  `storeRootConflicts` including the freed-name case, `pruneRootSnapshots`),
+  `storeRootConflicts` including the freed-name case, `pruneRootSnapshots`,
+  `storeAgentKey` and the separate markers/pruning/rename of the main agent and an environment with
+  the same basename `agent`),
   `test/create.test.ts` (a linked environment writes entries instead of files, `updateEnvironmentAt`
   keeps shared files), `test/environments.test.ts` (`artifactConflicts`, `⚠`), `test/app-store.test.ts`
   (a real `run()`: seven roots linked, visibility preserved by entries, a busy name goes to the
@@ -202,7 +216,8 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   glob-hidden item stays hidden, renaming an environment keeps the conflict marker and moves the
   snapshots, `agents/` is shared without composition entries), `test/environments.test.ts` (the
   conflict marker disappears once
-  the name is freed), and the PTY regression now checks all seven roots plus the main
+  the name is freed, and the main agent and an environment both named `agent` keep separate markers
+  and separate histories), and the PTY regression now checks all seven roots plus the main
   agent's disable entries (83 checks).
 
 ### Cursor of the environments list

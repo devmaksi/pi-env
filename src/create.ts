@@ -242,7 +242,7 @@ export function updateEnvironmentAt(
     // Снимки копий корней живут в хранилище и поименованы окружением: их имена переносятся
     // вместе с каталогом, иначе переименование снимает `⚠` с живого конфликта и делает
     // хронику бесхозной.
-    if (opts.storeDir !== undefined) renameStoreRootSnapshots(opts.storeDir, basename(sourceDir), req.name);
+    if (opts.storeDir !== undefined) renameStoreRootSnapshots(opts.storeDir, sourceDir, newDir);
     envDir = newDir;
   }
   const linked = opts.storeModels === true && opts.storeFile != null;
