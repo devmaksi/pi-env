@@ -457,11 +457,6 @@ export function pruneRootSnapshots(storeDir: string, root: StoreRoot, agentKey: 
   }
 }
 
-/** Пакетный ли корень (`npm`, `git`): его содержимое — дерево пакетов, а не артефакты агента. */
-export function isPackageRoot(root: StoreRoot): boolean {
-  return (PACKAGE_ROOTS as readonly StoreRoot[]).includes(root);
-}
-
 /**
  * Пунинг пакетных снимков `<store>/npm.from-<ключ>-<мс>`, `git.from-…`: туда уезжает своё
  * дерево пакетов, когда общий пакетный корень уже занят другим агентом, и каждое такое
@@ -484,7 +479,7 @@ export function isPackageRoot(root: StoreRoot): boolean {
 export function prunePackageSnapshots(
   storeDir: string, root: StoreRoot, agentKey: string, reserved = 0, keep = ROOT_SNAPSHOT_KEEP,
 ): void {
-  if (!isPackageRoot(root)) return;
+  if (isArtifactRoot(root)) return;   // то же разделение корней, что в `storeRootConflicts`
   let left = Math.max(0, keep - reserved);
   for (const snap of rootSnapshots(storeDir, root, agentKey)) {   // от свежего к старому
     if (left > 0) { left--; continue; }

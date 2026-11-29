@@ -629,24 +629,48 @@ test('scan: `⚠` конфликта нет при выключенном хра
   }
 });
 
+// Смешанное частичное состояние связи (один корень связан, другой живёт своей копией) — ровно то,
+// что даёт `rootLinks` со значением `partial`. Фикстура обязана быть смешанной НАСТОЯЩЕВРЕМЕННО:
+// прошлая версия теста под этим именем крутила один-единственный корень `themes`, поэтому фильтр
+// `storeRootConflicts` по живым корням здесь не проверялся бы вовсе (находка 3 ревью `7d2dadc`).
 test('scan: `⚠` не зависит от других корней: выключенные `themes` не гасят метку связанного `skills`', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
   try {
     const store = join(dir, '.store');
     const env = join(dir, 'e1');
+    const key = storeAgentKey(env);
+    // общий каталог: в обоих корнях занято имя `dup`, своё окружение ни одно имя не довезло —
+    // значит и снимок конфликта есть по КАЖДОМУ корню
+    mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+    writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
     mkdirSync(join(store, 'themes'), { recursive: true });
     writeFileSync(join(store, 'themes', 'dup.json'), '{}');
-    const snap = join(store, storeRootSnapshotName('themes', storeAgentKey(env), 1000));
-    mkdirSync(snap, { recursive: true });
-    writeFileSync(join(snap, 'dup.json'), '{}');
+    mkdirSync(join(store, storeRootSnapshotName('skills', key, 1000), 'dup'), { recursive: true });
+    const themesSnap = join(store, storeRootSnapshotName('themes', key, 1000));
+    mkdirSync(themesSnap, { recursive: true });
+    writeFileSync(join(themesSnap, 'dup.json'), '{}');
     mkdirSync(env);
     writeFileSync(join(env, 'settings.json'), '{}');
-    mkdirSync(join(env, 'themes'));
-    const mark = () => scan(dir, store)!.find((e) => e.name === 'e1')!.details.artifactConflicts;
-    assert.deepEqual(mark(), [], 'связанного корня с конфликтом нет');
+    symlinkSync(join(store, 'skills'), join(env, 'skills'));   // связан
+    mkdirSync(join(env, 'themes'));                             // выключен: своя копия
+
+    const details = () => scan(dir, store)!.find((e) => e.name === 'e1')!.details;
+    assert.equal(details().rootLinks.skills, 'linked');
+    assert.equal(details().rootLinks.themes, 'off');
+    assert.deepEqual(details().artifactConflicts, ['skills/dup'],
+      'снимок `themes` на диске, но корень выключен: метка только по связанному корню');
+
+    // включение `themes` добавляет ЕГО метку — фильтр работает по корням, а не «одна метка на окружение»
     rmSync(join(env, 'themes'), { recursive: true, force: true });
     symlinkSync(join(store, 'themes'), join(env, 'themes'));
-    assert.deepEqual(mark(), ['themes/dup.json']);
+    assert.deepEqual(details().artifactConflicts, ['skills/dup', 'themes/dup.json']);
+
+    // и обратный ход: выключение `skills` гасит его метку, оставляя метку `themes`
+    unlinkSync(join(env, 'skills'));
+    mkdirSync(join(env, 'skills'));
+    assert.equal(details().rootLinks.skills, 'off');
+    assert.deepEqual(details().artifactConflicts, ['themes/dup.json'],
+      'связанный корень с конфликтом — один, и он теперь `themes`');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
