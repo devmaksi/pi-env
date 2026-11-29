@@ -10,7 +10,8 @@ import {
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
-  ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneRootSnapshots, renameStoreRootSnapshots,
+  ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
+  pruneRootSnapshots, renameStoreRootSnapshots,
   storeRootConflicts, storeRootSnapshotName, storeAgentKey,
 } from '../src/store.js';
 import { t } from '../src/i18n.js';
@@ -518,6 +519,66 @@ test('pruneRootSnapshots: копия неразрешённого конфлик
   const after = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e9')}-`)).sort();
   assert.deepEqual(after, [2, 3, 4, 5, 6].map((at) => storeRootSnapshotName('skills', K('e9'), at)),
     'разрешённую копию за окном уборка забирает');
+});
+
+// Находка 2 ревью `a1425a5`: `<store>/npm.from-…` и `git.from-…` копировались без границы
+// роста — каждое включение при занятом общем корне уносит туда всё своё дерево пакетов
+// (сотни мегабайт). Охраны «последней копии» тут нет намеренно: имена пакетного корня
+// (`node_modules`, манифесты) в общем каталоге заняты всегда, поэтому охрана не удалила бы ничего.
+test('prunePackageSnapshots: пакетных снимков одной пары не больше пяти', () => {
+  const store = tmpDir();
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    mkdirSync(join(store, storeRootSnapshotName('npm', K('e1'), at), 'node_modules'), { recursive: true });
+  }
+  mkdirSync(join(store, storeRootSnapshotName('git', K('e1'), 8)), { recursive: true });
+  mkdirSync(join(store, storeRootSnapshotName('npm', K('e2'), 9)), { recursive: true });
+  mkdirSync(join(store, storeRootSnapshotName('skills', K('e1'), 10)), { recursive: true });
+  prunePackageSnapshots(store, 'npm', K('e1'));
+  const npmLeft = readdirSync(store).filter((n) => n.startsWith(`npm.from-${K('e1')}-`)).sort();
+  assert.deepEqual(npmLeft, [3, 4, 5, 6, 7].map((at) => storeRootSnapshotName('npm', K('e1'), at)),
+    'убраны самые старые, пять свежих остались');
+  assert.ok(existsSync(join(store, storeRootSnapshotName('git', K('e1'), 8))), 'другой корень того же агента цел');
+  assert.ok(existsSync(join(store, storeRootSnapshotName('npm', K('e2'), 9))), 'снимки другого агента цел');
+  assert.ok(existsSync(join(store, storeRootSnapshotName('skills', K('e1'), 10))), 'артефактный снимок цел');
+});
+
+test('prunePackageSnapshots: на артефактный корень функция не распространяется', () => {
+  const store = tmpDir();
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    mkdirSync(join(store, storeRootSnapshotName('skills', K('e1'), at), 'dup'), { recursive: true });
+  }
+  prunePackageSnapshots(store, 'skills', K('e1'));
+  const left = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e1')}-`));
+  assert.equal(left.length, 7, 'копия артефакта может быть последней: её убирает только pruneRootSnapshots');
+});
+
+// Вторая часть находки 2: пунинг привязан к включению, а удалённое навсегда окружение больше
+// не включается — его снимки остались бы в хранилище навеки.
+test('pruneAgentSnapshots: окончательное удаление окружения убирает его снимки всех корней', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const key = K('e1', join(root, 'e1'));         // ключ каталога, в котором окружение жило
+  for (const [root_, at] of [['npm', 1000], ['git', 2000], ['skills', 3000]] as const) {
+    mkdirSync(join(store, storeRootSnapshotName(root_, key, at)), { recursive: true });
+  }
+  const other = K('e2', join(root, 'e2'));
+  mkdirSync(join(store, storeRootSnapshotName('skills', other, 1500)), { recursive: true });
+  // То же имя заняло новое окружение (ключ считается от пути): его снимки старше удалять нельзя.
+  const fresh = storeRootSnapshotName('skills', key, 5000);
+  mkdirSync(join(store, fresh, 'dup'), { recursive: true });
+  pruneAgentSnapshots(store, key, 4000);          // метка записи корзины
+  const left = readdirSync(store).filter((n) => n.includes('from-')).sort();
+  assert.deepEqual(left, [storeRootSnapshotName('skills', other, 1500), fresh].sort(),
+    'своя хроника удалена, чужая и более свежая — нет');
+});
+
+test('pruneAgentSnapshots: запись без метки времени не определяет возраст снимков', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, storeRootSnapshotName('skills', K('e1', '/x/e1'), 1000)), { recursive: true });
+  // `ts === null` обрабатывает слой эффектов (вызов функции не выполняется), поэтому сама
+  // функция обязана требовать границу: `maxAt` раньше снимка ничего не удаляет.
+  pruneAgentSnapshots(store, K('e1', '/x/e1'), 999);
+  assert.ok(existsSync(join(store, storeRootSnapshotName('skills', K('e1', '/x/e1'), 1000))));
 });
 
 test('repairStoreRootLinks: чинит только broken, linked не трогает', () => {

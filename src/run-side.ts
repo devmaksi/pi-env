@@ -4,13 +4,13 @@ import { cloneEnvironment, createEnvironment, patchSettings, readSettings, setti
 import { copyMcpEntry, removeMcpEntry, readMcpServers } from './mcp.js';
 import {
   deleteTrashFileForever, deleteTrashForever, moveFileToTrash, moveToTrash,
-  restoreTrash, restoreTrashFile, trashEntryDisplayName, trashFileName, trashFilesRoot,
+  restoreTrash, restoreTrashFile, trashEntryDisplayName, trashEntryParts, trashFileName, trashFilesRoot,
 } from './trash.js';
 import {
   archiveEnvModelsIntoStore, enableModelsStorage, restoreFromStoreSnapshot, unlinkModels,
   disableStoreRoots, enableStoreRoots, envRootDir, snapshotStoreManifest, STORE_ROOTS,
   ARTIFACT_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot, mergeStoreRegistry, mergeRootContents, rootLinkState,
-  storeAgentKey, storePackagesRoot,
+  pruneAgentSnapshots, prunePackageSnapshots, storeAgentKey, storePackagesRoot,
   storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
 import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
@@ -145,6 +145,7 @@ function hooksTrash(loop: Loop): void {
   const r = pending.kind === 'restore'
     ? (isFile ? restoreTrashFile(loop.root, pending.dirName, lang) : restoreTrash(loop.root, pending.dirName, lang))
     : (isFile ? deleteTrashFileForever(loop.root, pending.dirName, lang) : deleteTrashForever(loop.root, pending.dirName, lang));
+  if (r.ok && pending.kind === 'delete' && !isFile) pruneTrashSnapshots(loop, pending.dirName);
   loop.invalidate(); // корзина меняет и окружения, и список записей
   const message = r.ok
     ? t(lang, pending.kind === 'restore' ? 'status.trash-restored' : 'status.trash-deleted', { name })
@@ -154,6 +155,24 @@ function hooksTrash(loop: Loop): void {
   // а `realNames` нужны ему только на проверку имён.
   loop.setState(reducer(loop.state(), { type: 'trash-result', ok: r.ok, message }, rctx(loop, realNames(loop))));
   loop.repaint();
+}
+
+/**
+ * Окружение удалено из корзины навсегда: его хроника конфликта (`<корень>.from-<ключ агента>-<мс>`)
+ * больше никому не нужна, а пунинг привязан к включению, которого у удалённого окружения больше
+ * не будет — без чистки снимки копировались бы бесконечно. Владелец снимка — ключ КАТАЛОГА, в
+ * котором окружение жило (`<root>/<имя>`; в корзине оно лежит по другому пути — `<root>/.trash/
+ * <имя>@<мс>`), поэтому ключ считается от исходного пути.
+ *
+ * Граница по метке записи корзины обязательна: имя окружения переиспользуется, а новый агент на
+ * том же пути получает тот же ключ. Снимок свежее метки принадлежит уже ему, и удалять его —
+ * значит стереть чужую хронику конфликта. Запись без метки времени (её даёт только ручная правка
+ * имени корзины) не чистится: её возраст не определить.
+ */
+function pruneTrashSnapshots(loop: Loop, dirName: string): void {
+  const entry = trashEntryParts(dirName);
+  if (entry.ts === null || entry.name === '') return;
+  pruneAgentSnapshots(loop.storeDir, storeAgentKey(join(loop.root, entry.name)), entry.ts);
 }
 
 /**
@@ -492,6 +511,10 @@ function rootsOwn(
         if (!busy) rmSync(target, { recursive: true, force: true }); // пустая папка освобождает место под переезд
         renameSync(from, dest);
         snapshots.set(root, dest);
+        // Лишняя копия дерева пакетов (`npm.from-…`, `git.from-…`) — сотни мегабайт на каждое
+        // включение при занятом общем корне, поэтому граница роста нужна и ей (артефактные
+        // снимки пунятся внутри `mergeRootContents` — там копия может быть последней).
+        if (busy) prunePackageSnapshots(storeDir, root, agentKey);
         if (!busy) moved.set(root, 'whole');            // переехало всё своё — конфликта нет
         else moved.set(root, []);                       // лишняя копия уехала в снимок, общего не тронули
       } catch {

@@ -200,6 +200,24 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   no runtime dependency). extglob groups (`?(`, `*(`, `+(`, `@(`, `!(`) are detected by
   `globSupported` and never reported as a match, and an exclusion pi-env cannot read is never relied
   upon: an unmarked item still gets its `-`, a marked one gets `+`.
+- **Package snapshots are pruned, and an environment deleted forever leaves nothing behind.**
+  `<store>/npm.from-<agent>-<ms>` and `git.from-…` — the redundant copy of an environment's own
+  package tree, written whenever the shared package root was already filled — grew without any
+  bound. `prunePackageSnapshots` keeps the five newest per (root, agent) pair and runs on every
+  enable. The «never delete the last copy» guard that artifact snapshots need cannot exist for
+  package roots: their top-level names (`node_modules`, manifests) are always occupied in the
+  shared catalog, so the guard would delete nothing — and the function refuses artifact roots, so
+  the guarded path stays the only one. `pruneAgentSnapshots` removes the whole history of an
+  environment whose trash entry was deleted forever (pruning is tied to enabling, which a deleted
+  environment never does again), bounded by the trash entry's timestamp: an environment that later
+  took the same name lives at the same path and therefore carries the same owner key, so its
+  snapshots are kept. While the environment sits in the trash its snapshots stay — restoring must
+  bring the conflict history back.
+- **The conflict `⚠` belongs to the link, not to the snapshot.** `storeRootConflicts` is filtered
+  by the link state of each root: an environment that switched the store off lives on its own
+  copies again and no longer shows the marker (nor the `envs.problem.artifact` line) for names
+  occupied in a shared catalog it does not read. The snapshot itself is kept, so enabling again
+  reports the same conflict, and a broken link still shows it — `R` repairs links, not content.
 - Tests: `test/artifacts.test.ts` (entry parsing, pi's matching semantics, item detection per root,
   `compositionOf`, ordinary `+path` entries are preserved, `!` globs and the `!` → `+` → `-`
   precedence, `globSupported` and escaped literals), `test/glob-golden.ts` (the `minimatch` golden
@@ -217,8 +235,11 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   snapshots, `agents/` is shared without composition entries), `test/environments.test.ts` (the
   conflict marker disappears once
   the name is freed, and the main agent and an environment both named `agent` keep separate markers
-  and separate histories), and the PTY regression now checks all seven roots plus the main
-  agent's disable entries (83 checks).
+  and separate histories; `⚠` is absent while the root is `off` and returns when the root is
+  symlinked again, and stays for a broken link), `test/app-trash.test.ts` (a permanently deleted
+  environment loses its snapshots of every root, while another environment's and a newer same-named
+  one survive; an environment in the trash keeps them), and the PTY regression now checks all seven
+  roots plus the main agent's disable entries (83 checks).
 
 ### Cursor of the environments list
 

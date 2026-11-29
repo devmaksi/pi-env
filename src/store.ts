@@ -395,11 +395,16 @@ export function renameStoreRootSnapshots(storeDir: string, fromDir: string, toDi
  * совпасть целиком), иначе `dev` получил бы `⚠` по снимкам `dev-copy`, а основной агент — по
  * снимкам окружения с тем же basename, что и его каталог.
  */
-export function storeRootConflicts(storeDir: string, agentKey: string): string[] {
+export function storeRootConflicts(storeDir: string, agentKey: string, liveRoots?: readonly StoreRoot[]): string[] {
   const key = storeEnvPart(agentKey);
+  const live = liveRoots === undefined ? null : new Set(liveRoots);
   const out = new Set<string>();
   for (const snap of storeSnapshots(storeDir)) {
     if (!isArtifactRoot(snap.root) || snap.agentKey !== key) continue;
+    // Корень больше не связан с хранилищем (`off`): копия в снимке — история прошлой связи,
+    // а окружение живёт своими файлами и общего предмета с занятым именем не видит.
+    // Без этой границы `⚠` висела бы на окружении, которое хранилище уже выключило.
+    if (live !== null && !live.has(snap.root)) continue;
     try {
       for (const item of readdirSync(join(storeDir, snap.name))) {
         if (!existsSync(join(storeDir, snap.root, item))) continue;   // имя свободно — копия уже не конфликт
@@ -448,6 +453,64 @@ export function pruneRootSnapshots(storeDir: string, root: StoreRoot, agentKey: 
       rmSync(join(storeDir, snap.name), { recursive: true, force: true });
     } catch {
       /* снимок остался — не критично */
+    }
+  }
+}
+
+/** Пакетный ли корень (`npm`, `git`): его содержимое — дерево пакетов, а не артефакты агента. */
+export function isPackageRoot(root: StoreRoot): boolean {
+  return (PACKAGE_ROOTS as readonly StoreRoot[]).includes(root);
+}
+
+/**
+ * Пунинг пакетных снимков `<store>/npm.from-<ключ>-<мс>`, `git.from-…`: туда уезжает своё
+ * дерево пакетов, когда общий пакетный корень уже занят другим агентом, и каждое такое
+ * включение добавляло копию на сотни мегабайт без границы роста.
+ *
+ * Охраны «не удалять последнюю копию неразрешённого конфликта», которая нужна артефактам,
+ * здесь нет и быть не может: имена верхнего уровня пакетного корня (`node_modules`,
+ * служебные файлы) в общем каталоге заняты всегда, поэтому охрана не удалила бы ни одного
+ * снимка. Снимок пакетного корня — именно лишняя копия: содержимым `npm/`/`git/` окружение
+ * пользуется общим, а «одна версия пакета на все окружения» — решение среза 2a.
+ * Граница роста: `keep` самых свежих снимков на пару (корень, агент).
+ *
+ * На артефактный корень функция НЕ распространяется: там копия может быть последней.
+ */
+export function prunePackageSnapshots(
+  storeDir: string, root: StoreRoot, agentKey: string, keep = ROOT_SNAPSHOT_KEEP,
+): void {
+  if (!isPackageRoot(root)) return;
+  let left = keep;
+  for (const snap of rootSnapshots(storeDir, root, agentKey)) {   // от свежего к старому
+    if (left > 0) { left--; continue; }
+    try {
+      rmSync(join(storeDir, snap.name), { recursive: true, force: true });
+    } catch {
+      /* снимок остался — не критично */
+    }
+  }
+}
+
+/**
+ * Хроника снимков агента, который удалён навсегда (запись корзины «удалить совсем»):
+ * удаляются снимки ВСЕХ корней этого агента, иначе `<корень>.from-…` копит копии
+ * окружений, которых уже нет, и их рост ничем не ограничен (пунинг привязан к включению,
+ * а удалённое окружение больше не включается).
+ *
+ * Граница `maxAt` — метка времени записи корзины: ключ снимка вычисляется от ПУТИ каталога,
+ * а имя окружения переиспользуется. Снимок свежее метки принадлежит агенту, который занял
+ * тот же путь уже после того, как это окружение уехало в корзину, — удалить его значило бы
+ * стереть хронику чужого конфликта. Запись без метки времени (сохраняет только ручная
+ * правка имени) чистке не подлежит: её возраст не определить.
+ */
+export function pruneAgentSnapshots(storeDir: string, agentKey: string, maxAt: number): void {
+  const key = storeEnvPart(agentKey);
+  for (const snap of storeSnapshots(storeDir)) {
+    if (snap.agentKey !== key || snap.at > maxAt) continue;
+    try {
+      rmSync(join(storeDir, snap.name), { recursive: true, force: true });
+    } catch {
+      /* снимок остался — мусор, а не потеря данных */
     }
   }
 }

@@ -42,6 +42,15 @@ function safeDirName(dirName: string): boolean {
   return !dirName.includes('/') && !dirName.includes('\\');
 }
 
+/**
+ * Разбор имени записи для слоя эффектов: исходное имя окружения и метка удаления.
+ * Нужен, чтобы по окончательному удалению найти снимки общего хранилища этого окружения
+ * (`storeAgentKey(<root>/<имя>)`) и их возрастную границу (`ts`).
+ */
+export function trashEntryParts(dirName: string): { name: string; ts: number | null } {
+  return parseDirName(dirName);
+}
+
 /** Разбор имени записи: метка — только цифровой хвост после последнего `@` (его не допускает имя окружения). */
 function parseDirName(dirName: string): { name: string; ts: number | null } {
   const i = dirName.lastIndexOf('@');

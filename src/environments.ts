@@ -107,6 +107,7 @@ export function readDetails(dir: string, storeDir: string | null = null): EnvDet
     }
   }
   const mcp = readMcpServersDetailed(dir);
+  const rootLinks = readRootLinks(dir, storeDir);
   return {
     hasSettings,
     model,
@@ -118,9 +119,10 @@ export function readDetails(dir: string, storeDir: string | null = null): EnvDet
     mcpError: mcp.fileError,
     mcpSkipped: mcp.skipped,
     modelsLink: storeDir === null ? 'off' : modelsLinkState(dir, storeModelsFile(storeDir)),
-    rootLinks: readRootLinks(dir, storeDir),
+    rootLinks,
     missingPackages: readMissingPackages(dir, storeDir, packages),
-    artifactConflicts: storeDir === null ? [] : storeRootConflicts(storeDir, storeAgentKey(dir)),
+    artifactConflicts: storeDir === null ? []
+      : storeRootConflicts(storeDir, storeAgentKey(dir), liveStoreRoots(rootLinks)),
   };
 }
 
@@ -132,6 +134,17 @@ function listEntries(dir: string, is: (e: Dirent) => boolean): string[] {
     return [];
   }
 }
+/**
+ * Корни, которые окружение по-прежнему получает из хранилища: связанные или битые.
+ * Только для них конфликт занятого имени в общем каталоге — живая проблема окружения:
+ * при `off` оно снова живёт своими файлами, а копия в снимке — история прошлой связи,
+ * поэтому `⚠` после выключения хранилища не показывается (снимок при этом остаётся,
+ * и повторное включение конфликта не теряет).
+ */
+function liveStoreRoots(links: Record<StoreRoot, ModelsLink>): StoreRoot[] {
+  return STORE_ROOTS.filter((root) => links[root] !== 'off');
+}
+
 /** Связь общих корней окружения с хранилищем (без хранилища — все `off`). */
 function readRootLinks(dir: string, storeDir: string | null): Record<StoreRoot, ModelsLink> {
   const out = {} as Record<StoreRoot, ModelsLink>;

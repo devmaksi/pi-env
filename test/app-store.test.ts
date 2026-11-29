@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { storeAgentKey } from '../src/store.js';
+import { storeAgentKey, storeRootSnapshotName } from '../src/store.js';
 import { run, type RunDeps } from '../src/run.js';
 import type { CmdResult, RunFn } from '../src/cmd.js';
 import type { Term } from '../src/terminal.js';
@@ -727,6 +727,62 @@ test('сквозной: занятое имя артефакта не перез
   // и⚠ в списке окружений: конфликт виден и после перезапуска цикла
   const { painted: again } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);
   assert.ok(again.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))), again.join('\n').slice(-900));
+});
+
+// Половина находки 9 ревью `a1425a5`: `⚠` относится к связи корня с хранилищем, а не к самому
+// снимку. Выключенное хранилище вернуло окружению его собственные копии — занятые имена общего
+// каталога его больше не касаются, и метка осталась бы висеть на окружении, которое общего
+// каталога не видит. Снимок при этом НЕ удаляется: это история прошлой связи, и повторное
+// включение конфликта не теряет.
+test('сквозной: выключение хранилища снимает `⚠` конфликта, снимок остаётся в хранилище', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  file(join(rt, 'e1', 'skills', 'own-a', 'SKILL.md'), 'другое содержимое');
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  await driveAt(rt, ENABLE, agent);                                                       // включили e0
+  const on = ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'];     // и e1 (конфликт имени)
+  await driveAt(rt, on, agent);
+  const store = join(rt, '.store');
+  const snap = readdirSync(store).filter((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1'))}-`));
+  assert.equal(snap.length, 1, 'копия конфликта лежит в снимке');
+  const { painted: linked } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);
+  assert.ok(linked.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))),
+    linked.join('\n').slice(-900));
+
+  await driveAt(rt, on, agent);                          // тот же вход «Хранилище» — выключение
+  assert.equal(lstatSync(join(rt, 'e1', 'skills')).isSymbolicLink(), false, 'корень снова своя копия');
+  const { painted: off } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);
+  assert.ok(!off.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: '' }).replace(/:\s*$/, ''))),
+    `хранилище выключено, а метка осталась: ${off.join('\n').slice(-900)}`);
+  assert.ok(existsSync(join(store, snap[0]!)), 'снимок цел: повторное включение вернёт тот же конфликт');
+});
+
+// Находка 2 ревью `a1425a5` (первая половина): `<store>/npm.from-…` — лишняя копия дерева
+// пакетов, и раньше она копировалась без границы роста. Проверка на вызове пунинга именно при
+// включении: без него старых снимков осталось бы семь плюс свежий.
+test('сквозной: включение при занятом общем корне пакетов чистит старые снимки npm.from-*', async () => {
+  const agent = agentWithPackage();
+  const rt0 = tmpDir();
+  await driveWithRoot(rt0, ENABLE, agent);                 // e0 занял общий `npm`
+  const rt = rt0;
+  const key = storeAgentKey(join(rt, 'e1'));
+  // второе окружение со своим деревом пакетов и семь старых снимков этой пары (корень, агент)
+  mkdirSync(join(rt, 'e1', 'npm', 'node_modules', 'pi-zentui'), { recursive: true });
+  writeFileSync(join(rt, 'e1', 'npm', 'node_modules', 'pi-zentui', 'package.json'),
+    JSON.stringify({ name: 'pi-zentui', version: '1.0.0' }));
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  const store = join(rt, '.store');
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) mkdirSync(join(store, storeRootSnapshotName('npm', key, at)), { recursive: true });
+  mkdirSync(join(store, storeRootSnapshotName('npm', storeAgentKey(join(rt, 'e0')), 1)), { recursive: true });
+
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+
+  const seeded = [1, 2, 3, 4, 5, 6, 7].map((at) => storeRootSnapshotName('npm', key, at));
+  const left = readdirSync(store).filter((n) => n.startsWith(`npm.from-${key}-`));
+  assert.equal(left.length, 5, `пять свежих снимков на пару (корень, агент): ${left.join(', ')}`);
+  assert.equal(left.includes(seeded[0]!), false, 'самый старый убран');
+  assert.equal(left.filter((n) => !seeded.includes(n)).length, 1, 'свежий снимок этого включения на месте');
+  assert.ok(existsSync(join(store, storeRootSnapshotName('npm', storeAgentKey(join(rt, 'e0')), 1))),
+    'снимки другого агента чистка не трогает');
 });
 
 test('сквозной: `⚠` конфликта не переезжает на окружение с именем-префиксом (`e0` и `e0-copy`)', async () => {

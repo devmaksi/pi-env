@@ -9,7 +9,7 @@ import {
 } from '../src/environments.js';
 import { renameStoreRootSnapshots, rewritePackages, storeAgentKey, storeRootSnapshotName } from '../src/store.js';
 import { patchSettings } from '../src/create.js';
-import { symlinkSync } from 'node:fs';
+import { symlinkSync, unlinkSync } from 'node:fs';
 
 test('scan: отсутствующий корень → null', () => {
   assert.equal(scan('/nonexistent/pi-env-path'), null);
@@ -569,7 +569,10 @@ test('scan: основной агент и окружение с равным ba
     const store = join(dir, '.store');
     const agentDir = join(dir, 'home/.pi/agent');            // basename «agent»
     const env = join(dir, 'agent');                          // то же basename
-    mkdirSync(join(agentDir, 'skills'), { recursive: true });
+    mkdirSync(agentDir, { recursive: true });
+    // Оба агента СВЯЗАНЫ с хранилищем: `⚠` конфликта показывается только пока корень связан
+    // (нахождение корня своей копией — это `off`, там метки нет, и это отдельный тест).
+    symlinkSync(join(store, 'skills'), join(agentDir, 'skills'));
     mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
     writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
     const snap = join(store, storeRootSnapshotName('skills', storeAgentKey(agentDir), 1000), 'dup');
@@ -588,6 +591,62 @@ test('scan: основной агент и окружение с равным ba
     assert.ok(existsSync(snap), 'хроника основного агента не уехала под ключ окружения');
     assert.deepEqual(mark('main'), ['skills/dup'], 'и `⚠` основного агента осталась');
     assert.deepEqual(mark('agent'), [], 'переименование окружения чужих меток не плодит');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Находка 9 ревью `a1425a5`: метка конфликта привязана к состоянию связи корня. Снимок
+// остаётся на диске (это история прошлой связи, а не потеря), но пока окружение живёт своими
+// `skills/`, занятый имена общего каталога его не касаются — `⚠` и строки проблемы нет.
+test('scan: `⚠` конфликта нет при выключенном хранилище и появляется при связке корня', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
+  try {
+    const store = join(dir, '.store');
+    const env = join(dir, 'e1');
+    mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+    writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+    mkdirSync(join(store, storeRootSnapshotName('skills', storeAgentKey(env), 1000), 'dup'), { recursive: true });
+    mkdirSync(env);
+    writeFileSync(join(env, 'settings.json'), '{}');
+    mkdirSync(join(env, 'skills'));                       // своя копия: корень в состоянии `off`
+
+    const details = () => scan(dir, store)!.find((e) => e.name === 'e1')!.details;
+    assert.equal(details().rootLinks.skills, 'off');
+    assert.deepEqual(details().artifactConflicts, [], 'хранилище выключено — метки нет');
+
+    rmSync(join(env, 'skills'), { recursive: true, force: true });
+    symlinkSync(join(store, 'skills'), join(env, 'skills'));
+    assert.equal(details().rootLinks.skills, 'linked');
+    assert.deepEqual(details().artifactConflicts, ['skills/dup'], 'тот же снимок, корень связан — метка есть');
+
+    unlinkSync(join(env, 'skills'));
+    symlinkSync(join(dir, 'gone-skills'), join(env, 'skills'));   // оборванный симлинк: связь есть, но битая
+    assert.equal(details().rootLinks.skills, 'broken');
+    assert.deepEqual(details().artifactConflicts, ['skills/dup'], 'битую связь чинит `R`, а не выключение: метка остаётся');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scan: `⚠` не зависит от других корней: выключенные `themes` не гасят метку связанного `skills`', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
+  try {
+    const store = join(dir, '.store');
+    const env = join(dir, 'e1');
+    mkdirSync(join(store, 'themes'), { recursive: true });
+    writeFileSync(join(store, 'themes', 'dup.json'), '{}');
+    const snap = join(store, storeRootSnapshotName('themes', storeAgentKey(env), 1000));
+    mkdirSync(snap, { recursive: true });
+    writeFileSync(join(snap, 'dup.json'), '{}');
+    mkdirSync(env);
+    writeFileSync(join(env, 'settings.json'), '{}');
+    mkdirSync(join(env, 'themes'));
+    const mark = () => scan(dir, store)!.find((e) => e.name === 'e1')!.details.artifactConflicts;
+    assert.deepEqual(mark(), [], 'связанного корня с конфликтом нет');
+    rmSync(join(env, 'themes'), { recursive: true, force: true });
+    symlinkSync(join(store, 'themes'), join(env, 'themes'));
+    assert.deepEqual(mark(), ['themes/dup.json']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

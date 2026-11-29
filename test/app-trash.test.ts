@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { storeAgentKey, storeRootSnapshotName, type StoreRoot } from '../src/store.js';
 import { run } from '../src/run.js';
 import { ROW_DELETE } from '../src/state.js';
 import { listTrash } from '../src/trash.js';
@@ -59,6 +60,35 @@ test('app: удаление окружения переносит его в .tra
   await drive(root, [...KEYS_DELETE, 'ctrlc']);
   assert.equal(existsSync(join(root, 'e0')), false);
   assert.equal(listTrash(root).length, 1);
+});
+
+// Находка 2 ревью `a1425a5` (вторая половина): пунинг снимков общего хранилища привязан к
+// включению, а удалённое навсегда окружение больше не включается — его `<корень>.from-…`
+// остались бы в хранилище навеки. Пока окружение в корзине, снимки нужны (восстановление
+// возвращает и хронику конфликта), поэтому чистка — только на «удалить совсем».
+test('app: окончательное удаление окружения убирает его снимки из хранилища, чужие — нет', async () => {
+  const root = tmpRoot();
+  const store = join(root, '.store');
+  const key = storeAgentKey(join(root, 'e0'));            // ключ каталога, где окружение жило
+  const own = (['skills', 'npm'] as StoreRoot[]).map((r) => storeRootSnapshotName(r, key, 1000));
+  const foreign = storeRootSnapshotName('skills', storeAgentKey(join(root, 'e1')), 1000);
+  for (const snap of [...own, foreign]) mkdirSync(join(store, snap, 'dup'), { recursive: true });
+
+  await drive(root, [...KEYS_DELETE, 'ctrlc']);
+  assert.ok(own.every((s) => existsSync(join(store, s))),
+    'в корзине хроника цела: восстановление обязано вернуть и `⚠` конфликта');
+
+  // то же имя заняло новое окружение — тот же ключ каталога, снимок свежее метки корзины
+  mkdirSync(join(root, 'e0'), { recursive: true });
+  const fresh = storeRootSnapshotName('skills', key, Date.now() + 60_000);   // sнимок заметно позже метки корзины
+  mkdirSync(join(store, fresh), { recursive: true });
+
+  // список: основной, e0 (новое), «Создать», «Корзина» → Enter → X → Enter (совсем)
+  await drive(root, ['down', 'down', 'down', 'enter', 'x', 'enter', 'ctrlc']);
+  assert.equal(listTrash(root).length, 0, 'запись корзины удалена');
+  assert.ok(own.every((s) => !existsSync(join(store, s))), `снимки удалённого окружения убраны: ${readdirSync(store).join(', ')}`);
+  assert.ok(existsSync(join(store, foreign)), 'хроника другого окружения цела');
+  assert.ok(existsSync(join(store, fresh)), 'снимок окружения, занявшего то же имя позже, цел');
 });
 
 test('app: суб-экран корзины — Enter восстанавливает окружение, X + Enter удаляет совсем', async () => {
