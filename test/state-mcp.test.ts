@@ -51,6 +51,19 @@ test('Enter на живой строке вне конфига — только 
   assert.equal(s.mcp, null);
 });
 
+// `selected` — один на все списки кадра, а живой отчёт приходит фоном: пользователь успевает
+// уйти TAB'ом, и кламп чужого списка сдвинул бы курсор «Окружений» или «Настроек».
+test('mcp-live-result на «Настройках» и «Окружениях» курсор не двигает', () => {
+  const live = { type: 'mcp-live-result', ok: true, message: '', scope: 'main' as const, report: liveReport('') };
+  const settings = { ...initialState(catalog), tab: 'settings' as const, selected: 3, mcpCheck: 'checking' as const };
+  const s1 = reducer(settings, live, rc(envs(0)));
+  assert.equal(s1.mcpCheck, 'done');
+  assert.equal(s1.selected, 3);                                   // «Язык» остаётся выбран
+  const many = Array.from({ length: 10 }, (_, i) => `e${i}`);
+  const envsTab = { ...initialState(catalog), tab: 'envs' as const, selected: 7, mcpCheck: 'checking' as const };
+  assert.equal(reducer(envsTab, live, rc(many)).selected, 7);     // e7 остаётся выбран
+});
+
 test('mcp-live-result укоротил список — курсор не за последней строкой', () => {
   const at = tabState({ mcpCheck: 'done', mcpLive: liveReport('project-only'), selected: 3 });
   const next = reducer(at, { type: 'mcp-live-result', ok: true, message: '', scope: 'main', report: liveReport('') }, rc(envs(0)));

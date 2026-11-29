@@ -184,8 +184,16 @@ export function mcpRows(state: AppState): number {
   return mergeLive(state.catalog.mcp, state.mcpLive).length + 1;
 }
 
-/** Курсор — не дальше последней нарисованной строки вкладки «MCP» (живой отчёт её меняет). */
+/**
+ * Курсор — не дальше последней нарисованной строки вкладки «MCP» (живой отчёт её меняет).
+ * Кламп законен, только пока активна вкладка «MCP» и открыт её список: `selected` — один на все
+ * списки кадра, а живой отчёт приходит фоном (`doMcpCheck` в `run.ts` не ждёт результата), и
+ * пользователь успевает уйти TAB'ом. Иначе отчёт сдвигал бы курсор «Окружений» (Enter запустил
+ * бы другое окружение) или «Настроек» (Space переключил бы другую опцию). `sub !== null` —
+ * страховка: `onTab` сбрасывает `sub`, поэтому пары «вкладка MCP + открытый суб-экран» нет.
+ */
 function clampMcpSelected(state: AppState): AppState {
+  if (state.tab !== 'mcp' || state.sub !== null) return state;
   return { ...state, selected: Math.max(0, Math.min(state.selected, mcpRows(state) - 1)) };
 }
 
@@ -467,9 +475,9 @@ function enterExtensions(state: AppState): AppState {
 }
 
 function enterMcp(state: AppState): AppState {
-  // Граница кнопки — из нарисованного union-списка: иначе живая строка вне `mcp.json` сдвигает
-  // её, и Enter по живой строке открывает форму добавления вместо инфо-панели.
-  const n = mergeLive(state.catalog.mcp, state.mcpLive).length;
+  // Граница кнопки — из той же длины вкладки, что и курсор (`mcpRows`): иначе живая строка вне
+  // `mcp.json` сдвигает её, и Enter по живой строке открывает форму добавления вместо инфо-панели.
+  const n = mcpRows(state) - 1;
   if (state.selected < n) return state; // server — selection only (info panel)
   return { ...state, mcp: freshMcpTab({ view: 'add', form: freshMcpForm() }) };
 }
