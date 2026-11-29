@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run, type RunDeps } from '../src/run.js';
@@ -115,4 +115,33 @@ test('app: Ctrl+C выходит и снимает незавершённый п
   const add = launches.filter(addLaunch);
   assert.equal(add.length, 1);
   assert.equal(add[0].signal.aborted, true);
+});
+
+// Живой сервер вне mcp.json добавляет строку в нарисованный список вкладки «MCP»: курсор обязан
+// и тогда доезжать до кнопки «＋ Добавить» (длина — из union `mergeLive`, а не из mcp.json).
+const liveReportCmd = (servers: unknown[]): RunFn => (_c, args, timeoutMs) =>
+  Promise.resolve({
+    ok: false,                                              // `pi mcp list` даёт код 1 при неподключённых — норма
+    stdout: args[1] === 'list' ? JSON.stringify({ servers, errors: [] }) : '',
+    stderr: '', cancelled: false, timedOut: false, timeoutMs,
+  });
+
+const liveProjectServer = {
+  name: 'project-only', scope: 'project', source: '/p/.pi/mcp.json', enabled: true,
+  exposure: 'codemode', transport: 'npx', state: 'connected', tools: [],
+};
+
+test('app: ↓ доезжает до «＋ Добавить», когда живой сервер вне mcp.json', async () => {
+  const agent = tmpDir();
+  writeFileSync(join(agent, 'mcp.json'), JSON.stringify({
+    servers: [
+      { name: 'docs', type: 'http', url: 'https://e/mcp', args: [], env: {}, headers: {}, exposure: 'deferred' },
+      { name: 'fs', type: 'stdio', command: 'npx', args: [], env: {} },
+    ],
+  }));
+  const { painted } = await drive(['tab', 'tab', 'down', 'down', 'down', 'ctrlc'],
+    { agentDir: agent, cmd: liveReportCmd([liveProjectServer]) });
+  const all = painted.join('\n');
+  assert.ok(all.includes('project-only'), all);                    // строка живого сервера в списке
+  assert.ok(all.includes('> ＋ ' + t('ru', 'mcp.add')), all);      // курсор доехал до кнопки
 });

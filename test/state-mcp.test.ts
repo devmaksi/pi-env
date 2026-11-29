@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialState, reducer, listLength, freshMcpForm, enumValues, MCP_TYPES, MCP_EXPOSURES, TEXT_ROWS, type AppState, type ReducerCtx, type Catalog } from '../src/state.js';
+import { initialState, reducer, listLength, freshMcpForm, freshMcpTab, enumValues, MCP_TYPES, MCP_EXPOSURES, TEXT_ROWS, type AppState, type ReducerCtx, type Catalog } from '../src/state.js';
 import { isPrintable } from '../src/state-mcp.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
@@ -21,6 +21,50 @@ function tabState(over: Partial<AppState> = {}): AppState {
 
 test('listLength: mcp — серверы + «Добавить»', () => {
   assert.equal(listLength('mcp', 0, 0, 2), 3);
+});
+
+// Живые серверы вне mcp.json (project-override) входят в нарисованный список, поэтому и длина
+// списка, и граница кнопки, и курсор берутся из union `mergeLive`, а не из `catalog.mcp.length`.
+const liveReport = (name: string) => ({
+  servers: name === '' ? [] : [{
+    name, scope: 'global', source: '/p/.pi/mcp.json', enabled: true, exposure: 'codemode',
+    transport: 'npx', state: 'connected' as const, tools: [],
+  }],
+  errors: [],
+});
+
+test('listLength mcp со снимком — union конфига и живого отчёта + «Добавить»', () => {
+  const s = tabState({ mcpCheck: 'done', mcpLive: liveReport('project-only') });
+  assert.equal(listLength('mcp', 0, 0, s.catalog.mcp.length, s), 4);   // docs, fs, project-only, кнопка
+});
+
+test('↓ доезжает до «＋ Добавить», когда есть живой сервер вне mcp.json', () => {
+  let s = tabState({ mcpCheck: 'done', mcpLive: liveReport('project-only') });
+  for (let i = 0; i < 3; i++) s = reducer(s, 'down', rc(envs(0)));
+  assert.equal(s.selected, 3);
+  s = reducer(s, 'enter', rc(envs(0)));
+  assert.equal(s.mcp?.view, 'add');
+});
+
+test('Enter на живой строке вне конфига — только выбор, форма не открывается', () => {
+  const s = reducer(tabState({ mcpCheck: 'done', mcpLive: liveReport('project-only'), selected: 2 }), 'enter', rc(envs(0)));
+  assert.equal(s.mcp, null);
+});
+
+test('mcp-live-result укоротил список — курсор не за последней строкой', () => {
+  const at = tabState({ mcpCheck: 'done', mcpLive: liveReport('project-only'), selected: 3 });
+  const next = reducer(at, { type: 'mcp-live-result', ok: true, message: '', scope: 'main', report: liveReport('') }, rc(envs(0)));
+  assert.equal(next.selected, 2);                                      // docs, fs, кнопка
+});
+
+test('mcp-result (main) — курсор остаётся на кнопке при живой строке вне конфига', () => {
+  const at = {
+    ...tabState({ mcpCheck: 'done', mcpLive: liveReport('project-only'), selected: 3 }),
+    mcp: freshMcpTab({ view: 'submitting', form: freshMcpForm(), removing: null }),
+  };
+  const next = reducer(at, { type: 'mcp-result', ok: true, message: 'ok', scope: 'main' }, rc(envs(0)));
+  assert.equal(next.mcp, null);
+  assert.equal(next.selected, 3);
 });
 
 test('initialState: mcp null', () => {

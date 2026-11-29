@@ -161,7 +161,9 @@ export function listLength(tab: Tab, envCount: number, pkgCount = 0, mcpCount = 
   // пакеты + «Обновить все» + «Установить» + «Убрать осиротевшие пакеты» (есть только когда
   // осиротевшие есть — иначе строка была бы обещанием без работы)
   if (tab === 'extensions') return pkgCount + 2 + (state !== undefined && state.storeOrphans.length > 0 ? 1 : 0);
-  if (tab === 'mcp') return mcpCount + 1; // серверы + «Добавить»
+  // mcp: длина — из того же union-списка, что рисует кадр (`mcpRows`); `mcpCount` — только для
+  // вызовов без снимка (живого отчёта нет → union = конфиг).
+  if (tab === 'mcp') return state !== undefined ? mcpRows(state) : mcpCount + 1;
   if (tab === 'settings') return SETTINGS_COUNT;
   if (tab === 'update') return state === undefined ? 0 : updateListLength(state);
   return 0;
@@ -170,6 +172,21 @@ export function listLength(tab: Tab, envCount: number, pkgCount = 0, mcpCount = 
 /** Пакеты, которые видит текущая вкладка: «Расширения» — реестр хранилища, форма — каталог агента. */
 export function packagesOf(state: AppState, tab: Tab): PkgItem[] {
   return tab === 'extensions' ? state.storePackages : state.catalog.packages;
+}
+
+/**
+ * Строки вкладки «MCP»: union `mcp.json` и живого отчёта (их же рисует `mcpList`, сортировка по
+ * имени) плюс кнопка «Добавить». Это единственная длина для курсора вкладки: `catalog.mcp.length`
+ * живые строки вне конфига не считает, поэтому ↓ до кнопки не доезжает, Enter по живой строке
+ * открывает форму добавления, а `X` берёт имя другого сервера.
+ */
+export function mcpRows(state: AppState): number {
+  return mergeLive(state.catalog.mcp, state.mcpLive).length + 1;
+}
+
+/** Курсор — не дальше последней нарисованной строки вкладки «MCP» (живой отчёт её меняет). */
+function clampMcpSelected(state: AppState): AppState {
+  return { ...state, selected: Math.max(0, Math.min(state.selected, mcpRows(state) - 1)) };
 }
 
 function clampSelected(state: AppState, ctx: ReducerCtx): number {
@@ -292,7 +309,9 @@ function applyResults(state: AppState, action: Action, ctx: ReducerCtx): AppStat
   if (action.type === 'run-result') return { ...state, sub: null };
   if (action.type === 'updates-result') return applyUpdatesResult(state, action);
   if (action.type === 'mcp-result' && action.scope === 'main') return applyMcpResultMain(state, action);
-  if (action.type === 'mcp-live-result' && action.scope === 'main') return applyMcpLiveMain(state, action);
+  // Граница списка сдвигается вместе с живым отчётом: без этого курсор остаётся за последней
+  // строкой (кнопкой), когда отчёт стал короче.
+  if (action.type === 'mcp-live-result' && action.scope === 'main') return clampMcpSelected(applyMcpLiveMain(state, action));
   if (action.type === 'trash-result') return applyTrashResult(state, action, ctx);
   if (action.type === 'create-open') {
     if (state.sub !== null || state.tab !== 'envs') return state;
@@ -341,8 +360,8 @@ function applyMcpResultMain(
 ): AppState {
   if (state.mcp === null) return state;
   const servers = action.list ?? state.catalog.mcp;
-  const len = listLength('mcp', 0, 0, servers.length);
-  return { ...state, catalog: { ...state.catalog, mcp: servers }, mcp: null, selected: Math.max(0, Math.min(state.selected, len - 1)) };
+  const next = { ...state, catalog: { ...state.catalog, mcp: servers }, mcp: null };
+  return clampMcpSelected(next);
 }
 
 function applyExtResult(state: AppState, action: Action, ctx: ReducerCtx): AppState | null {
@@ -448,7 +467,9 @@ function enterExtensions(state: AppState): AppState {
 }
 
 function enterMcp(state: AppState): AppState {
-  const n = state.catalog.mcp.length;
+  // Граница кнопки — из нарисованного union-списка: иначе живая строка вне `mcp.json` сдвигает
+  // её, и Enter по живой строке открывает форму добавления вместо инфо-панели.
+  const n = mergeLive(state.catalog.mcp, state.mcpLive).length;
   if (state.selected < n) return state; // server — selection only (info panel)
   return { ...state, mcp: freshMcpTab({ view: 'add', form: freshMcpForm() }) };
 }
