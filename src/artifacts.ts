@@ -98,10 +98,20 @@ export function artifactFilePath(agentDir: string, root: ArtifactRoot, item: str
 
 /**
  * Подмножество `minimatch`, которым pi сравнивает `!pattern`: `**` (набор сегментов),
- * `*` и `?` (внутри сегмента), `[abc]`/`[!abc]` и `{a,b}`. Остальные символы — литералы.
- * Как у minimatch, маска не попадает по сегменту, начинающемуся с `.` (hidden-файлы).
- * Сверено перебором с `minimatch` из установленного pi 1.7.0.
+ * `*` и `?` (внутри сегмента), `[abc]`/`[!abc]`, `{a,b}` и `\`-экранирование литерала.
+ * Остальные символы — литералы. Как у minimatch, маска не попадает по сегменту,
+ * начинающемуся с `.` (hidden-файлы).
+ * Совпадение с `minimatch` pi 1.7.0 зафиксировано golden-таблицей `test/glob-golden.ts`
+ * (значения получены одноразово из `minimatch` этого релиза, рантайм-зависимости нет).
+ * Синтаксис, которого подмножество НЕ разбирает (extglob-группы `?(`, `*(`, `+(`, `@(`, `!(`),
+ * распознаётся `globSupported` и не трактуется как совпадение: pi-env не имеет права
+ * утверждать видимость по маске, которую не умеет читать.
  */
+
+/** Синтаксис glob'а, который наше подмножество не разбирает (extglob умеет только minimatch). */
+export function globSupported(pattern: string): boolean {
+  return !/[?*+@!]\(/.test(pattern);
+}
 const HSEG = '(?!\\.)[^/]+';   // сегмент, который маска обязана уважать: без ведущей точки (dot:false)
 
 export function globToRegExp(pattern: string): RegExp {
@@ -132,6 +142,13 @@ function segmentBodyToRegExp(seg: string): string {
   let out = '';
   for (let i = 0; i < seg.length; i++) {
     const c = seg[i]!;
+    if (c === '\\') {
+      // `\x` — литерал `x` (как у minimatch): `skills/\*` ищет файл с настоящей звёздочкой
+      const next = seg[i + 1];
+      if (next !== undefined) { out += next.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); i++; }
+      else out += '\\\\';
+      continue;
+    }
     if (c === '*') out += '[^/]*';
     else if (c === '?') out += '[^/]';
     else if (c === '{') {
@@ -159,6 +176,9 @@ function segmentBodyToRegExp(seg: string): string {
  */
 export function matchesGlob(target: string, filePath: string, baseDir: string): boolean {
   const normalized = toPosix(target.replace(/^\.\/?/, ''));
+  // Неразобранную маску считаем НЕСОВПАВШЕЙ: pi-env тогда дописывает `-` и `+` по обычным
+  // правилам, то есть не полагается на снятие, которого не понимает.
+  if (!globSupported(normalized)) return false;
   const re = globToRegExp(normalized);
   const rel = toPosix(relative(baseDir, filePath));
   const name = basename(filePath);
@@ -214,11 +234,16 @@ export function compositionOf(
 ): string[] {
   const hidden = (item: string): boolean =>
     entries.some((e) => { const p = parseEntry(e); return p.kind === 'exclude' && matchesGlobItem(p.target, root, item); });
+  // Маска, которую pi-env не читает (extglob): полагаться на её снятие нельзя. Неотмеченный
+  // предмет получает `-` (иначе видимым станет тот, которого маска НЕ задевает),
+  // отмеченный получает `+` (pi применяет force-include после исключений, и для незадетого
+  // предмета эта запись пуста).
+  const opaque = entries.some((e) => { const p = parseEntry(e); return p.kind === 'exclude' && !globSupported(p.target); });
   const out: string[] = [];
   for (const item of items) {
     const off = disableEntry(root, item);
     if (selected.has(item) || selected.has(itemTopLevel(item))) {
-      if (hidden(item)) out.push(`+${artifactRel(root, item)}`);
+      if (hidden(item) || opaque) out.push(`+${artifactRel(root, item)}`);
       continue;
     }
     if (!hidden(item)) out.push(off);   // `!glob` пользователя его уже снимает, дублировать нечем
@@ -241,7 +266,9 @@ export function entryCandidates(root: ArtifactRoot, item: string): string[] {
 
 /** Совпадение `!pattern` с предметом по относительным путям (тот же набор, что у pi). */
 export function matchesGlobItem(target: string, root: ArtifactRoot, item: string): boolean {
-  const re = globToRegExp(toPosix(target.replace(/^\.\/?/, '')));
+  const normalized = toPosix(target.replace(/^\.\/?/, ''));
+  if (!globSupported(normalized)) return false;   // неразборчивую маску не считаем совпадением
+  const re = globToRegExp(normalized);
   return entryCandidates(root, item).some((c) => re.test(c));
 }
 

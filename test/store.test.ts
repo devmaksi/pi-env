@@ -10,7 +10,8 @@ import {
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
-  ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneRootSnapshots, storeRootConflicts, storeRootSnapshotName,
+  ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneRootSnapshots, renameStoreRootSnapshots,
+  storeRootConflicts, storeRootSnapshotName,
 } from '../src/store.js';
 import { t } from '../src/i18n.js';
 
@@ -786,4 +787,33 @@ test('mergeRootContents: разрешённые снимки уходят и п�
   assert.deepEqual(snaps(), [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', 'e9', n)),
     'разрешённые копии за окном убраны без нового конфликта');
   assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/k3', 'skills/k4', 'skills/k5', 'skills/k6', 'skills/k7']);
+});
+
+test('renameStoreRootSnapshots: переименование переносит снимки окружения и только их', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+  for (const name of ['skills.from-e1-1000', 'npm.from-e1-2000', 'skills.from-e1-2-3000', 'skills.from-e10-4000']) {
+    mkdirSync(join(store, name, 'dup'), { recursive: true });
+    writeFileSync(join(store, name, 'dup', 'SKILL.md'), name);
+  }
+  renameStoreRootSnapshots(store, 'e1', 'prod');
+  const left = readdirSync(store).filter((n) => n.includes('.from-')).sort();
+  assert.deepEqual(left, ['npm.from-prod-2000', 'skills.from-e1-2-3000', 'skills.from-e10-4000', 'skills.from-prod-1000'],
+    'снимки e1 переехали, снимки e1-2 и e10 целы: ' + JSON.stringify(left));
+  assert.deepEqual(storeRootConflicts(store, 'prod'), ['skills/dup'], 'конфликт остался под новым именем');
+  assert.deepEqual(storeRootConflicts(store, 'e1'), []);
+});
+
+test('renameStoreRootSnapshots: занятое имя снимка не стирает хронику другого окружения', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills.from-e1-1000', 'dup', 'SKILL.md'), 'копия e1');
+  mkdirSync(join(store, 'skills.from-e2-1000', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills.from-e2-1000', 'dup', 'SKILL.md'), 'копия e2');
+  renameStoreRootSnapshots(store, 'e1', 'e2');   // имя занято: хроника e2 не перезаписывается
+  assert.equal(readFileSync(join(store, 'skills.from-e2-1000', 'dup', 'SKILL.md'), 'utf8'), 'копия e2');
+  assert.ok(existsSync(join(store, 'skills.from-e1-1000')), 'копия e1 остаётся под старым именем');
+  assert.deepEqual(storeRootConflicts(store, 'e2'), ['skills/dup']);
 });

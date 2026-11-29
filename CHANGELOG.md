@@ -171,9 +171,27 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   branch already wrote under a mangled name stay inert: they mark nothing, are never pruned and touch
   no other environment. Pruning also runs on every merge instead of only after a conflict, otherwise
   history whose conflicts were resolved waited for the next occupied name to disappear.
+- **`agents/` is shared as a folder and no longer pretends to have a composition.** pi's
+  `RESOURCE_TYPES` are `extensions`, `skills`, `prompts` and `themes`: it never reads `<agent>/agents`
+  and never applies `settings.agents`. Running `DefaultPackageManager.resolve()` from pi 1.7.0 on a
+  fixture holding `agents/sub/` and `agents/loose.md` with the entries `-agents/sub` and
+  `-agents/loose.md` returned nothing from `agents/` and changed nothing, while `-skills/alpha` did
+  take effect. The folder is still shared as a whole - link, per-name merge, snapshot and `⚠` for an
+  occupied name - but pi-env writes no composition entries for it, and the environment info panel
+  says the folder is shared wholesale (`envs.artifacts.agents`).
+- **Renaming an environment keeps its conflict history.** The store snapshots are renamed together
+  with the directory (`renameStoreRootSnapshots`). Before, renaming dropped the `⚠` of a live
+  conflict, left the copies unowned and hid them from pruning.
+- **The glob boundary is stated where it is enforced.** The supported subset - `**`, `*`, `?`,
+  `{a,b}`, `[abc]` and `\`-escaped literals - is pinned by a golden table of
+  pattern/path/expected rows captured once from the `minimatch` of pi 1.7.0 (`test/glob-golden.ts`,
+  no runtime dependency). extglob groups (`?(`, `*(`, `+(`, `@(`, `!(`) are detected by
+  `globSupported` and never reported as a match, and an exclusion pi-env cannot read is never relied
+  upon: an unmarked item still gets its `-`, a marked one gets `+`.
 - Tests: `test/artifacts.test.ts` (entry parsing, pi's matching semantics, item detection per root,
   `compositionOf`, ordinary `+path` entries are preserved, `!` globs and the `!` → `+` → `-`
-  precedence, the glob matcher compared with Pi's `minimatch` case by case), `test/store.test.ts`
+  precedence, `globSupported` and escaped literals), `test/glob-golden.ts` (the `minimatch` golden
+  table), `test/store.test.ts`
   (seven roots on enable/repair/disable, `mergeRootContents` conflict and snapshot,
   `storeRootConflicts` including the freed-name case, `pruneRootSnapshots`),
   `test/create.test.ts` (a linked environment writes entries instead of files, `updateEnvironmentAt`
@@ -181,7 +199,9 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   (a real `run()`: seven roots linked, visibility preserved by entries, a busy name goes to the
   snapshot with a status line and `⚠`, saving a linked form deletes nothing shared, completing a
   partial link changes nothing, the user's `!` and `+` entries survive enabling and saving and a
-  glob-hidden item stays hidden), `test/environments.test.ts` (the conflict marker disappears once
+  glob-hidden item stays hidden, renaming an environment keeps the conflict marker and moves the
+  snapshots, `agents/` is shared without composition entries), `test/environments.test.ts` (the
+  conflict marker disappears once
   the name is freed), and the PTY regression now checks all seven roots plus the main
   agent's disable entries (83 checks).
 

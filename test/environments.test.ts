@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
   allRootsLinked, conflictSources, foreignSources, hasBrokenRoot, linkedArtifactRoots, scan, withMain,
   realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment,
 } from '../src/environments.js';
-import { rewritePackages } from '../src/store.js';
+import { renameStoreRootSnapshots, rewritePackages } from '../src/store.js';
 import { patchSettings } from '../src/create.js';
 import { symlinkSync } from 'node:fs';
 
@@ -556,6 +556,26 @@ test('scan: конфликт артефакта помечен, пока имя 
     assert.deepEqual(of(), ['skills/dup'], 'копия в снимке, имя занято чужим файлом');
     rmSync(join(store, 'skills', 'dup'), { recursive: true, force: true });   // конфликт разрешили
     assert.deepEqual(of(), [], 'снимок остался, но метки нет: имя свободно');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scan: после переименования снимков `⚠` конфликта остаётся на окружении', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
+  try {
+    const store = join(dir, '.store');
+    mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+    writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+    mkdirSync(join(store, 'skills.from-e1-1000', 'dup'), { recursive: true });
+    mkdirSync(join(dir, 'e1'));
+    writeFileSync(join(dir, 'e1', 'settings.json'), '{}');
+    symlinkSync(join(store, 'skills'), join(dir, 'e1', 'skills'));
+    renameStoreRootSnapshots(store, 'e1', 'e1-renamed');
+    renameSync(join(dir, 'e1'), join(dir, 'e1-renamed'));
+    const e = (scan(dir, store) ?? []).find((x) => x.name === 'e1-renamed');
+    assert.ok(e, 'окружение видно под новым именем');
+    assert.deepEqual(e.details.artifactConflicts, ['skills/dup'], 'метка конфликта не теряется при переименовании');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

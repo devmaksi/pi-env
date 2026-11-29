@@ -59,6 +59,21 @@ export const PACKAGE_ROOTS: readonly StoreRoot[] = ['npm', 'git'];
 export type ArtifactRoot = Exclude<StoreRoot, 'npm' | 'git'>;
 export const ARTIFACT_ROOTS: readonly ArtifactRoot[] = ['extensions', 'skills', 'prompts', 'themes', 'agents'];
 
+/**
+ * Артефактные корни, чей СОСТАВ pi читает записями `settings.<корень>`: `RESOURCE_TYPES` pi
+ * 1.6.1 и 1.7.0 — `extensions`, `skills`, `prompts`, `themes` (там же и `getTargetMap`, который
+ * на любой другой тип бросает ошибку). `agents/` в этом списке нет: pi каталог `<agent>/agents`
+ * не читает и `settings.agents` не применяет, поэтому `agents/` делится каталогом целиком
+ * (симлинк, слияние по именам, снимки и `⚠` конфликта — всё как у остальных), а состав
+ * записями не обещается: писать `-agents/<предмет>` означало бы рисовать управление, которого нет.
+ */
+export const COMPOSED_ROOTS: readonly ArtifactRoot[] = ['extensions', 'skills', 'prompts', 'themes'];
+
+/** Корень, чей состав задают записями `settings.<корень>` (у `agents/` состава нет). */
+export function isComposedRoot(root: StoreRoot): root is ArtifactRoot {
+  return (COMPOSED_ROOTS as readonly StoreRoot[]).includes(root);
+}
+
 /** Реестр пакетов хранилища: `settings.json` каталога агента, которым является хранилище. */
 export function storeSettingsFile(storeDir: string): string {
   return join(storeDir, 'settings.json');
@@ -314,6 +329,29 @@ function storeSnapshots(storeDir: string): Snapshot[] {
 function rootSnapshots(storeDir: string, root: StoreRoot, envName: string): Snapshot[] {
   const env = storeEnvPart(envName);
   return storeSnapshots(storeDir).filter((s) => s.root === root && s.envName === env);
+}
+
+/**
+ * Переименование окружения переносит его снимки: `<корень>.from-<старое>-<мс>` →
+ * `<корень>.from-<новое>-<мс>`. Без этого хроника конфликта остаётся на диске, а `⚠`
+ * исчезает: и отметка, и пунинг ищут снимки по имени окружения, то есть переименование
+ * молча превращало копии в бесхозные и снимало метку с живого конфликта.
+ * Занятое имя снимка (у нового имени уже есть снимок тех же мс) — копия остаётся под старым
+ * именем: переезд одного окружения не имеет права стирать хронику другого.
+ */
+export function renameStoreRootSnapshots(storeDir: string, fromName: string, toName: string): void {
+  if (fromName === toName) return;
+  const from = storeEnvPart(fromName);
+  for (const snap of storeSnapshots(storeDir)) {
+    if (snap.envName !== from) continue;
+    const name = storeRootSnapshotName(snap.root, toName, snap.at);
+    if (name === snap.name) continue;
+    try {
+      renameSync(join(storeDir, snap.name), join(storeDir, name));
+    } catch {
+      // копия остаётся под старым именем: хуже метки нет, а ломать чужую хронику нельзя
+    }
+  }
 }
 
 /**

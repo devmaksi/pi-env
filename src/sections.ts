@@ -385,6 +385,11 @@ function pushArtifactRoots(d: Environment['details'], right: string[], ctx: Ctx)
   if (roots.length === 0) return;
   right.push(t(ctx.lang, 'envs.artifacts', { v: t(ctx.lang, 'envs.artifacts-store') }));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'envs.artifacts.list', { v: roots.join(', ') }) + c(ANSI.reset, ctx.useColor));
+  // `agents/` — исключение: pi читает состав только у четырёх корней, поэтому этот делится
+  // каталогом целиком, и снять в нём отдельный предмет нельзя.
+  if (roots.includes('agents')) {
+    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'envs.artifacts.agents') + c(ANSI.reset, ctx.useColor));
+  }
 }
 
 /** Секция детализации: счётчик + до MAX_DETAIL_ITEMS позиций, дальше «+N ещё». */

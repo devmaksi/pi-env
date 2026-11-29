@@ -9,7 +9,7 @@ import {
 import {
   archiveEnvModelsIntoStore, enableModelsStorage, restoreFromStoreSnapshot, unlinkModels,
   disableStoreRoots, enableStoreRoots, envRootDir, snapshotStoreManifest, STORE_ROOTS,
-  ARTIFACT_ROOTS, isArtifactRoot, mergeStoreRegistry, mergeRootContents, rootLinkState, storePackagesRoot,
+  ARTIFACT_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot, mergeStoreRegistry, mergeRootContents, rootLinkState, storePackagesRoot,
   storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
 import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
@@ -599,6 +599,10 @@ function applyArtifactMarks(
   const patch: Record<string, unknown> = {};
   const unset: string[] = [];
   for (const root of targets) {
+    // У `agents/` состава нет: pi 1.6.1/1.7.0 не читает `<agent>/agents` и `settings.agents`
+    // (RESOURCE_TYPES = extensions, skills, prompts, themes), поэтому писать ему `-`-записи —
+    // рисовать управление, которого нет. Каталог делится целиком, конфликт имени виден через `⚠`.
+    if (!isComposedRoot(root)) continue;
     if (rootLinkState(dir, store, root) !== 'linked') continue;
     const items = artifactItems(join(store, root), root);
     const settings = settingsListOf(dir, root);
@@ -638,7 +642,7 @@ function markAddedForOthers(
 ): void {
   for (const other of others) {
     const patch: Record<string, unknown> = {};
-    for (const root of ARTIFACT_ROOTS) {
+    for (const root of COMPOSED_ROOTS) {
       if (rootLinkState(other, store, root) !== 'linked') continue;
       if ((added[root] ?? []).length === 0) continue;
       const entries = settingsListOf(other, root);

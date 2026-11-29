@@ -143,6 +143,7 @@
   "envs.artifacts": "Artifacts: {v}",
   "envs.artifacts-store": "from the store",
   "envs.artifacts.list": "shared roots: {v}",
+  "envs.artifacts.agents": "agents/ — shared as a whole folder: pi ignores its composition",
   "envs.problem.models": "the model catalog store link is broken",
   "envs.problem.store": "Store link is broken: {v}",
   "envs.problem.missing": "Not in the package registry: {v}",

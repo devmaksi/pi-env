@@ -879,3 +879,42 @@ test('сквозной: предмет, снятый пользовательс�
   assert.ok(!skills.includes('+skills/private/inner'), 'включение не открыло снятое глобом');
   assert.ok(skills.includes('-skills/main-a') && skills.includes('-skills/main-b'), 'чужое снято');
 });
+
+test('сквозной: переименование окружения сохраняет метку конфликта и переносит снимки', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  file(join(rt, 'e1', 'skills', 'own-a', 'SKILL.md'), 'другой текст');
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  await driveAt(rt, ENABLE, agent);                       // e0 уезжает в хранилище: имя own-a занято
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const store = join(rt, '.store');
+  assert.ok(readdirSync(store).some((n) => n.startsWith('skills.from-e1-')), 'снимок конфликта e1 создан');
+
+  // E на e1, дописать символ в имени, «Сохранить» (строка 8)
+  const saved = await driveAt(rt, ['down', 'down', 'e', 'z', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  assert.ok(saved.painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e1z') }))),
+    saved.painted.join('\n').slice(-500));
+  const snaps = readdirSync(store).filter((n) => n.startsWith('skills.from-'));
+  assert.ok(snaps.some((n) => n.startsWith('skills.from-e1z-')), `снимки переехали: ${JSON.stringify(snaps)}`);
+  assert.ok(!snaps.some((n) => n.startsWith('skills.from-e1-')), `старых имён не осталось: ${JSON.stringify(snaps)}`);
+
+  const { painted } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);   // строка e1z → инфо-панель
+  const head = t('ru', 'envs.problem.artifact', { v: '' }).replace(/:\s*$/, '');
+  assert.ok(painted.some((f) => f.includes(head) && f.includes('skills/own-a')),
+    `⚠ конфликта обязан остаться после переименования: ${painted.join('\n').slice(-500)}`);
+});
+
+test('сквозной: agents/ делится каталогом целиком, записей состава pi-env не пишет', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  file(join(rt, 'e0', 'agents', 'sub.md'), 'e0');
+  file(join(rt, 'e1', 'agents', 'sub.md'), 'e1');          // то же имя предмета → конфликт
+  await driveAt(rt, ENABLE, agent);
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const store = join(rt, '.store');
+  assert.equal(readlinkSync(join(rt, 'e1', 'agents')), join(store, 'agents'), 'agents/ — симлинк хранилища');
+  assert.ok(existsSync(join(store, 'agents', 'sub.md')), 'файл общий');
+  assert.ok(readdirSync(store).some((n) => n.startsWith('agents.from-e1-')), 'проигравшая копия — в снимке');
+  // pi 1.6.1/1.7.0 не читает <agent>/agents и settings.agents: писать состав — рисовать управление,
+  // которого нет, поэтому записей корня у окружения и основного агента быть не должно
+  assert.equal(JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8')).agents, undefined);
+  assert.equal(JSON.parse(readFileSync(join(agent, 'settings.json'), 'utf8')).agents, undefined);
+});

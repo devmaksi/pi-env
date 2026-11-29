@@ -143,6 +143,7 @@
   "envs.artifacts": "Артефакты: {v}",
   "envs.artifacts-store": "из хранилища",
   "envs.artifacts.list": "общие корни: {v}",
+  "envs.artifacts.agents": "agents/ — общий каталог целиком: pi не читает его состав",
   "envs.problem.models": "связь каталога моделей с хранилищем потеряна",
   "envs.problem.store": "связь с хранилищем оборвана: {v}",
   "envs.problem.missing": "нет в реестре хранилища: {v}",

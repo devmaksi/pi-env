@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addEntry, artifactFilePath, artifactItems, artifactRel, compositionOf, coversItem, disableEntry,
-  globToRegExp, itemDisabled, itemEnabled, itemTopLevel, matchesExact, outsideEntries, parseEntry, setItemMark,
+  globSupported, globToRegExp, itemDisabled, itemEnabled, itemTopLevel, matchesExact, matchesGlob, matchesGlobItem,
+  outsideEntries, parseEntry, setItemMark,
 } from '../src/artifacts.js';
+import { EXTGLOB, GOLDEN } from './glob-golden.js';
 
 const dirs: string[] = [];
 function tmpDir(): string {
@@ -197,4 +199,53 @@ test('glob → регулярка: `**`, `*`, `?`, `{a,b}`, `[ab]` — как у
 test('compositionOf: отмеченный предмет, снятый пользовательским `!glob`, получает `+`', () => {
   const entries = compositionOf('skills', ['own-a', 'private/inner'], new Set(['own-a', 'private']), ['!skills/private/**']);
   assert.deepEqual(entries, ['+skills/private/inner'], 'force-include перебивает glob (порядок pi)');
+});
+
+test('golden-таблица: наше подмножество совпадает с `minimatch` pi 1.7.0 по всем строкам', () => {
+  assert.ok(GOLDEN.length > 40, 'таблица обязана быть содержательной');
+  assert.ok(GOLDEN.some((c) => !c.expected), 'в таблице обязаны быть и отрицательные строки');
+  for (const c of GOLDEN) {
+    assert.ok(globSupported(c.pattern), `классификация маски ${c.pattern}`);
+    assert.equal(globToRegExp(c.pattern).test(c.path), c.expected, `${c.pattern} vs ${c.path}`);
+  }
+});
+
+test('экранирование `\\*`: маска ищет литерал, а не wildcard', () => {
+  assert.equal(globToRegExp('skills/\\*').test('skills/*'), true, 'файл по имени `*`');
+  assert.equal(globToRegExp('skills/\\*').test('skills/alpha'), false, 'звёздочка не wildcard');
+  assert.equal(globToRegExp('skills/a\\*b').test('skills/a*b'), true);
+  assert.equal(globToRegExp('skills/a\\*b').test('skills/ab'), false);
+});
+
+test('globSupported: extglob (`?(`, `*(`, `+(`, `@(`, `!(`) нашим подмножеством не читается', () => {
+  for (const p of ['skills/@(alpha|beta)', 'skills/!(beta)', 'skills/?(alpha)', 'skills/+(alpha)', 'skills/*(alpha)']) {
+    assert.equal(globSupported(p), false, p);
+  }
+  for (const c of EXTGLOB) {
+    assert.equal(globSupported(c.pattern), false, c.pattern);
+    // совпадения по неразобранной маске pi-env не утверждает: иначе он писал бы, что предмет
+    // снят пользователем, хотя маски его не прочитал
+    assert.equal(matchesGlobItem(c.pattern, 'skills', c.path.replace(/^skills\//, '')), false, `${c.pattern} vs ${c.path}`);
+  }
+  // группа не обязана совпадать с предметом, чьё имя буквально похоже на группу: pi по маске
+  // `@(alpha|beta)` снимает `alpha` и `beta`, а не файл с именем `@(alpha|beta)`
+  assert.equal(matchesGlobItem('skills/@(alpha|beta)', 'skills', '@(alpha|beta)'), false);
+  const dir = tmpDir();
+  const file = join(dir, 'skills', '@(alpha|beta)', 'SKILL.md');
+  mkdirSync(join(dir, 'skills', '@(alpha|beta)'), { recursive: true });
+  writeFileSync(file, 'x');
+  assert.equal(matchesGlob('skills/@(alpha|beta)', file, dir), false, 'маска-группа не матчит литерал-группу');
+});
+
+test('неразборчивый `!glob`: предмет не считается снятым, но `-` и `+` пишутся без доверки к маске', () => {
+  // предмет остаётся «включённым» по нашему разбору: pi может скрывать его своей маской,
+  // и молча полагаться на неё pi-env не вправе
+  assert.equal(itemEnabled(['!skills/!(beta)'], 'skills', 'alpha', tmpDir()), true);
+  // неотмеченный предмет получает `-` (если маска его не задевает, без записи он стал бы общим)
+  assert.deepEqual(compositionOf('skills', ['alpha', 'own-a'], new Set(['alpha']), ['!skills/!(beta)']),
+    ['+skills/alpha', '-skills/own-a'], 'отмеченный — `+`, неотмеченный — `-`');
+  // отмеченный получает `+`: pi применяет force-include после исключений, а для незадетого
+  // предмета запись пуста
+  assert.deepEqual(compositionOf('skills', ['alpha', 'own-a'], new Set(['alpha', 'own-a']), ['!skills/!(beta)']),
+    ['+skills/alpha', '+skills/own-a'], 'каждому отмеченному — `+`: на снятие неразобранной маски полагаться нельзя');
 });

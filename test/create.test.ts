@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { validateName, createEnvironment, readSettings, updateEnvironment, updateEnvironmentAt, cloneEnvironment } from '../src/create.js';
 import { t } from '../src/i18n.js';
 import { listSkills } from '../src/catalog.js';
+import { storeRootConflicts } from '../src/store.js';
 
 function tmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'pi-env-create-'));
@@ -820,4 +821,22 @@ test('updateEnvironmentAt на связанном окружении: отмет
   const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
   assert.equal(raw.skills, undefined, 'снимать нечего — ключ убирается (автообход включает всё общее)');
   assert.deepEqual(raw.themes, ['-themes/x.json'], 'список корня, который форма не правит, сохранён как есть');
+});
+
+test('updateEnvironment: переименование переносит снимки конфликтов из хранилища', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  mkdirSync(join(root, 'old'), { recursive: true });
+  writeFileSync(join(root, 'old', 'settings.json'), '{}');
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+  mkdirSync(join(store, 'skills.from-old-1000', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills.from-old-1000', 'dup', 'SKILL.md'), 'копия old');
+
+  const res = updateEnvironment(root, 'old', { name: 'new' }, { allTools: [], allSkills: [] }, 'ru', store);
+  assert.equal(res.ok, true, res.error);
+  assert.ok(existsSync(join(store, 'skills.from-new-1000')), 'снимок переехал под новое имя');
+  assert.equal(existsSync(join(store, 'skills.from-old-1000')), false);
+  assert.deepEqual(storeRootConflicts(store, 'new'), ['skills/dup'], 'конфликт виден после переименования');
+  assert.deepEqual(storeRootConflicts(store, 'old'), []);
 });

@@ -4,7 +4,7 @@ import { uniqueName, type SkillItem, type ToolItem } from './catalog.js';
 import { t } from './i18n.js';
 import { writeMcpFile, type McpServer } from './mcp.js';
 import { artifactItems, compositionOf, coversItem, outsideEntries } from './artifacts.js';
-import { ARTIFACT_ROOTS, enableStoreRoots, linkModels, STORE_ROOTS, type StoreRoot } from './store.js';
+import { COMPOSED_ROOTS, enableStoreRoots, linkModels, renameStoreRootSnapshots, STORE_ROOTS, type StoreRoot } from './store.js';
 import { copyRecursive } from './fscopy.js';
 
 export interface CreateRequest {
@@ -119,7 +119,8 @@ export function createEnvironment(
       extensions: new Set((req.tools ?? []).map((t) => basename(t.path))),
       skills: new Set((req.skills ?? []).map(envSkillDirName)),
     };
-    for (const root of ARTIFACT_ROOTS) {
+    // Только корни с составом: у `agents/` его нет (pi не читает `settings.agents`).
+    for (const root of COMPOSED_ROOTS) {
       const items = artifactItems(join(storeDir, root), root);
       const selected = marks[root as 'extensions' | 'skills'] ?? new Set<string>();
       const entries = compositionOf(root, items, selected);
@@ -238,6 +239,10 @@ export function updateEnvironmentAt(
     } catch {
       return { ok: false, error: t(lang, 'err.rename', { name: req.name }) };
     }
+    // Снимки копий корней живут в хранилище и поименованы окружением: их имена переносятся
+    // вместе с каталогом, иначе переименование снимает `⚠` с живого конфликта и делает
+    // хронику бесхозной.
+    if (opts.storeDir !== undefined) renameStoreRootSnapshots(opts.storeDir, basename(sourceDir), req.name);
     envDir = newDir;
   }
   const linked = opts.storeModels === true && opts.storeFile != null;
@@ -314,12 +319,13 @@ export function updateEnvironment(
   req: CreateRequest,
   ctx: UpdateContext,
   lang: string = 'ru',
+  storeDir?: string,
 ): CreateResult {
   return updateEnvironmentAt(
     join(root, oldName),
     req,
     ctx,
-    { rename: true, syncResources: true, modelSource: ctx.agentDir, storeModels: false },
+    { rename: true, syncResources: true, modelSource: ctx.agentDir, storeModels: false, storeDir },
     lang,
   );
 }
