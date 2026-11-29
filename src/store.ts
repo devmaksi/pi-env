@@ -578,17 +578,28 @@ export function mergeRootContents(
 }
 
 /**
- * Есть ли у хранилища файл реестра (`<store>/settings.json`). Это НЕ то же самое, что
- * пустой `storeRegistrySources`: pi оставляет `{"packages": []}` после удаления последнего
- * пакета, и по длине списка вкладка не отличает «реестра нет» от «реестр пуст».
- * Нечитаемый файл считается имеющимся: хранилище подключено, и «реестра нет» было бы неправдой.
+ * Как выглядит файл реестра `<store>/settings.json` на диске. Двух значений тут не хватает:
+ * `statSync` идёт по симлинку, поэтому висячая ссылка (перенесли `<store>`, удалили цель)
+ * выглядела бы как «файла нет», а это другое дело — хранилище подключено, но реестр
+ * не читается. Битый JSON остаётся `present`: это содержимое, а не отсутствие файла
+ * (его диагностика — отдельная задача).
  */
-export function storeRegistryExists(storeDir: string): boolean {
+export type StoreRegistryFile = 'absent' | 'present' | 'broken';
+
+export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
+  const file = storeSettingsFile(storeDir);
   try {
-    return statSync(storeSettingsFile(storeDir)).isFile();
+    if (statSync(file).isFile()) return 'present';
   } catch {
-    return false;
+    /* цели нет: либо висячая ссылка, либо записи нет вовсе */
   }
+  try {
+    // симлинк на несуществующую цель (или на каталог вместо файла)
+    if (lstatSync(file).isSymbolicLink()) return 'broken';
+  } catch {
+    /* записи нет вообще */
+  }
+  return 'absent';
 }
 
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */

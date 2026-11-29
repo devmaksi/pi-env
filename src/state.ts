@@ -4,6 +4,7 @@ import { pkgIdentity, type PackageConflict, type RegistryGap } from './environme
 import { hotkey } from './keys.js';
 import { localeCodes } from './i18n.js';
 import { mergeLive } from './mcp.js';
+import type { StoreRegistryFile } from './store.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { mcpMachine, freshMcpForm, freshMcpTab, applyMcpLiveMain, onRefreshMcp } from './state-mcp.js';
 import { extMachine, freshExt } from './state-ext.js';
@@ -86,12 +87,14 @@ export interface AppState {
    */
   storeRegistry?: string[];
   /**
-   * Есть ли файл реестра `<store>/settings.json`. `false` — реестра нет (вкладка говорит
-   * «хранилище не подключено»); `true` — реестр на месте, и пустой список это «реестр пуст»,
-   * а не «хранилище выключено»: pi оставляет `{"packages": []}` после последнего `pi remove`.
-   * `undefined` — не проверялось (тестовые фикстуры без хранилища), ведёт себя как `false`.
+   * Файл реестра `<store>/settings.json`: `absent` — его нет (вкладка говорит «хранилище не
+   * подключено»), `present` — на месте, и пустой список это «реестр пуст», а не «хранилище
+   * выключено» (pi оставляет `{"packages": []}` после последнего `pi remove`), `broken` —
+   * симлинк на отсутствующую цель: хранилище подключено, реестр не читается.
+   * Поле обязательное: третьего значения вроде `undefined` у него нет, а молчаливый выбор
+   * ветки «не подключено» уже сбивал фикстуры с чужой причиной прохождения.
    */
-  storeRegistryFile?: boolean;
+  storeRegistryFile: StoreRegistryFile;
   /**
    * Есть ли общий пакетный корень `<store>/npm` как каталог. `false` — корень пропал,
    * и «нет файлов» у всех пакетов объясняется одной причиной (вкладка говорит о корне,
@@ -127,11 +130,12 @@ export const LANGUAGE_ROW = 4; // «Язык» — последняя строк
 
 export function initialState(
   catalog: Catalog = emptyCatalog(), storePackages: PkgItem[] = catalog.packages, storeGaps: RegistryGap[] = [],
-  storeRegistry: string[] = [], storeOrphans: string[] = [],
+  storeRegistry: string[] = [], storeOrphans: string[] = [], storeRegistryFile: StoreRegistryFile = 'absent',
 ): AppState {
   return {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    // `absent` — честное значение «по умолчанию»: каталога хранилища, чей реестр не читался, нет
+    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, storeRegistryFile, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   };
 }
 

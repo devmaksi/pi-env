@@ -62,9 +62,16 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   hint to enable it would have been a lie. With neither the registry nor shared roots the old pair
   of strings stays; when the shared package root is gone the tab says “The store has no shared
   package root” with the `R` hint; when both are on disk it says “The store registry is empty:
-  no packages” with “＋ Install”. The
-  list line and its hint come from one helper, and the fact itself is `storeRegistryExists`, which
-  travels to the frame as `AppState.storeRegistryFile` next to `storeNpmRoot`.
+  no packages” with “＋ Install”.
+  The registry file itself is a three-state fact, not a boolean: `storeRegistryFileState` returns
+  `absent` / `present` / `broken`, because `statSync` follows symlinks and a dangling link (the store
+  was moved, the target deleted) looked like “no file at all”. A broken link now gets its own `⚠`
+  line, “The store registry is a broken link”, with the Install hint — `pi install` rewrites
+  `<store>/settings.json` through a dangling link as well (checked on a real file system and on pi
+  1.7.0, which creates `settings.json` with `packages` in an agent directory that had none); corrupt
+  content stays `present`, since that is content, not absence. `AppState.storeRegistryFile` became a
+  required field: an optional boolean let `undefined` silently choose the “not enabled” branch. The
+  list line and its hint come from one helper.
 - **A source conflict is resolved in one action.** A package name declared by different sources used
   to be a permanent `⚠` with no way out: whichever environment updated last silently won, because the
   store registry keeps exactly one declaration per package name. Now the info panel of a conflicting

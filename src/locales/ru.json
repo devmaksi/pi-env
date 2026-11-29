@@ -163,6 +163,7 @@
   "ext.hint.store-off": "Включите хранилище в форме окружения",
   "ext.store.registry-empty": "Реестр хранилища пуст: пакетов нет",
   "ext.store.registry-empty.hint": "＋ Установить — добавить пакет в хранилище",
+  "ext.store.registry-broken": "Реестр хранилища — оборванная ссылка",
   "ext.conflict.title": "Конфликт «{name}»: источник-победитель",
   "ext.conflict.hint": "S — выбрать источник-победитель",
   "ext.conflict.envs": "Этот источник объявили: {v}",

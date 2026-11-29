@@ -706,11 +706,18 @@ function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean 
   // `PI_ENV_STORE`, чистка каталога), и тогда подсказка «включите хранилище» отправляла бы
   // включать уже включённое: при связи `linked` Enter строки «Хранилище» её выключает
   // (`storeEnableIntent`). Объявлений при этом нет ни у кого — `pi install` поставит реестр заново.
-  const storeOn = ctx.state.storeRegistryFile === true || ctx.envs.some((e) => usesPackageStore(e.details));
-  // Ни реестра, ни общих корней (или состояние не читалось — фикстуры без хранилища): лечится формой
+  // `present` — файл на месте; `broken` — симлинк на отсутствующую цель (хранилище подключено,
+  // реестр не читается); `absent` — файла нет, и сам по себе он ничего не подключает.
+  const reg = ctx.state.storeRegistryFile;
+  const storeOn = reg !== 'absent' || ctx.envs.some((e) => usesPackageStore(e.details));
+  // Ни реестра, ни общих корней: хранилище пакетов правда не подключено — лечится формой
   if (!storeOn) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false };
   // Хранилище подключено, а общего каталога пакетов нет: лечится `R` на окружении
   if (ctx.state.storeNpmRoot === false) return { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true };
+  // Объявлений нет, а сам файл реестра — висячая ссылка: «реестр пуст» было бы неправдой.
+  // Подсказка та же, что у пустого реестра: `pi install` пишет `<store>/settings.json` и по
+  // оборванной ссылке тоже (проверено на файловой системе и на настоящем pi 1.7.0).
+  if (reg === 'broken') return { line: 'ext.store.registry-broken', hint: 'ext.store.registry-empty.hint', warn: true };
   // Реестр и корень на месте, объявлений нет: это не поломка, так ставить `⚠` нельзя
   return { line: 'ext.store.registry-empty', hint: 'ext.store.registry-empty.hint', warn: false };
 }

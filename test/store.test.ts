@@ -8,7 +8,7 @@ import {
   snapshotStoreModels, linkModels, unlinkModels, archiveEnvModelsIntoStore, envModelsFile, storeSnapshotName,
   enableModelsStorage, restoreFromStoreSnapshot,
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
-  storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryExists,
+  storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryFileState,
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
@@ -325,19 +325,33 @@ test('storeRegistrySources: packages из реестра, [] если файла
   assert.deepEqual(storeRegistrySources(store), ['npm:pi-zentui', 'git:github.com/obra/superpowers']);
 });
 
-// Пустой список вкладки обязан отличать «реестра нет» от «реестр пуст»: `storeRegistrySources`
-// даёт `[]` в обоих случаях, а pi оставляет `{"packages": []}` после удаления последнего пакета.
-test('storeRegistryExists: файла нет — false; пустой packages и битый JSON — true', () => {
+// Пустой список вкладки обязан отличать «реестра нет» от «реестр пуст», а оборванную ссылку —
+// от обоих: `storeRegistrySources` даёт `[]` во всех этих случаях, а pi оставляет
+// `{"packages": []}` после удаления последнего пакета.
+test('storeRegistryFileState: absent / present / broken (висячая ссылка и ссылка на каталог)', () => {
   const store = tmpDir();
-  assert.equal(storeRegistryExists(join(store, 'nostore')), false, 'каталога хранилища нет');
-  assert.equal(storeRegistryExists(store), false, 'каталог есть, файла реестра нет');
+  assert.equal(storeRegistryFileState(join(store, 'nostore')), 'absent', 'каталога хранилища нет');
+  assert.equal(storeRegistryFileState(store), 'absent', 'каталог есть, файла реестра нет');
   writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: [] }));
-  assert.equal(storeRegistryExists(store), true, 'реестр есть, просто пустой');
+  assert.equal(storeRegistryFileState(store), 'present', 'реестр есть, просто пустой');
   writeFileSync(storeSettingsFile(store), '{ не json');
-  assert.equal(storeRegistryExists(store), true, 'нечитаемый реестр — подключённый, а не отсутствующий');
+  assert.equal(storeRegistryFileState(store), 'present', 'битое содержимое — не отсутствие файла');
+  // рабочая ссылка: хранилище перенесли, файл читается — это `present`, а не поломка
+  unlinkSync(storeSettingsFile(store));
+  writeFileSync(join(store, 'real.json'), JSON.stringify({ packages: [] }));
+  symlinkSync(join(store, 'real.json'), storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryFileState(store), 'present', 'симлинк на существующий файл читается');
+  // висячая ссылка: `statSync` не видит цель, `lstatSync` видит ссылку → не `absent`
+  unlinkSync(storeSettingsFile(store));
+  symlinkSync(join(store, 'gone.json'), storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryFileState(store), 'broken', 'симлинк на отсутствующую цель');
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(join(store, 'dir'), { recursive: true });
+  symlinkSync(join(store, 'dir'), storeSettingsFile(store), 'dir');
+  assert.equal(storeRegistryFileState(store), 'broken', 'симлинк на каталог вместо файла');
   unlinkSync(storeSettingsFile(store));
   mkdirSync(storeSettingsFile(store), { recursive: true });
-  assert.equal(storeRegistryExists(store), false, 'каталог вместо файла — не реестр');
+  assert.equal(storeRegistryFileState(store), 'absent', 'каталог вместо файла — не реестр');
 });
 
 // --- Подрез 2a: включение/выключение пакетных корней ---

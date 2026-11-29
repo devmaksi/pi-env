@@ -14,8 +14,13 @@ const envs = (n: number) => Array.from({ length: n }, (_, i) => `env${i}`);
 test('initialState', () => {
   assert.deepEqual(initialState(), {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], storeRegistryFile: 'absent', create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   });
+  // У состояния файла реестра нет третьего значения вроде `undefined`: значение по умолчанию —
+  // `absent` («реестра нет»), а снимок хранилища задаётся параметром целиком.
+  assert.equal(initialState(emptyCatalog(), [], [], [], [], 'present').storeRegistryFile, 'present');
+  assert.equal(initialState(emptyCatalog(), [], [], [], [], 'broken').storeRegistryFile, 'broken');
+  assert.ok('storeRegistryFile' in initialState(), 'ключ обязан быть в снимке, а не появляться позже');
 });
 
 test('listLength', () => {

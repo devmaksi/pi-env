@@ -82,7 +82,7 @@ test('вкладка «Расширения»: scoped- и unscoped-объявл�
 // удаления последнего пакета (`X` по последнему пакету, чистка осиротевших). Это не
 // «хранилище не подключено»: подсказка «включите хранилище» отправляет включать уже включённое.
 test('пустой реестр при включённом хранилище: «реестр пуст», без подсказки включить', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: true, storeNpmRoot: true };
+  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
   const s = render({ state, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
@@ -92,7 +92,7 @@ test('пустой реестр при включённом хранилище: 
 
 // Реестр на месте, а общего пакетного корня нет: причина — корень, лечит его `R` на окружении.
 test('пустой список без общего пакетного корня: говорит про корень, а не про включение', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: true, storeNpmRoot: false };
+  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: false };
   const s = render({ state, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
   assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
@@ -104,7 +104,7 @@ test('пустой список без общего пакетного корн�
 // а связь окружения останется: форма скажет «общие каталоги», и подсказка «включите
 // хранилище» соврёт — при связи `linked` Enter строки «Хранилище» её выключает.
 test('файла реестра нет, но корни окружения связаны: «реестр пуст», а не «не подключено»', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: false, storeNpmRoot: true };
+  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: true };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
@@ -122,7 +122,7 @@ test('файла реестра нет, но корни окружения св�
 // совет жать `R` на окружении, которого для этого корня и нет. Первой должна быть
 // подключённость, иначе подсказка отправит чинить то, что никогда не включалось.
 test('хранилища нет и общего корня тоже: советует включить, а не чинить корень', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: false, storeNpmRoot: false };
+  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
@@ -134,12 +134,35 @@ test('хранилища нет и общего корня тоже: совет�
 // Порядок решений: связь с хранилищем есть, а общего пакетного корня нет — причина в корне,
 // и лечит её `R` на окружении, даже когда файла реестра тоже нет.
 test('связанные корни без общего каталога: говорит про корень, а не про включение', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: false, storeNpmRoot: false };
+  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
   assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+});
+
+// Симлинк реестра на удалённую цель (перенесли `<store>`, удалили цель): «реестр пуст» было бы
+// неправдой — реестр не читается; «не подключено» — тоже: хранилище на месте. Чинится
+// установкой пакета: `pi install` пишет `<store>/settings.json` и по оборванной ссылке тоже.
+test('реестр хранилища — оборванная ссылка: не «пуст» и не «не подключено»', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Порядок при оборванной ссылке: если общего пакетного корня тоже нет, первой звучит строка
+// про корень — это единственный автоматический ремонт из TUI (`R` на окружении).
+test('оборванная ссылка реестра и нет общего корня: сначала про корень', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken')), s);
 });
 
 // Ни файла реестра, ни окружения с общими корнями — это и есть «хранилище не подключено»,
@@ -156,7 +179,7 @@ test('реестра хранилища нет вовсе: пустой спис
 // Новая строка содержит «＋» (широкий глиф) — граница рамки обязана держаться на обоих
 // предположениях о ширине символа.
 test('пустой реестр включённого хранилища: кадр ровно height строк фиксированной ширины', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: true, storeNpmRoot: true };
+  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
   for (const width of [40, 62, 90]) {
     const s = render({ state, envs: [env('test-ai', [])], width, height: 20, ...base });
     const lines = s.split('\n');

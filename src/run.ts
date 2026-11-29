@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache } from './env-cache.js';
-import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryExists, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -118,7 +118,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     // вкладка, поэтому состояние корня читается вместе со списком. Наличие самого файла реестра
     // читается там же: пустой список без него значит «хранилище не подключено», с ним — «реестр пуст»
     storeNpmRoot: storeRootExists(storeDir, 'npm'),
-    storeRegistryFile: storeRegistryExists(storeDir),
+    storeRegistryFile: storeRegistryFileState(storeDir),
     colorToggle: app.color, recheckUpdates: app.recheckUpdates, recheckMcp: app.recheckMcp, language: lang0,
   };
   let statusMsg: string | null = null;
@@ -295,7 +295,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     state = {
       ...state, catalog, storePackages, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(),
       storeNpmRoot: storeRootExists(storeDir, 'npm'),
-      storeRegistryFile: storeRegistryExists(storeDir),
+      storeRegistryFile: storeRegistryFileState(storeDir),
     };
   }
 

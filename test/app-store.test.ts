@@ -253,6 +253,27 @@ test('сквозной: реестр удалён вручную при живо
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
 });
 
+// Ручная порча хранилища: `<store>/settings.json` — симлинк на удалённую цель. По `statSync`
+// такого файла «нет», и без отдельного состояния вкладка звала бы включить хранилище, которое
+// включено (общий каталог пакетов на месте).
+test('сквозной: реестр хранилища — висячая ссылка: вкладка говорит про ссылку, а не про выключение', async () => {
+  const agent = tmpDir();
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({}));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { p: { models: { m: {} } } } }));
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  mkdirSync(join(rt, '.store', 'npm'), { recursive: true });
+  symlinkSync(join(rt, '.store', 'gone.json'), join(rt, '.store', 'settings.json'));
+  const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+});
+
 test('сквозной прогон: обновление пакета с вкладки идёт в каталог хранилища', async () => {
   const agent = agentWithPackage();
   // TAB — вкладка «Расширения», Enter по первой строке пакета → `pi update <source>`
