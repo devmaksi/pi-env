@@ -197,6 +197,34 @@ test('список расширений: pinned и локальные марке
   assert.ok(s.includes('локальный'));
 });
 
+// Подсказка X обязана печататься только там, где X удаляет (`viewPackages` требует
+// `cursor < sources.length` и пакет, найденный в каталоге).
+test('пакеты формы: на кнопке «Обновить все» подсказки X нет', () => {
+  const s = render({ state: createState({ view: 'packages', cursor: 1 }), envs, width: 100, height: 14, root: '/root', useColor: false, status: null });
+  assert.ok(s.includes('pi update --extensions'), s);          // курсор на кнопке
+  assert.ok(!s.includes(t('ru', 'hint.delete')), s);
+  assert.ok(s.includes(t('ru', 'hint.select')), s);            // остальные подсказки на месте
+  assert.ok(s.includes(t('ru', 'hint.back')), s);
+});
+
+test('пакеты формы (edit): на кнопке «Установить» подсказки X нет', () => {
+  const s = render({ state: editState({ view: 'packages', cursor: 2 }), envs, width: 100, height: 14, root: '/root', useColor: false, status: null });
+  assert.ok(s.includes(t('ru', 'install.title')), s);          // курсор на кнопке «Установить»
+  assert.ok(!s.includes(t('ru', 'hint.delete')), s);
+});
+
+test('пакеты формы (edit): на env-only строке подсказки X нет', () => {
+  const s = render({ state: editState({ view: 'packages', packages: ['npm:env-only'], cursor: 1 }), envs, width: 100, height: 14, root: '/root', useColor: false, status: null });
+  assert.ok(s.includes('> ✓ env-only'), s);                   // курсор на env-only строке
+  assert.ok(s.includes(t('ru', 'pkgs.env-only')), s);          // панель env-only, не панель пакета
+  assert.ok(!s.includes(t('ru', 'hint.delete')), s);
+});
+
+test('пакеты формы: на строке пакета каталога подсказка X есть', () => {
+  const s = render({ state: createState({ view: 'packages' }), envs, width: 100, height: 14, root: '/root', useColor: false, status: null });
+  assert.ok(s.includes(t('ru', 'hint.delete')), s);
+});
+
 test('confirm-remove: вопрос и подсказки', () => {
   const s = render({ state: createState({ view: 'confirm-remove', removing: 'pkg-a' }), envs, width: 62, height: 10, root: '/root', useColor: false, status: null });
   assert.ok(s.includes('Удалить расширение «pkg-a»?'));

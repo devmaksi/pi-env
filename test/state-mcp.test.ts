@@ -263,6 +263,20 @@ test('X на сервере — confirm-remove → removing → результа
   assert.equal(s.mcp, null);
 });
 
+// Имя удаляемого сервера берётся из нарисованного списка (`mergeLive` сортирует по имени и
+// добавляет живые строки вне конфига), а не из порядка mcp.json.
+test('X: имя — из сортированного списка, а не из порядка mcp.json', () => {
+  const swapped: Catalog = { ...catalog, mcp: [mcpServers[1], mcpServers[0]] };   // [fs, docs]
+  const s = reducer({ ...tabState(), catalog: swapped, selected: 0 }, 'x', rc(envs(1)));
+  assert.equal(s.mcp?.removing, 'docs');
+});
+
+test('X на живой строке вне конфига — confirm-remove не открывается', () => {
+  const live = { name: 'project-only', scope: 'global', source: '/p/.pi/mcp.json', enabled: true, exposure: 'codemode', transport: 'npx', state: 'connected' as const, tools: [] };
+  const s = reducer(tabState({ mcpCheck: 'done', mcpLive: { servers: [live], errors: [] }, selected: 2 }), 'x', rc(envs(1)));
+  assert.equal(s.mcp, null);
+});
+
 test('ESC из формы — закрыть вкладку', () => {
   let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
   assert.equal(s.mcp?.view, 'add');

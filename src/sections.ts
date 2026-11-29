@@ -150,7 +150,12 @@ function createPackages(cr: CreateState, ctx: Ctx): Section {
   }
   if (cr.error) right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + cr.error + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.select') + c(ANSI.reset, ctx.useColor));
-  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.delete') + c(ANSI.reset, ctx.useColor));
+  // Подсказка X — только на строке пакета каталога: `viewPackages` требует
+  // `cursor < sources.length` И найденный в каталоге пакет, поэтому на кнопках
+  // «Обновить все»/«Установить» и на env-only строке X ничего не удаляет.
+  if (cur !== undefined) {
+    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.delete') + c(ANSI.reset, ctx.useColor));
+  }
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
   return { left, right, cursorRow: 1 + cr.cursor };
 }
@@ -205,7 +210,11 @@ function createMcp(cr: CreateState, ctx: Ctx): Section {
   if (cr.mcpCheck === 'checking') right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.live.checking') + elapsedSuffix(ctx) + c(ANSI.reset, ctx.useColor));
   if (cr.mcpCheck === 'error') right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.live.error') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.select') + c(ANSI.reset, ctx.useColor));
-  if (cr.mode === 'edit') right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.delete') + c(ANSI.reset, ctx.useColor));
+  // X убирает только запись окружения (`viewMcp`: `cursor < names.length` И `inEnv(name)`),
+  // поэтому на кнопке «＋ Добавить» и на сервере, которого в окружении нет, подсказки нет.
+  if (cr.mode === 'edit' && curName !== undefined && inEnv(curName)) {
+    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.delete') + c(ANSI.reset, ctx.useColor));
+  }
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.hint.refresh') + c(ANSI.reset, ctx.useColor));
   return { left, right, cursorRow: 1 + cr.cursor };
@@ -625,7 +634,11 @@ function mcpList(ctx: Ctx): Section {
   for (const err of state.mcpLive?.errors ?? []) {
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.config.error', { v: err }) + c(ANSI.reset, ctx.useColor));
   }
-  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.delete') + c(ANSI.reset, ctx.useColor));
+  // Подсказка X — только на строке сервера из mcp.json: на кнопке «＋ Добавить» и на живой
+  // строке вне конфига (`onX` требует `entry.config !== null`) удалять нечего.
+  if (cur !== undefined && cur.config !== null) {
+    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.delete') + c(ANSI.reset, ctx.useColor));
+  }
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.hint.refresh') + c(ANSI.reset, ctx.useColor));
   const n = entries.length;
   const sel = state.selected;

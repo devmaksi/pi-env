@@ -3,6 +3,7 @@ import type { Catalog, PkgItem, Provider } from './catalog.js';
 import { pkgIdentity, type PackageConflict, type RegistryGap } from './environments.js';
 import { hotkey } from './keys.js';
 import { localeCodes } from './i18n.js';
+import { mergeLive } from './mcp.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { mcpMachine, freshMcpForm, freshMcpTab, applyMcpLiveMain, onRefreshMcp } from './state-mcp.js';
 import { extMachine, freshExt } from './state-ext.js';
@@ -505,9 +506,13 @@ function onX(state: AppState): AppState {
     }
   }
   if (state.tab === 'mcp') {
-    const n = state.catalog.mcp.length;
-    if (state.selected < n) {
-      return { ...state, mcp: freshMcpTab({ view: 'confirm-remove', removing: state.catalog.mcp[state.selected].name }) };
+    // Индекс — из того же списка, что нарисован (`mergeLive` в `mcpList`): union конфига и
+    // живой проверки отсортирован по имени, поэтому `catalog.mcp[selected]` — это порядок
+    // mcp.json и другой индекс, когда живая строка вне конфига встала раньше по имени.
+    // Живой сервер вне mcp.json удалять нечего → `confirm-remove` не открывается.
+    const entry = mergeLive(state.catalog.mcp, state.mcpLive)[state.selected];
+    if (entry !== undefined && entry.config !== null) {
+      return { ...state, mcp: freshMcpTab({ view: 'confirm-remove', removing: entry.name }) };
     }
   }
   return state;

@@ -101,6 +101,41 @@ test('Вкладка MCP: экраны процесса подсказывают
   assert.ok(!confirm.includes(t('ru', 'hint.kill')));
 });
 
+// Подсказка X — только там, где X удаляет запись mcp.json (`onX` берёт имя из нарисованного
+// списка `mergeLive` и требует, чтобы у строки был конфиг).
+test('Вкладка MCP: на кнопке «＋ Добавить» подсказки X нет', () => {
+  const s = render({ state: mcpState({ selected: 2 }), envs, width: 100, height: 14, ...base });
+  assert.ok(s.includes(t('ru', 'mcp.hint.add')), s);           // курсор на кнопке
+  assert.ok(!s.includes(t('ru', 'hint.delete')), s);
+  assert.ok(s.includes(t('ru', 'mcp.hint.refresh')), s);       // остальные подсказки на месте
+});
+
+test('Вкладка MCP: на живой строке вне конфига подсказки X нет', () => {
+  const extra = { ...fsLive, name: 'project-only' };
+  const s = render({ state: mcpState({ mcpCheck: 'done', mcpLive: { servers: [extra], errors: [] }, selected: 2 }), envs, width: 100, height: 16, ...base });
+  assert.ok(s.includes('project-only'), s);                    // строка списка, не кнопка
+  assert.ok(!s.includes(t('ru', 'mcp.hint.add')), s);
+  assert.ok(!s.includes(t('ru', 'hint.delete')), s);
+});
+
+test('Вкладка MCP: на строке сервера из mcp.json подсказка X есть', () => {
+  const s = render({ state: mcpState({ selected: 0 }), envs, width: 100, height: 14, ...base });
+  assert.ok(s.includes(t('ru', 'hint.delete')), s);
+});
+
+test('Форма окружения: подсказка X — только на записи окружения', () => {
+  // names из `mcpListNames(envMcp, mainMcp)` = ['fs' (в окружении), 'docs' (только main), кнопка]
+  const row = (cursor: number) => render({
+    state: { ...initialState(catalog), sub: 'create' as const, create: { ...freshEdit('dev', {}, catalog, envMcp), view: 'mcp' as const, cursor } },
+    envs, width: 100, height: 16, ...base,
+  });
+  assert.ok(row(0).includes(t('ru', 'hint.delete')), row(0));
+  assert.ok(!row(1).includes(t('ru', 'hint.delete')), row(1));  // сервер из main, не записи окружения
+  assert.ok(row(1).includes(t('ru', 'mcp.in-main')), row(1));
+  assert.ok(!row(2).includes(t('ru', 'hint.delete')), row(2));  // «＋ Добавить»
+  assert.ok(row(2).includes(t('ru', 'mcp.hint.add')), row(2));
+});
+
 test('Форма stdio: строки, caret', () => {
   const form = { ...freshMcpForm(), name: 'fs', caret: 2 };
   const s = render({ state: mcpState({ mcp: { view: 'add', form, removing: null } }), envs, width: 100, height: 16, ...base });
