@@ -142,17 +142,87 @@ test('связанные корни без общего каталога: гов
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
 });
 
-// Симлинк реестра на удалённую цель (перенесли `<store>`, удалили цель): «реестр пуст» было бы
-// неправдой — реестр не читается; «не подключено» — тоже: хранилище на месте. Чинится
-// установкой пакета: `pi install` пишет `<store>/settings.json` и по оборванной ссылке тоже.
-test('реестр хранилища — оборванная ссылка: не «пуст» и не «не подключено»', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true };
+// Реестр не читается (висячая симлинк-ссылка): «реестр пуст» было бы неправдой — объявлений нет
+// потому, что файл не прочесть; «не подключено» — тоже неправда: хранилище на месте.
+// Установка обещается только там, где pi действительно пересоздаст файл по ссылке (каталог цели
+// на месте — это отдельный факт снимка, а не догадка кадра), и цель ссылки показана рядом.
+test('реестр не читается и установка его восстановит: строка, цель ссылки и подсказка установить', () => {
+  const target = '/root/.store/real/settings.json';
+  const state = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target, installRepairs: true },
+  };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.path', { v: target })), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
   assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Каталог цели удалён (переезд `PI_ENV_STORE`): pi install завершается кодом 0 и не пишет ни
+// реестра, ни файлов пакета — подсказка «Установить» здесь была бы ложью, поэтому подсказка
+// про ручную починку, а цель ссылки по-прежнему показана.
+test('реестр не читается и установка не поможет: подсказка про ручную починку, не про установку', () => {
+  const target = '/old/place/settings.json';
+  const state = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target, installRepairs: false },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.path', { v: target })), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Каталог (иная запись-не-файл) на пути `<store>/settings.json`: ни ссылки, ни установки —
+// ссылка на чужой путь была бы выдумкой, подсказка остаётся ручной починкой.
+test('на пути реестра каталог: «не читается», без пути ссылки и без обещания установки', () => {
+  const state = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target: null, installRepairs: false },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.path').split('{')[0]), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+});
+
+// Забытое поле деталей не имеет права оборачиваться обещанием установки: без фактов вкладка
+// выбирает самую осторожную подсказку.
+test('без деталей поломки подсказка осторожная: ручная починка, а не установка', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+});
+
+// Длинная цель ссылки — самый вероятный способ порвать рамку в правой колонке.
+test('нечитаемый реестр с длинной целью ссылки: кадр ровно height строк фиксированной ширины', () => {
+  const target = '/store/' + 'a-b-c/'.repeat(30) + 'settings.json';
+  const state = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target, installRepairs: true },
+  };
+  for (const lang of ['ru', 'en']) {
+    for (const width of [40, 62, 90]) {
+      const s = render({ state: { ...state, language: lang }, envs: [env('dev-supo', [])], width, height: 20, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 20, `${lang} w=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `${lang} 1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `${lang} 2-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(visibleWidth(line) <= width, true, `${lang} w=${width}: ${JSON.stringify(line)}`);
+      }
+    }
+  }
 });
 
 // Порядок при оборванной ссылке: если общего пакетного корня тоже нет, первой звучит строка

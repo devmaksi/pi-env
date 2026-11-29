@@ -63,15 +63,20 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   of strings stays; when the shared package root is gone the tab says “The store has no shared
   package root” with the `R` hint; when both are on disk it says “The store registry is empty:
   no packages” with “＋ Install”.
-  The registry file itself is a three-state fact, not a boolean: `storeRegistryFileState` returns
+  The registry file itself is a fact with states, not a boolean: `storeRegistryFileState` returns
   `absent` / `present` / `broken`, because `statSync` follows symlinks and a dangling link (the store
-  was moved, the target deleted) looked like “no file at all”. A broken link now gets its own `⚠`
-  line, “The store registry is a broken link”, with the Install hint — `pi install` rewrites
-  `<store>/settings.json` through a dangling link as well (checked on a real file system and on pi
-  1.7.0, which creates `settings.json` with `packages` in an agent directory that had none); corrupt
-  content stays `present`, since that is content, not absence. `AppState.storeRegistryFile` became a
-  required field: an optional boolean let `undefined` silently choose the “not enabled” branch. The
-  list line and its hint come from one helper.
+  was moved, the target deleted) — or a directory sitting on that path — looked like “no file at all”.
+  An unreadable registry gets its own `⚠` line, “The store registry cannot be read”, plus the link
+  target in the info panel. What it offers depends on what actually repairs the path: pi recreates
+  `<store>/settings.json` through a dangling link **only when the target's directory exists** — with
+  the target directory gone, pi 1.7.0 exits 0, prints “Installed” and writes neither the registry nor
+  the package files. So the “＋ Install” hint appears only when `storeRegistryBrokenInfo` says
+  `installRepairs`; otherwise the tab says to recreate the file by hand, and a snapshot without those
+  details picks the careful wording too. Corrupt content stays `present` — that is content, not
+  absence. Both `AppState.storeRegistryFile` and `AppState.storeRegistryBroken` are required fields
+  read together (at startup and in `reloadCatalog`): an optional boolean let `undefined` silently
+  choose the “not enabled” branch, and a registry that disappears mid-session now has to move the tab
+  back to “Store is not enabled”. The list line and its hint come from one helper.
 - **A source conflict is resolved in one action.** A package name declared by different sources used
   to be a permanent `⚠` with no way out: whichever environment updated last silently won, because the
   store registry keeps exactly one declaration per package name. Now the info panel of a conflicting

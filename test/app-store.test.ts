@@ -269,8 +269,69 @@ test('сквозной: реестр хранилища — висячая сс�
   const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
   const frames = painted.join('\n');
   assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken'))), frames.slice(-2500));
+  // каталог цели (`<store>`) на месте → pi install действительно пересоздаст реестр по ссылке,
+  // поэтому подсказка установки здесь честна, и цель ссылки показана
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty.hint'))), frames.slice(-2500));
+  // путь правая колонка обрезает по своей ширине, поэтому проверяются метка и характерный кусок цели
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.path', { v: '' })) && f.includes('/.store/gone.json')), frames.slice(-2500));
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+});
+
+// Тот же оборванный реестр, но каталога цели нет: проверено на настоящем pi 1.7.0 — `pi install`
+// завершается кодом 0 с «Installed» и не создаёт ни реестра, ни файлов пакета. Значит подсказка
+// «＋ Установить» здесь была бы ложью: вкладка советует починить путь вручную и показывает цель.
+test('сквозной: реестр — ссылка в отсутствующий каталог: подсказка про ручную починку', async () => {
+  const agent = tmpDir();
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({}));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { p: { models: { m: {} } } } }));
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  mkdirSync(join(rt, '.store', 'npm'), { recursive: true });
+  symlinkSync(join(rt, '.store', 'gone', 'settings.json'), join(rt, '.store', 'settings.json'));
+  const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.hint'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.path', { v: '' })) && f.includes('/.store/gone/settings')), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty.hint'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+});
+
+// Факт о файле реестра обязан перечитываться вместе с каталогом, а не только на старте: иначе
+// после операции, которая убирает <store>/settings.json, вкладка продолжала бы говорить
+// «реестр пуст» про несуществующий реестр. Фейковый `cmd` убирает файл следом за `pi remove` —
+// так же выглядит ручная чистка каталога хранилища или переезд PI_ENV_STORE между командами.
+test('сквозной: файл реестра исчез во время работы — вкладка переходит на «не подключено»', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  const regFile = join(store, 'settings.json');
+  mkdirSync(join(store, 'npm', 'node_modules', 'pi-gone-ext'), { recursive: true });
+  writeFileSync(join(store, 'npm', 'node_modules', 'pi-gone-ext', 'package.json'),
+    JSON.stringify({ name: 'pi-gone-ext', version: '1.0.0' }));
+  writeFileSync(regFile, JSON.stringify({ packages: ['npm:pi-gone-ext'] }));
+  const launches: Launch[] = [];
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    if (args[0] === 'remove') unlinkSync(regFile);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  // TAB — вкладка, X по строке пакета, Enter — подтверждение, ↓×2 — время финалу команды
+  const { painted } = await driveAt(rt, ['tab', 'x', 'enter', 'down', 'down', 'ctrlc'], agent, cmd);
+  const frames = painted.join('\n');
+  assert.equal(launches.filter((l) => piLaunch(l) && l.args[0] === 'remove').length, 1, frames.slice(-2500));
+  assert.ok(!existsSync(regFile), 'реестр обязан исчезнуть в ходе прогона');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
+  // и никакой ветки «реестр пуст»: файла реестра больше нет
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
 });
 

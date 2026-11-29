@@ -9,6 +9,7 @@ import {
   enableModelsStorage, restoreFromStoreSnapshot,
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryFileState,
+  storeRegistryBrokenInfo,
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
@@ -349,9 +350,47 @@ test('storeRegistryFileState: absent / present / broken (висячая ссыл
   mkdirSync(join(store, 'dir'), { recursive: true });
   symlinkSync(join(store, 'dir'), storeSettingsFile(store), 'dir');
   assert.equal(storeRegistryFileState(store), 'broken', 'симлинк на каталог вместо файла');
+  // каталог на пути реестра — это не «реестра нет»: запись по такому пути не работает, то есть
+  // реестр не читается (вкладка не имеет права говорить «реестр пуст»)
   unlinkSync(storeSettingsFile(store));
+  rmSync(join(store, 'dir'), { recursive: true, force: true });
   mkdirSync(storeSettingsFile(store), { recursive: true });
-  assert.equal(storeRegistryFileState(store), 'absent', 'каталог вместо файла — не реестр');
+  assert.equal(storeRegistryFileState(store), 'broken', 'каталог вместо файла — нечитаемый реестр');
+  rmSync(storeSettingsFile(store), { recursive: true, force: true });
+});
+
+// Подсказка вкладки обязана обещать только то, что pi делает. Проверено на настоящем pi 1.7.0:
+// по оборванной ссылке он пересоздаёт реестр, только когда каталог цели на месте; если каталога
+// цели нет — код выхода 0, «Installed» и ноль созданных файлов.
+test('storeRegistryBrokenInfo: цель ссылки и можно ли восстановить реестр установкой', () => {
+  const store = tmpDir();
+  // ссылка на отсутствующий файл в существующем каталоге → установка восстановит реестр
+  mkdirSync(join(store, 'real'), { recursive: true });
+  symlinkSync(join(store, 'real', 'settings.json'), storeSettingsFile(store), 'file');
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'real', 'settings.json'), installRepairs: true });
+  // относительная ссылка разворачивается от каталога хранилища
+  unlinkSync(storeSettingsFile(store));
+  symlinkSync('../outside/settings.json', storeSettingsFile(store), 'file');
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, '..', 'outside', 'settings.json'), installRepairs: false });
+  // каталога цели нет → pi не пишет ничего, обещать установку нельзя
+  unlinkSync(storeSettingsFile(store));
+  symlinkSync(join(store, 'gone', 'settings.json'), storeSettingsFile(store), 'file');
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'gone', 'settings.json'), installRepairs: false });
+  // ссылка на каталог: цель существует, и запись по такому пути не выйдет
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(join(store, 'adir'), { recursive: true });
+  symlinkSync(join(store, 'adir'), storeSettingsFile(store), 'dir');
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'adir'), installRepairs: false });
+  unlinkSync(storeSettingsFile(store));
+  // каталог вместо файла — это не ссылка: цели нет, и установка не лечит
+  mkdirSync(storeSettingsFile(store), { recursive: true });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false });
+  rmSync(storeSettingsFile(store), { recursive: true, force: true });
+  // обычного файла нет вовсе — вопросов к деталям нет
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false });
+  // рабочий файл — тоже без деталей
+  writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: [] }));
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false });
 });
 
 // --- Подрез 2a: включение/выключение пакетных корней ---

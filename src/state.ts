@@ -4,7 +4,7 @@ import { pkgIdentity, type PackageConflict, type RegistryGap } from './environme
 import { hotkey } from './keys.js';
 import { localeCodes } from './i18n.js';
 import { mergeLive } from './mcp.js';
-import type { StoreRegistryFile } from './store.js';
+import type { StoreRegistryBroken, StoreRegistryFile } from './store.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { mcpMachine, freshMcpForm, freshMcpTab, applyMcpLiveMain, onRefreshMcp } from './state-mcp.js';
 import { extMachine, freshExt } from './state-ext.js';
@@ -96,6 +96,13 @@ export interface AppState {
    */
   storeRegistryFile: StoreRegistryFile;
   /**
+   * Подробности, когда `storeRegistryFile === 'broken'`: цель ссылки (или `null`, если на пути
+   * реестра каталог) и может ли `pi install` восстановить файл. `null` — деталей нет (состояние
+   * не `broken` либо снимок не читался): вкладка тогда выбирает самую осторожную подсказку —
+   * ручную починку, а не обещание установки.
+   */
+  storeRegistryBroken: StoreRegistryBroken | null;
+  /**
    * Есть ли общий пакетный корень `<store>/npm` как каталог. `false` — корень пропал,
    * и «нет файлов» у всех пакетов объясняется одной причиной (вкладка говорит о корне,
    * а не сводкой по пакетам). `undefined` — не проверялось (тестовые фикстуры).
@@ -131,11 +138,12 @@ export const LANGUAGE_ROW = 4; // «Язык» — последняя строк
 export function initialState(
   catalog: Catalog = emptyCatalog(), storePackages: PkgItem[] = catalog.packages, storeGaps: RegistryGap[] = [],
   storeRegistry: string[] = [], storeOrphans: string[] = [], storeRegistryFile: StoreRegistryFile = 'absent',
+  storeRegistryBroken: StoreRegistryBroken | null = null,
 ): AppState {
   return {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
     // `absent` — честное значение «по умолчанию»: каталога хранилища, чей реестр не читался, нет
-    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, storeRegistryFile, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, storeRegistryFile, storeRegistryBroken, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   };
 }
 

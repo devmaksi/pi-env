@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache } from './env-cache.js';
-import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -118,7 +118,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     // вкладка, поэтому состояние корня читается вместе со списком. Наличие самого файла реестра
     // читается там же: пустой список без него значит «хранилище не подключено», с ним — «реестр пуст»
     storeNpmRoot: storeRootExists(storeDir, 'npm'),
-    storeRegistryFile: storeRegistryFileState(storeDir),
+    ...registrySnapshot(storeDir),
     colorToggle: app.color, recheckUpdates: app.recheckUpdates, recheckMcp: app.recheckMcp, language: lang0,
   };
   let statusMsg: string | null = null;
@@ -279,6 +279,19 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
    * Перечитывает каталог main-агента (формы, MCP) и реестр общего хранилища
    * (вкладка «Расширения»); при ошибке соответствующий список остаётся старый.
    */
+  /**
+   * Факт о файле реестра одним блоком: состояние и (когда оно `broken`) цель ссылки с ответом,
+   * сможет ли установка восстановить файл. Два поля читаются вместе и обязаны приходить в кадр
+   * вместе: подсказка «＋ Установить» без второго поля обещала бы то, что pi не делает.
+   */
+  function registrySnapshot(storeDir: string) {
+    const fileState = storeRegistryFileState(storeDir);
+    return {
+      storeRegistryFile: fileState,
+      storeRegistryBroken: fileState === 'broken' ? storeRegistryBrokenInfo(storeDir) : null,
+    };
+  }
+
   function reloadCatalog(): void {
     try {
       catalog = loadCatalog(agentDir);
@@ -295,7 +308,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     state = {
       ...state, catalog, storePackages, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(),
       storeNpmRoot: storeRootExists(storeDir, 'npm'),
-      storeRegistryFile: storeRegistryFileState(storeDir),
+      ...registrySnapshot(storeDir),
     };
   }
 

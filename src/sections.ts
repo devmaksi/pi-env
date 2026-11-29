@@ -700,7 +700,7 @@ function nameOfSourceIn(pkgs: PkgItem[], src: string): string {
  * `line` и `hint` отдаются одной функцией: строка списка и подсказка обязаны описывать одно
  * состояние, иначе метка и совет разойдутся.
  */
-function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean } {
+function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean; path: string | null } {
   // Подключено — если на месте реестр ИЛИ хоть одно окружение смотрит в общие пакетные корни.
   // Только файл реестра для этого не достаточен: его могут удалить вручную (переезд
   // `PI_ENV_STORE`, чистка каталога), и тогда подсказка «включите хранилище» отправляла бы
@@ -711,15 +711,23 @@ function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean 
   const reg = ctx.state.storeRegistryFile;
   const storeOn = reg !== 'absent' || ctx.envs.some((e) => usesPackageStore(e.details));
   // Ни реестра, ни общих корней: хранилище пакетов правда не подключено — лечится формой
-  if (!storeOn) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false };
+  if (!storeOn) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false, path: null };
   // Хранилище подключено, а общего каталога пакетов нет: лечится `R` на окружении
-  if (ctx.state.storeNpmRoot === false) return { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true };
-  // Объявлений нет, а сам файл реестра — висячая ссылка: «реестр пуст» было бы неправдой.
-  // Подсказка та же, что у пустого реестра: `pi install` пишет `<store>/settings.json` и по
-  // оборванной ссылке тоже (проверено на файловой системе и на настоящем pi 1.7.0).
-  if (reg === 'broken') return { line: 'ext.store.registry-broken', hint: 'ext.store.registry-empty.hint', warn: true };
+  if (ctx.state.storeNpmRoot === false) return { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true, path: null };
+  // Реестр на месте, но не читается: висячая симлинк-ссылка либо каталог (иная запись-не-файл)
+  // на пути `<store>/settings.json`. «Реестр пуст» было бы неправдой: объявлений нет не потому,
+  // что реестр пуст, а потому, что его не прочесть.
+  if (reg === 'broken') {
+    // Обещать установку можно только когда pi действительно пересоздаст файл по ссылке: по
+    // проверенному на pi 1.7.0 поведению он пишет реестр по оборванной ссылке, лишь когда каталог
+    // цели на месте (иначе — код 0, «Installed» и ноль созданных файлов). Каталог вместо файла
+    // установкой не лечится. Нет деталей (`null`) — тоже самая осторожная ветка: ручная починка.
+    const info = ctx.state.storeRegistryBroken;
+    const hint: StrKey = info?.installRepairs === true ? 'ext.store.registry-empty.hint' : 'ext.store.registry-broken.hint';
+    return { line: 'ext.store.registry-broken', hint, warn: true, path: info?.target ?? null };
+  }
   // Реестр и корень на месте, объявлений нет: это не поломка, так ставить `⚠` нельзя
-  return { line: 'ext.store.registry-empty', hint: 'ext.store.registry-empty.hint', warn: false };
+  return { line: 'ext.store.registry-empty', hint: 'ext.store.registry-empty.hint', warn: false, path: null };
 }
 
 // Вкладка «Расширения»: список пакетов main-агента + кнопки
@@ -828,6 +836,9 @@ function extList(ctx: Ctx): Section {
     }
   }
   if (pkgs.length === 0) {
+    // Нечитаемый реестр: цель ссылки показывается рядом с подсказкой — чинить путь хранилища
+    // пользователю руками, и без пути подсказка была бы бесполезной подсказкой.
+    if (empty.path !== null) right.push('  ' + t(ctx.lang, 'ext.store.registry-broken.path', { v: empty.path }));
     // Подсказка — та же самая ветка, что и строка списка: «включите хранилище» здесь звучит
     // только когда реестра действительно нет
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, empty.hint) + c(ANSI.reset, ctx.useColor));

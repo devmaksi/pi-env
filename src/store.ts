@@ -583,23 +583,53 @@ export function mergeRootContents(
  * выглядела бы как «файла нет», а это другое дело — хранилище подключено, но реестр
  * не читается. Битый JSON остаётся `present`: это содержимое, а не отсутствие файла
  * (его диагностика — отдельная задача).
+ * Каталог (или любая другая запись-не-файл) на этом пути — тоже `broken`, а не `absent`:
+ * «реестра нет» про каталог было бы неправдой так же, как «реестр пуст».
  */
 export type StoreRegistryFile = 'absent' | 'present' | 'broken';
 
 export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
   const file = storeSettingsFile(storeDir);
   try {
-    if (statSync(file).isFile()) return 'present';
+    // не-файл на пути реестра: запись по этому пути не работает, то есть реестр не читается
+    return statSync(file).isFile() ? 'present' : 'broken';
   } catch {
     /* цели нет: либо висячая ссылка, либо записи нет вовсе */
   }
   try {
-    // симлинк на несуществующую цель (или на каталог вместо файла)
     if (lstatSync(file).isSymbolicLink()) return 'broken';
   } catch {
     /* записи нет вообще */
   }
   return 'absent';
+}
+
+/**
+ * Подробности поломки реестра для состояния `broken`: куда ведёт ссылка (`null`, если это не
+ * ссылка, а каталог или иная запись-не-файл) и сможет ли `pi install` восстановить файл.
+ *
+ * `installRepairs` — не предположение, а проверенное на pi 1.7.0 поведение: по оборванной
+ * ссылке pi пишет реестр, только когда каталог цели на месте; если каталога цели нет, он
+ * завершается кодом 0 с «Installed» и не создаёт ни реестра, ни файлов пакета. Каталог вместо
+ * файла установкой не лечится вовсе. Цель разворачивается на один уровень симлинков: цепочки
+ * ссылок здесь не разворачиваются (экзотика дороже стоимости неверного обещания — подсказка
+ * тогда остаётся ручной починкой).
+ */
+export type StoreRegistryBroken = { target: string | null; installRepairs: boolean };
+
+export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
+  const file = storeSettingsFile(storeDir);
+  let link: string | null = null;
+  try {
+    if (lstatSync(file).isSymbolicLink()) link = readlinkSync(file);
+  } catch {
+    /* записи нет */
+  }
+  if (link === null) return { target: null, installRepairs: false };
+  const target = isAbsolute(link) ? link : resolve(dirname(file), link);
+  const at = statSync(target, { throwIfNoEntry: false });
+  // цель уже есть и это каталог → запись по пути не выйдет; каталога цели нет → pi молчит и не пишет
+  return { target, installRepairs: at === undefined && existsSync(dirname(target)) };
 }
 
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */
