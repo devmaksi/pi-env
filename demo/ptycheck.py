@@ -6,7 +6,10 @@
 
 * кадр рисуется — alt-screen, координаты курсора внутри кадра, дифф-репок вместо
   полной перерисовки каждого кадра;
-* клавиши работают — TAB по вкладкам, ↓+Enter в суб-экран «Корзина», Esc назад;
+* клавиши работают — TAB по вкладкам, ↓+Enter в суб-экран «Корзина», Esc назад,
+  печатные клавиши не-ASCII доходят до текстового поля и попадают в кадр;
+* текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
+  строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
   в песочнице и не трогает живой каталог агента.
 
@@ -55,6 +58,13 @@ M_STORE_OFF = "Хранилище: свои каталоги"
 M_STORE_LINKED = "Хранилище: общие каталоги"
 M_STORE_CONFIRM = "Общее: модели, пакеты, артефакты?"
 M_STORE_ON = "Хранилище включено: модели, пакеты и артефакты общие"
+M_CLONE = "Клонирование окружения"
+M_NAME_INVALID = "Имя: только латинские буквы, цифры, «_» и «-»"
+# Кириллица, которую прогон набирает в поле имени копии. Со снятой правкой `isPrintable`
+# (ASCII 0x21..0x7e) эти клавиши исчезали молча: имя осталось бы «e0-copy», Enter
+# скопировал бы окружение, и ни `M_CLONE_NAME`, ни `M_NAME_INVALID` в потоке не появились бы.
+TYPED = "хплохо"
+M_CLONE_NAME = f"{ENV_NAME}-copy{TYPED}"  # кадр: напечатанное имя целиком в левой колонке
 
 CUP_RE = re.compile(r"\x1b\[(\d+);(\d+)[Hf]")
 FINGERPRINT_FILES = ("settings.json", "models.json", "models-store.json", "mcp.json")
@@ -174,6 +184,12 @@ def steps_on() -> list[Step]:
         Step(keys=clamp + (DOWN,) * 3 + (ENTER,), wait_for=M_LIST, per_key=0.08, after=0.5),
         # Esc из суб-экрана пустой корзины (его подсказка — «Esc — назад»). 
         Step(keys=(ESC,), wait_for=M_TRASH, per_key=0.0, after=0.5),
+        # Печатный не-ASCII на настоящем PTY: ↓+C → суб-экран «Клонирование» → кириллица в
+        # поле имени обязана появиться в кадре, а Enter — объяснить отказ вместо копирования.
+        Step(keys=clamp + (DOWN, "C"), wait_for=M_LIST, per_key=0.08, after=0.6),
+        Step(keys=tuple(TYPED), wait_for=M_CLONE, per_key=0.08, after=0.4),
+        Step(keys=(ENTER,), wait_for=M_CLONE_NAME, per_key=0.0, after=0.6),
+        Step(keys=(ESC,), wait_for=M_NAME_INVALID, per_key=0.0, after=0.6),
         # E на окружении → форма (курсор на «Имя») → ↓×3 до строки «Хранилище».
         # Клавиша набирается ЗАГЛАВНОЙ, как её печатает подсказка «E — редактировать»:
         # со строчной этот шаг проходил и тогда, когда `Shift+E` ничего не открывал (дефект
@@ -429,7 +445,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 PHASES = (
-    ("on", "включение", (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_CONFIRM, M_STORE_ON)),
+    ("on", "включение", (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_CLONE, M_CLONE_NAME,
+                         M_NAME_INVALID, M_STORE_CONFIRM, M_STORE_ON)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
 )
 

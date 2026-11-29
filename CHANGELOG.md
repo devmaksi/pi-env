@@ -295,6 +295,34 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   binary (`demo/ptycheck.py`) now types its edit-form step as capital `E` — on the old code that
   take fails on this step, which proves the check is not vacuous.
 
+### Text fields: typing is not ASCII-only
+
+- **A typed character now reaches the screen.** `isPrintable` (`src/state-mcp.ts`) accepted only
+  `0x21..0x7e`, so a Cyrillic letter in an environment name, a clone name, a package search or an
+  MCP form field disappeared without a trace: the frame did not change and nothing was said, which
+  reads as a dead keyboard — the same class of defect as a shortcut whose hint the code ignores. The
+  predicate now takes any single keypress that is not a control code. The terminal layer
+  (`src/terminal.ts`) has always decoded UTF-8 itself, so Cyrillic, accented Latin, CJK and
+  characters outside the BMP reach the field and show up in the frame. Service actions (`enter`,
+  `space`, `backspace`, arrows — several code points each) and control codes stay non-characters,
+  and the caret advances by the length of the inserted character, so a surrogate pair is never cut
+  in half.
+- **The reason comes from validation, not from an input filter.** Names of environments and MCP
+  servers stay restricted where the filesystem and `pi` require it: Enter or «Save» answers with
+  «Name: Latin letters, digits, "_" and "-" only» (`err.name-invalid`, `err.mcp-name-invalid`)
+  instead of the field silently dropping the letter.
+- Tests: the `isPrintable` matrix in `test/state-mcp.test.ts` (non-ASCII passes; service actions,
+  space, `0x7f`, C1 and object actions do not) plus a cyrillic MCP name rejected on submit,
+  `test/state-clone.test.ts` (cyrillic in the clone name, `err.name-invalid` on Enter, a character
+  outside the BMP kept whole with the caret behind it), `test/state.test.ts` and
+  `test/state-ext.test.ts`/`test/state-create.test.ts` (cyrillic in a form name and in a package
+  search), `test/render-clone.test.ts` (the frame invariant on a name with cyrillic and a character
+  outside the BMP), `test/app-keys-case.test.ts` (a real `run()` cycle: the typed cyrillic is visible
+  in the frame and Enter prints the reason without copying anything). The PTY regression types
+  cyrillic into the clone name field of the built `dist/index.js`: the frame must show
+  `e0-copyхплохо` and Enter must print the reason. Put the old ASCII range back and the run breaks at
+  that step — the name stays `e0-copy` and the clone really starts — so the check is not vacuous.
+
 ## [0.2.6] — 2026-11-19
 
 ### Responsiveness of long operations

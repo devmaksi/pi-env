@@ -127,14 +127,18 @@ test('суб-экран клонирования: источник исчез и
 });
 
 test('кадр суб-экрана: ровно height строк, последний символ на колонке width (1- и 2-клеточный терминал)', () => {
-  for (const width of [62, 80, 100]) {
-    for (const useColor of [false, true]) {
-      const lines = frame(opened({ error: 'Имя: только латинские буквы, цифры, «_» и «-»' }), ENVS, width, 16, useColor);
-      assert.equal(lines.length, 16, `width=${width} color=${useColor}`);
-      for (const line of lines) {
-        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
-        assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
-        assert.equal(visibleWidth(line) <= width, true, `видимая ширина w=${width}: ${JSON.stringify(line)}`);
+  // имя с не-ASCII: поле принимает кириллицу и символы вне BMP (карточка «Текстовые поля
+  // молча игнорируют не-ASCII ввод»), поэтому рамка обязана держаться и на таком содержимом
+  for (const name of ['dev-copy', 'копия-х', 'копия-😀']) {
+    for (const width of [62, 80, 100]) {
+      for (const useColor of [false, true]) {
+        const lines = frame(opened({ name, caret: name.length, error: 'Имя: только латинские буквы, цифры, «_» и «-»' }), ENVS, width, 16, useColor);
+        assert.equal(lines.length, 16, `name=${name} width=${width} color=${useColor}`);
+        for (const line of lines) {
+          assert.equal(lastCol(line, () => 1, width), width, `1-клеточный name=${name} w=${width}: ${JSON.stringify(line)}`);
+          assert.equal(lastCol(line, wide, width), width, `2-клеточный name=${name} w=${width}: ${JSON.stringify(line)}`);
+          assert.equal(visibleWidth(line) <= width, true, `видимая ширина name=${name} w=${width}: ${JSON.stringify(line)}`);
+        }
       }
     }
   }

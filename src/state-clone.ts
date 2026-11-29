@@ -53,7 +53,7 @@ export function cloneMachine(state: AppState, action: Action, ctx: ReducerCtx): 
   if (isPrintable(action)) {
     if (cl.name.length >= MAX_NAME) return state;
     const name = cl.name.slice(0, cl.caret) + action + cl.name.slice(cl.caret);
-    return { ...state, clone: { ...cl, name, caret: cl.caret + 1, error: null } };
+    return { ...state, clone: { ...cl, name, caret: cl.caret + action.length, error: null } };
   }
   // ↑/↓/Space/Tab/Esc в суб-экране ничего не делают; буквы (в том числе `x`, `c`, `e`, `r`)
   // уже забрал печатный путь выше: в этом суб-экране они символы имени копии, не горячие клавиши.

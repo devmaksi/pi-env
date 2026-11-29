@@ -14,6 +14,9 @@ import type { Action } from './state.js';
  * регистра. Менять эти гварды при использовании предиката нельзя.
  *
  * `letter` — одиночная латинская буква (кириллическая `'е'` латинской не считается).
+ * Тем же сравнением расширенный `isPrintable` (он принимает и не-ASCII) не
+ * конфликтует: кириллическая `'х'` не равна латинской `'x'`, поэтому печатный
+ * путь не забирает ни одной горячей клавиши.
  */
 export function hotkey(action: Action, letter: string): boolean {
   return typeof action === 'string' && action.length === 1 && action.toLowerCase() === letter.toLowerCase();

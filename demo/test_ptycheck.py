@@ -13,11 +13,12 @@ import unittest
 from pathlib import Path
 
 from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON
-from demo.ptycheck import (M_ABOUT, M_EXT, M_LIST, M_MCP, M_SETTINGS, M_STORE_CONFIRM,
-                           M_STORE_LINKED, M_STORE_OFF, M_STORE_ON, M_TRASH, ENV_PKG,
-                           ALL_ROOTS, EXIT_MARK, MAIN_PKG, fingerprint, make_fixture,
-                           read_json, store_linked_checks, store_off_checks, stream_checks,
-                           tab_checks, write_json)
+from demo.ptycheck import (M_ABOUT, M_CLONE, M_CLONE_NAME, M_EXT, M_LIST, M_MCP, M_NAME_INVALID,
+                           M_SETTINGS, M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_OFF, M_STORE_ON,
+                           M_TRASH, PHASES, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
+                           MAIN_PKG, fingerprint, make_fixture, read_json, steps_on,
+                           store_linked_checks, store_off_checks, stream_checks, tab_checks,
+                           write_json)
 
 COLS, ROWS = 100, 32
 RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
@@ -208,12 +209,33 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_STORE_ON, ru["status.store-enabled"])
         self.assertEqual(M_STORE_OFF, ru["form.store"] + ru["store.off"])
         self.assertEqual(M_STORE_LINKED, ru["form.store"] + ru["store.linked"])
+        self.assertEqual(M_CLONE, ru["clone.title"])
+        self.assertEqual(M_NAME_INVALID, ru["err.name-invalid"])
+        # имя копии строится из словаря: правка `clone.name-default` обязана править и маркер
+        self.assertEqual(M_CLONE_NAME,
+                         ru["clone.name-default"].replace("{name}", ENV_NAME) + TYPED)
 
     def test_markers_are_distinct(self):
         markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
-                   M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON)
+                   M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
+                   M_NAME_INVALID)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
+
+    def test_typing_step_and_needles_are_wired(self):
+        """Шаг с кириллицей и его маркеры обязаны быть в фазе «включение».
+
+        Иначе проверка «печатный не-ASCII доходит до поля» выпадает из прогона незаметно:
+        сам она падает только на настоящем PTY, а её отсутствие — нигде.
+        """
+
+        keys = [k for step in steps_on() for k in step.keys]
+        self.assertIn("C", keys)
+        for ch in TYPED:
+            self.assertIn(ch, keys)
+        needles = next(needles for name, _, needles in PHASES if name == "on")
+        for marker in (M_CLONE, M_CLONE_NAME, M_NAME_INVALID):
+            self.assertIn(marker, needles)
 
 
 if __name__ == "__main__":

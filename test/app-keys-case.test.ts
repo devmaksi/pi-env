@@ -45,7 +45,7 @@ function brokenStoreLink(root: string): string {
  * Возвращает кадры перед каждой клавишей; дочерний `pi` недоступен (PATH урезан),
  * поэтому случайно сорванный Enter падает сразу, а не перехватывает терминал.
  */
-async function drive(root: string, keys: string[]): Promise<string[][]> {
+async function drive(root: string, keys: string[], width = 90): Promise<string[][]> {
   const agent = mkdtempSync(join(tmpdir(), 'pienv-keys-agent-'));
   dirs.push(agent);
   const savedAgent = process.env.PI_CODING_AGENT_DIR;
@@ -60,7 +60,7 @@ async function drive(root: string, keys: string[]): Promise<string[][]> {
     noColor: true,
     start() { running = true; screenKnown = true; },
     stop() { running = false; },
-    width: () => 90,
+    width: () => width,
     height: () => 32,
     key: async () => {
       shots.push(screen.map(strip));
@@ -150,6 +150,34 @@ test('сквозной: в поле имени формы E/X/C — символ
   assert.ok(last(shots).some((l) => l.includes(`${nameRow}e0XC▌`)),
     `имя не изменилось:\n${last(shots).slice(0, 12).join('\n')}`);
   assert.deepEqual(names(root), ['e0'], 'буквы не должны были создать или удалить окружение');
+});
+
+// --- Не-ASCII: поле показывает напечатанное, а причину отказа говорит Enter ------------
+
+// Карточка «Текстовые поля молча игнорируют не-ASCII ввод»: раньше `isPrintable`
+// (ASCII 0x21..0x7e) молча выбрасывал кириллическую клавишу — кадр не менялся, и
+// пользователь думал, что клавиатура не работает.
+test('сквозной: кириллица в поле имени клона видна в кадре, Enter объясняет причину', async () => {
+  const root = tmpRoot();
+  const erase = Array<string>(7).fill('backspace'); // дефолтное имя «e0-copy»
+  // кадр 100: текст ошибки в левой колонке не должен обрезаться
+  const shots = await drive(root, ['down', 'C', ...erase, 'к', 'о', 'п', 'и', 'я', 'enter', 'ctrlc'], 100);
+  const f = all(shots);
+  const nameRow = t('ru', 'form.name');
+  assert.ok(f.includes(`${nameRow}копия▌`), `в кадре нет напечатанного имени:\n${last(shots).slice(0, 12).join('\n')}`);
+  assert.ok(f.includes(t('ru', 'err.name-invalid')),
+    `Enter не объяснил отказ:\n${last(shots).slice(0, 12).join('\n')}`);
+  assert.deepEqual(names(root), ['e0'], 'копирования с невалидным именем быть не должно');
+});
+
+test('сквозной: кириллица в поле имени новой формы видна в кадре', async () => {
+  const root = tmpRoot();
+  // 0 Основной, 1 e0, 2 «Создать» → Enter открывает форму (курсор на «Имя»)
+  const shots = await drive(root, ['down', 'down', 'enter', ...'тест', 'ctrlc']);
+  const nameRow = t('ru', 'form.name');
+  assert.ok(all(shots).includes(`${nameRow}тест▌`),
+    `поле имени не показало напечатанное:\n${last(shots).slice(0, 12).join('\n')}`);
+  assert.deepEqual(names(root), ['e0'], 'ничего не должно быть создано');
 });
 
 // --- Гварды: заглавная не горячая там, где открыт суб-экран или другая вкладка ---------

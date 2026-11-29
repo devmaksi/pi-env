@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { initialState, reducer, makeCtx, freshClone, applyCloneResult, MAX_NAME, type AppState } from '../src/state.js';
+import { t } from '../src/i18n.js';
 
 const ctx = makeCtx(['one', 'two'], true);
 
@@ -181,8 +182,34 @@ test('суб-экран клонирования: E/e/C/X/S/R — печатны
   assert.equal(s.clone!.caret, 6);
   assert.notEqual(s.clone, null);
   assert.equal(s.trash, null); // «X» не пролезла в чужие ветки
-  // печатный путь `isPrintable` — ASCII 0x21..0x7e: кириллическая «х» не символ имени и не клавиша
-  assert.deepEqual(reducer(s, 'х', ctx), s);
+  // печатный путь `isPrintable` НЕ ограничен ASCII: кириллица — символ имени, а не потерянная клавиша
+  const cyr = reducer(s, 'х', ctx);
+  assert.equal(cyr.clone!.name, 'EeCXSRх');
+  assert.equal(cyr.clone!.caret, 7);
+});
+
+// Карточка «Текстовые поля молча игнорируют не-ASCII ввод»: раньше «х» исчезала молча —
+// кадр не менялся, ошибки не было. Теперь символ виден, а причину отказа говорит Enter.
+test('кириллица в имени копии: символ попадает в поле, Enter объясняет причину', () => {
+  let s = open({ name: '', caret: 0 });
+  for (const ch of 'копия') s = reducer(s, ch, ctx);
+  assert.equal(s.clone!.name, 'копия', 'поле проглотило не-ASCII');
+  assert.equal(s.clone!.caret, 5);
+  s = reducer(s, 'enter', ctx);
+  assert.equal(s.clone!.pending, false, 'имя с кириллицей не должно копироваться');
+  assert.equal(s.clone!.error, t('ru', 'err.name-invalid'));
+  assert.ok(s.clone !== null, 'суб-экран обязан остаться открытым');
+});
+
+// Каретка шагает на длину символа: с `+1` эмодзи (2 кодовых блока) разрезался бы пополам.
+test('символ вне BMP: пара суррогатов целая, каретка после неё', () => {
+  const s = reducer(open({ name: '', caret: 0 }), '😀', ctx);
+  assert.equal(s.clone!.name, '😀');
+  assert.equal(s.clone!.caret, 2);
+  assert.equal(s.clone!.name.isWellFormed(), true, 'суррогатная пара разрезана');
+  const next = reducer(s, 'y', ctx);
+  assert.equal(next.clone!.name, '😀y');
+  assert.equal(next.clone!.name.isWellFormed(), true);
 });
 
 test('суб-экран клонирования: ↑↓ и Tab не создают копию, Enter по имени — pending', () => {

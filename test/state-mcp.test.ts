@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialState, reducer, listLength, freshMcpForm, enumValues, MCP_TYPES, MCP_EXPOSURES, TEXT_ROWS, type AppState, type ReducerCtx, type Catalog } from '../src/state.js';
+import { isPrintable } from '../src/state-mcp.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
 
@@ -152,6 +153,37 @@ test('Форма: submit — view submitting', () => {
   s = reducer(s, 'enter', rc(envs(1)));
   assert.equal(s.mcp?.view, 'submitting');
   assert.equal(s.mcp?.form?.name, 'fs2');
+});
+
+// Карточка «Текстовые поля молча игнорируют не-ASCII ввод»: предикат принимал только
+// ASCII 0x21..0x7e, поэтому кириллица в поле исчезала молча (тот же класс дефекта, что
+// молчавшая подсказка клавиши): кадр не менялся, ошибки не было.
+test('isPrintable: не-ASCII проходит; сервисные действия, управляющие коды и объекты — нет', () => {
+  for (const ch of ['a', 'Z', '0', '-', '_', '!', '~', 'х', 'Ж', 'ё', 'é', 'β', '中', '😀', '·']) {
+    assert.equal(isPrintable(ch), true, `«${ch}» обязана печататься в поле`);
+  }
+  for (const a of ['enter', 'esc', 'tab', 'space', 'backspace', 'up', 'down', 'left', 'right', 'ctrlc']) {
+    assert.equal(isPrintable(a), false, `«${a}» — действие, а не символ поля`);
+  }
+  for (const c of ['\u0000', '\u001b', '\u007f', '\u0080', '\u009f', ' ']) {
+    assert.equal(isPrintable(c), false, `управляющий код/пробел U+${c.codePointAt(0)!.toString(16)} не печатается`);
+  }
+  assert.equal(isPrintable('ab'), false, 'две клавиши — не один символ');
+  assert.equal(isPrintable({ type: 'run-result', ok: true, message: '' }), false);
+});
+
+test('Форма: кириллица в имени видна сразу, «Добавить» объясняет причину', () => {
+  let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  for (const ch of 'сервер') s = reducer(s, ch, rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, 'сервер', 'поле проглотило не-ASCII');
+  assert.equal(s.mcp?.form?.caret, 6);
+  s = reducer(s, 'down', rc(envs(1)));
+  s = reducer(s, 'down', rc(envs(1))); // строка «Команда»
+  for (const ch of ['n', 'p', 'x']) s = reducer(s, ch, rc(envs(1)));
+  for (let i = 0; i < 6; i++) s = reducer(s, 'down', rc(envs(1))); // строка «Добавить»
+  s = reducer(s, 'enter', rc(envs(1)));
+  assert.equal(s.mcp?.view, 'add', 'submit с невалидным именем не должен был состояться');
+  assert.equal(s.mcp?.form?.error, t('ru', 'err.mcp-name-invalid'));
 });
 
 test('mcp-result (main) — закрыть вкладку', () => {

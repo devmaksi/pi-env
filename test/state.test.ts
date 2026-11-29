@@ -207,6 +207,16 @@ test('edit: переименование в занятое имя — ошибк
   assert.equal(s2.create!.error, 'Окружение с таким именем уже есть');
 });
 
+// Карточка «Текстовые поля молча игнорируют не-ASCII ввод»: поле имени формы принимало
+// только ASCII 0x21..0x7e, кириллица исчезала из него молча.
+test('edit: кириллица в поле имени формы попадает в кадр, а не пропадает', () => {
+  let s = editState('env0', 0);
+  for (const ch of 'тест') s = reducer(s, ch, rc(envs(2)));
+  assert.equal(s.create!.name, 'env0тест', 'поле проглотило не-ASCII');
+  assert.equal(s.create!.caret, 8);
+  assert.equal(s.create!.error, null, 'ввод не обязан сопровождаться ошибкой: она — на «Сохранить»');
+});
+
 test('edit: курсор «Удалить» → confirm-delete, Esc — в форму, Enter → deleting', () => {
   let s = editState('env0', ROW_DELETE);
   s = reducer(s, 'enter', rc(envs(2)));

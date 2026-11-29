@@ -346,6 +346,17 @@ test('каталог: X/S/R/E в обоих регистрах — символ�
   assert.equal(s.ext!.installing, null);
 });
 
+// Карточка «Текстовые поля молча игнорируют не-ASCII ввод»: строка поиска каталога
+// принимала только ASCII, поэтому кириллический запрос не менял ни строку, ни список.
+test('каталог: кириллица попадает в строку поиска и стирается Backspace', () => {
+  let s = reducer({ ...tab(), selected: 2 }, 'enter', rc());
+  s = { ...s, ext: { ...s.ext!, catalogStatus: 'ready', catalog: [{ name: 'пакет', types: [], downloads: 0, description: null, author: null }] } };
+  for (const ch of 'пак') s = reducer(s, ch, rc());
+  assert.equal(s.ext!.query, 'пак', 'поле поиска проглотило не-ASCII');
+  s = reducer(s, 'backspace', rc());
+  assert.equal(s.ext!.query, 'па');
+});
+
 // ─── одна команда «Убрать осиротевшие пакеты (N)» ────────────────────
 
 // Снимок `storeOrphans` — единственное место, откуда вкладка знает про осиротевших: по нему

@@ -203,7 +203,7 @@ export function formReducer(c: CreateState, action: Action, envNames: string[], 
       return {
         ...c,
         name: c.name.slice(0, c.caret) + action + c.name.slice(c.caret),
-        caret: c.caret + 1,
+        caret: c.caret + action.length,
         error: null,
       };
     }

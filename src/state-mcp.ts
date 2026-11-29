@@ -1,9 +1,26 @@
 import { validateMcpForm, type McpFormFields, type McpLiveReport, type McpServer, type McpType } from './mcp.js';
 import type { AppState, Action } from './state.js';
 
-/** Печатаемый символ (не управляющий): 0x21..0x7e. */
+/**
+ * Печатаемый символ текстового поля: ровно одна клавиша-кодпоинт без управляющих кодов.
+ *
+ * Терминальный слой декодирует UTF-8 сам (`src/terminal.ts`), поэтому до полей доходит
+ * и кириллица, и CJK, и эмодзи (кодпоинт вне BMP — два кодовых блока). Прежнее
+ * ограничение ASCII 0x21..0x7e молча выбрасывало такой ввод: кадр не менялся, ошибки
+ * не было, пользователь думал, что клавиатура сломалась. Теперь поле принимает символ,
+ * а причину отказа говорит валидация имени там, где имя ограничено
+ * (`validateName`, `validateMcpForm`): «Имя: только латинские буквы, цифры, «_» и «-»».
+ *
+ * Сервисные действия (`'enter'`, `'up'`, `'tab'`, `'space'`, `'backspace'`, `'ctrlc'`)
+ * состоят из нескольких кодпоинтов и отсекаются длиной; пробел (0x20) и управляющие
+ * коды (0x00..0x20, 0x7f, C1 0x80..0x9f) в поле не печатаются — как и раньше.
+ */
 export function isPrintable(a: Action): a is string {
-  return typeof a === 'string' && a.length === 1 && a.charCodeAt(0) >= 0x21 && a.charCodeAt(0) <= 0x7e;
+  if (typeof a !== 'string') return false;
+  const cps = [...a];
+  if (cps.length !== 1) return false;
+  const c = cps[0]!.codePointAt(0)!;
+  return c > 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f);
 }
 
 /** Поля окна добавления MCP (данные) + UI-состояние формы. */
@@ -113,7 +130,8 @@ export function mcpFormStep(form: McpFormAdd, action: Action, language: string):
     if (!textRow) return { kind: 'form', form };
     const v = form[row as TextField];
     const caret = Math.min(v.length, form.caret);
-    return { kind: 'form', form: { ...form, [row]: v.slice(0, caret) + action + v.slice(caret), caret: caret + 1 } as McpFormAdd };
+    // каретка шагает на длину символа: эмодзи — два кодовых блока, +1 разрезал бы пару суррогатов
+    return { kind: 'form', form: { ...form, [row]: v.slice(0, caret) + action + v.slice(caret), caret: caret + action.length } as McpFormAdd };
   }
   return null;
 }

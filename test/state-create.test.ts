@@ -438,6 +438,21 @@ test('install: поиск фильтрует каталог, Backspace стир�
   assert.equal(s.create!.installing, 'pi-b');
 });
 
+// Карточка «Текстовые поля молча игнорируют не-ASCII ввод»: поиск каталога пакетов
+// в форме окружения принимал только ASCII.
+test('install: кириллица в поиске каталога попадает в строку запроса', () => {
+  const items: CatalogPkg[] = [{ name: 'пакет-а', types: [], downloads: 0, description: null, author: null }];
+  let s: AppState = {
+    ...initialState(catalog),
+    sub: 'create',
+    create: { ...freshEdit('dev', {}, catalog), view: 'install' as const, installCatalog: items, installStatus: 'ready' as const },
+  };
+  for (const ch of 'пакет') s = reducer(s, ch, rc([]));
+  assert.equal(s.create!.query, 'пакет', 'поле поиска проглотило не-ASCII');
+  s = reducer(s, 'enter', rc([]));
+  assert.equal(s.create!.installing, 'пакет-а');
+});
+
 test('форма основного агента: строки формы без «Удалить»', async () => {
   const { formRows, FORM_ROWS } = await import('../src/state.js');
   assert.equal(formRows('edit', true), FORM_ROWS);

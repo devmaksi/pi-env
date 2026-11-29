@@ -139,6 +139,11 @@ print them in capitals (`E — edit`, `X — delete`, `R — refresh`). Inside a
 field a letter stays a typed character: `E` in the name of a new environment is
 the letter `E`, not the edit shortcut.
 
+Typing is not limited to ASCII — a Cyrillic, accented or CJK character you type
+appears in the field. Where the value has to be a name (an environment, a clone,
+an MCP server), the reason for refusing it is said out loud on `Enter` or «Save»:
+«Name: Latin letters, digits, "_" and "-" only».
+
 ## Installation
 
 ```bash
