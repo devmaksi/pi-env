@@ -56,9 +56,13 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   last package or an orphan cleanup — pi leaves `{"packages": []}` in `<store>/settings.json`, and
   the tab printed “Store is not enabled” with “Enable the store in an environment form”: the user
   went to enable what was already enabled. An empty list is now classified by facts instead of by
-  its length (`storeEmptyState`): no registry file keeps the old pair of strings, a registry whose
-  shared package root is gone says “The store has no shared package root” with the `R` hint, and a
-  registry and root on disk say “The store registry is empty: no packages” with “＋ Install”. The
+  its length (`storeEmptyState`). The store counts as connected when its registry file is on disk
+  **or** any environment looks into the shared package roots (`usesPackageStore`) — the file can be
+  deleted by hand, and on a `linked` connection the form row «Storage» switches the link *off*, so a
+  hint to enable it would have been a lie. With neither the registry nor shared roots the old pair
+  of strings stays; when the shared package root is gone the tab says “The store has no shared
+  package root” with the `R` hint; when both are on disk it says “The store registry is empty:
+  no packages” with “＋ Install”. The
   list line and its hint come from one helper, and the fact itself is `storeRegistryExists`, which
   travels to the frame as `AppState.storeRegistryFile` next to `storeNpmRoot`.
 - **A source conflict is resolved in one action.** A package name declared by different sources used

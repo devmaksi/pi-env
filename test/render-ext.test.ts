@@ -100,9 +100,54 @@ test('пустой список без общего пакетного корн�
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
 });
 
-// Файла реестра нет — это и есть «хранилище не подключено», прежняя строка и подсказка.
+// Файл реестра могут удалить вручную (переезд `PI_ENV_STORE`, чистка каталога хранилища),
+// а связь окружения останется: форма скажет «общие каталоги», и подсказка «включите
+// хранилище» соврёт — при связи `linked` Enter строки «Хранилище» её выключает.
+test('файла реестра нет, но корни окружения связаны: «реестр пуст», а не «не подключено»', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: false, storeNpmRoot: true };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
+  // тот же снимок без окружений с общими корнями — обычное «включите хранилище»
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const off = render({ state, envs: [own], width: 90, height: 20, ...base });
+  assert.ok(off.includes(t('ru', 'ext.store.empty')), off);
+  assert.ok(off.includes(t('ru', 'ext.hint.store-off')), off);
+  assert.ok(!off.includes(t('ru', 'ext.store.registry-empty')), off);
+});
+
+// Порядок веток принципиален: пока хранилище не подключено, «нет общего каталога пакетов» —
+// совет жать `R` на окружении, которого для этого корня и нет. Первой должна быть
+// подключённость, иначе подсказка отправит чинить то, что никогда не включалось.
+test('хранилища нет и общего корня тоже: советует включить, а не чинить корень', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: false, storeNpmRoot: false };
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const s = render({ state, envs: [own], width: 90, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot.hint')), s);
+});
+
+// Порядок решений: связь с хранилищем есть, а общего пакетного корня нет — причина в корне,
+// и лечит её `R` на окружении, даже когда файла реестра тоже нет.
+test('связанные корни без общего каталога: говорит про корень, а не про включение', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: false, storeNpmRoot: false };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+});
+
+// Ни файла реестра, ни окружения с общими корнями — это и есть «хранилище не подключено»,
+// прежняя строка и подсказка. Окружение обязано быть со СВОИМИ корнями: связанное окружение —
+// уже подключённое хранилище (см. тест выше).
 test('реестра хранилища нет вовсе: пустой список с подсказкой включить', () => {
-  const s = render({ state: st, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const s = render({ state: st, envs: [own], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
   assert.ok(s.includes(t('ru', 'ext.hint.store-off')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);

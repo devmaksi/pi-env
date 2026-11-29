@@ -263,9 +263,11 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   }
 
   function readStoreGaps(): RegistryGap[] {
+    // `storeRegistrySources` отдаёт `string[]` (пусто — когда файла нет или в нём нет
+    // `packages`): отдельного состояния «реестра нет» здесь нет и ветки `null` быть не должно.
     const registry = storeRegistrySources(storeDir);
-    storeRegistry = registry ?? [];
-    return registry === null ? [] : storeRegistryGaps(load().envs, registry);
+    storeRegistry = registry;
+    return storeRegistryGaps(load().envs, registry);
   }
 
   /** Осиротевшие объявления реестра по свежему снимку окружений (список уже перечитан). */

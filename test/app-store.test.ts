@@ -231,6 +231,28 @@ test('сквозной: включил хранилище — вкладка н�
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.noroot'))), frames.slice(-2500));
 });
 
+// Ручная правка каталога хранилища: файл реестра удалён, а связь окружения живая
+// (`e0/npm → <store>/npm`, форма говорит «общие каталоги»). Подсказка «включите хранилище»
+// здесь лжёт: при связи `linked` Enter строки «Хранилище» связь выключает.
+test('сквозной: реестр удалён вручную при живой связи — вкладка не зовёт включать', async () => {
+  const agent = tmpDir();
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({}));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { p: { models: { m: {} } } } }));
+  const rt0 = tmpDir();
+  writeFileSync(join(rt0, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt0, 'e0'), { recursive: true });
+  writeFileSync(join(rt0, 'e0', 'settings.json'), JSON.stringify({}));
+  const { rt } = await driveAt(rt0, ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  assert.ok(lstatSync(join(rt, 'e0', 'npm')).isSymbolicLink(), 'хранилище включено');
+  unlinkSync(join(rt, '.store', 'settings.json'));
+  const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty.hint'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+});
+
 test('сквозной прогон: обновление пакета с вкладки идёт в каталог хранилища', async () => {
   const agent = agentWithPackage();
   // TAB — вкладка «Расширения», Enter по первой строке пакета → `pi update <source>`

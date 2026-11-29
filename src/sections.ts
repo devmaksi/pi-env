@@ -701,9 +701,15 @@ function nameOfSourceIn(pkgs: PkgItem[], src: string): string {
  * состояние, иначе метка и совет разойдутся.
  */
 function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean } {
-  // Файла реестра нет (или состояние не читалось — фикстуры без хранилища): лечится формой окружения
-  if (ctx.state.storeRegistryFile !== true) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false };
-  // Реестр на месте, а общего каталога пакетов нет: лечится `R` на окружении
+  // Подключено — если на месте реестр ИЛИ хоть одно окружение смотрит в общие пакетные корни.
+  // Только файл реестра для этого не достаточен: его могут удалить вручную (переезд
+  // `PI_ENV_STORE`, чистка каталога), и тогда подсказка «включите хранилище» отправляла бы
+  // включать уже включённое: при связи `linked` Enter строки «Хранилище» её выключает
+  // (`storeEnableIntent`). Объявлений при этом нет ни у кого — `pi install` поставит реестр заново.
+  const storeOn = ctx.state.storeRegistryFile === true || ctx.envs.some((e) => usesPackageStore(e.details));
+  // Ни реестра, ни общих корней (или состояние не читалось — фикстуры без хранилища): лечится формой
+  if (!storeOn) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false };
+  // Хранилище подключено, а общего каталога пакетов нет: лечится `R` на окружении
   if (ctx.state.storeNpmRoot === false) return { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true };
   // Реестр и корень на месте, объявлений нет: это не поломка, так ставить `⚠` нельзя
   return { line: 'ext.store.registry-empty', hint: 'ext.store.registry-empty.hint', warn: false };
