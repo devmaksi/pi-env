@@ -751,10 +751,15 @@ function extList(ctx: Ctx): Section {
       ? (selectedPkg.missing === true ? 'ext.store.nofiles.hint' : 'ext.hint.enter')
       : (ctx.state.selected === pkgs.length + 2 && orphans.size > 0 ? 'ext.purge.hint.row' : 'ext.hint.enter');
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, enterKey) + c(ANSI.reset, ctx.useColor));
+    // Подсказка X — только там, где X удаляет: на кнопках «Обновить все», «Установить» и
+    // «Убрать осиротевшие пакеты» она обещала бы поштучное удаление, которого нет
+    // (`onX` требует `selected < pkgs.length`).
     // `orphans` держит строки-объявления, поэтому поиск — по `source`, как у строки списка
-    const removeKey = selectedPkg !== undefined && (orphans.has(selectedPkg.source) || selectedPkg.missing === true)
-      ? 'ext.store.hint.remove' : 'hint.delete';
-    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, removeKey) + c(ANSI.reset, ctx.useColor));
+    if (selectedPkg !== undefined) {
+      const removeKey: StrKey = orphans.has(selectedPkg.source) || selectedPkg.missing === true
+        ? 'ext.store.hint.remove' : 'hint.delete';
+      right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, removeKey) + c(ANSI.reset, ctx.useColor));
+    }
     if (gaps.length > 0) {
       right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'ext.store.hint.gap') + c(ANSI.reset, ctx.useColor));
     }

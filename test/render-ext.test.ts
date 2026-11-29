@@ -609,3 +609,35 @@ test('кадр со строкой чистки и её суб-экранами:
     }
   }
 });
+
+// Подсказка X обязана соответствовать действию: `onX` (src/state.ts) удаляет только строку
+// пакета (`selected < pkgs.length`), а на кнопках она обещала поштучное удаление, которого
+// нет. Заметнее всего стало после появления третьей кнопки — рядом со «Убрать осиротевшие
+// пакеты (N)» подсказка про поштучное `X` сбивала с толку.
+test('подсказка X только на строках пакетов: на трёх кнопках её нет', () => {
+  const envs = purgeEnv();
+  // 0 — обычный пакет, 1 и 2 — осиротевшие: у осиротевшего подсказка называется иначе
+  const pkgRows: Array<[number, string]> = [
+    [0, t('ru', 'hint.delete')],
+    [1, t('ru', 'ext.store.hint.remove')],
+    [2, t('ru', 'ext.store.hint.remove')],
+  ];
+  for (const [selected, key] of pkgRows) {
+    const s = render({ state: purgeState(selected), envs, width: 100, height: 20, ...base });
+    assert.ok(s.includes(key), `selected=${selected}`);
+  }
+  // 3 — «Обновить все», 4 — «Установить», 5 — «Убрать осиротевшие пакеты (2)»
+  const buttonEnter: Array<[number, string]> = [
+    [3, t('ru', 'pkgs.hint.run')],
+    [4, t('ru', 'install.hint.open')],
+    [5, t('ru', 'ext.purge.hint.row')],
+  ];
+  for (const [selected, enterKey] of buttonEnter) {
+    const s = render({ state: purgeState(selected), envs, width: 100, height: 20, ...base });
+    assert.ok(!s.includes(t('ru', 'hint.delete')), `selected=${selected}: ${s}`);
+    assert.ok(!s.includes(t('ru', 'ext.store.hint.remove')), `selected=${selected}`);
+    // Enter-подсказка кнопки и общая сводка остаются: убран только ложный `X`
+    assert.ok(s.includes(enterKey), `selected=${selected}`);
+    assert.ok(s.includes(t('ru', 'ext.store.orphans', { n: 2 })), `selected=${selected}`);
+  }
+});
