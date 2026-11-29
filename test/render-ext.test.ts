@@ -616,7 +616,10 @@ test('кадр со строкой чистки и её суб-экранами:
 // пакеты (N)» подсказка про поштучное `X` сбивала с толку.
 test('подсказка X только на строках пакетов: на трёх кнопках её нет', () => {
   const envs = purgeEnv();
-  // 0 — обычный пакет, 1 и 2 — осиротевшие: у осиротевшего подсказка называется иначе
+  // Индексы кнопок — от длины списка пакетов: жёсткие цифры при изменении `purgeState()`
+  // начали бы проверять строки пакетов, и тест потерял бы смысл, не упав.
+  const count = purgeState(0).storePackages.length;
+  // обычный пакет — обычная подсказка, осиротевшие — «убрать из реестра»
   const pkgRows: Array<[number, string]> = [
     [0, t('ru', 'hint.delete')],
     [1, t('ru', 'ext.store.hint.remove')],
@@ -626,18 +629,24 @@ test('подсказка X только на строках пакетов: на
     const s = render({ state: purgeState(selected), envs, width: 100, height: 20, ...base });
     assert.ok(s.includes(key), `selected=${selected}`);
   }
-  // 3 — «Обновить все», 4 — «Установить», 5 — «Убрать осиротевшие пакеты (2)»
+  // count — «Обновить все», count+1 — «Установить», count+2 — «Убрать осиротевшие пакеты (2)»
   const buttonEnter: Array<[number, string]> = [
-    [3, t('ru', 'pkgs.hint.run')],
-    [4, t('ru', 'install.hint.open')],
-    [5, t('ru', 'ext.purge.hint.row')],
+    [count, t('ru', 'pkgs.hint.run')],
+    [count + 1, t('ru', 'install.hint.open')],
+    [count + 2, t('ru', 'ext.purge.hint.row')],
   ];
+  // Разрыв реестра держит подсказку `S` и на кнопках: `onS` при `p === undefined` открывает
+  // суб-экран приведения (тест в state-ext.test.ts), и AGENTS.md обещает подсказку там же.
+  // Без этой проверки обещание документа нечем удержать: подсказку на кнопке можно было бы
+  // убрать, и все тесты остались бы зелёными.
+  const storeGaps = [{ identity: 'npm:pi-orphan-ext', declared: 'npm:pi-orphan-ext', registered: [] }];
   for (const [selected, enterKey] of buttonEnter) {
-    const s = render({ state: purgeState(selected), envs, width: 100, height: 20, ...base });
+    const s = render({ state: { ...purgeState(selected), storeGaps }, envs, width: 100, height: 20, ...base });
     assert.ok(!s.includes(t('ru', 'hint.delete')), `selected=${selected}: ${s}`);
     assert.ok(!s.includes(t('ru', 'ext.store.hint.remove')), `selected=${selected}`);
-    // Enter-подсказка кнопки и общая сводка остаются: убран только ложный `X`
+    // Enter-подсказка кнопки, сводка осиротевших и подсказка `S` остаются: убран только ложный `X`
     assert.ok(s.includes(enterKey), `selected=${selected}`);
     assert.ok(s.includes(t('ru', 'ext.store.orphans', { n: 2 })), `selected=${selected}`);
+    assert.ok(s.includes(t('ru', 'ext.store.hint.gap')), `selected=${selected}`);
   }
 });
