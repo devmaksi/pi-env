@@ -203,16 +203,25 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
 - **Package snapshots are pruned, and an environment deleted forever leaves nothing behind.**
   `<store>/npm.from-<agent>-<ms>` and `git.from-…` — the redundant copy of an environment's own
   package tree, written whenever the shared package root was already filled — grew without any
-  bound. `prunePackageSnapshots` keeps the five newest per (root, agent) pair and runs on every
-  enable. The «never delete the last copy» guard that artifact snapshots need cannot exist for
+  bound. `prunePackageSnapshots` keeps the five newest per (root, agent) pair and runs before the
+  copy is moved in, for any state of the shared root: while the fresh copy is not in the store yet,
+  no pruning can delete the very copy `own.undo` must give back on rollback (older snapshots can
+  carry an `at` newer than “now” — a clock change, a `<store>` restored from a backup or from another
+  machine), and a free shared root still has to shrink the history the pair accumulated earlier.
+  When the shared root is busy, one window slot is reserved for the copy about to be created. The «never delete the last copy» guard that artifact snapshots need cannot exist for
   package roots: their top-level names (`node_modules`, manifests) are always occupied in the
   shared catalog, so the guard would delete nothing — and the function refuses artifact roots, so
   the guarded path stays the only one. `pruneAgentSnapshots` removes the whole history of an
   environment whose trash entry was deleted forever (pruning is tied to enabling, which a deleted
-  environment never does again), bounded by the trash entry's timestamp: an environment that later
-  took the same name lives at the same path and therefore carries the same owner key, so its
-  snapshots are kept. While the environment sits in the trash its snapshots stay — restoring must
-  bring the conflict history back.
+  environment never does again), bounded on both sides: `minAt < at <= maxAt`, where `maxAt` is the
+  deleted entry's timestamp (an environment that later took the same name lives at the same path and
+  carries the same owner key) and `minAt` is the newest timestamp of the trash entries with that name
+  that remain. Without the lower bound, deleting the newest entry forever destroyed the history of an
+  environment still sitting in the trash — the copy of an artifact that never moved into the shared
+  catalog, and its `⚠`. A sibling entry without a timestamp (only a hand-edited `.trash` name gives
+  that) disables the cleanup: its age cannot be determined and the copy may be the only one. While
+  the environment sits in the trash its snapshots stay — restoring must bring the conflict history
+  back.
 - **The conflict `⚠` belongs to the link, not to the snapshot.** `storeRootConflicts` is filtered
   by the link state of each root: an environment that switched the store off lives on its own
   copies again and no longer shows the marker (nor the `envs.problem.artifact` line) for names

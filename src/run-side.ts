@@ -5,6 +5,7 @@ import { copyMcpEntry, removeMcpEntry, readMcpServers } from './mcp.js';
 import {
   deleteTrashFileForever, deleteTrashForever, moveFileToTrash, moveToTrash,
   restoreTrash, restoreTrashFile, trashEntryDisplayName, trashEntryParts, trashFileName, trashFilesRoot,
+  listTrash,
 } from './trash.js';
 import {
   archiveEnvModelsIntoStore, enableModelsStorage, restoreFromStoreSnapshot, unlinkModels,
@@ -164,15 +165,21 @@ function hooksTrash(loop: Loop): void {
  * котором окружение жило (`<root>/<имя>`; в корзине оно лежит по другому пути — `<root>/.trash/
  * <имя>@<мс>`), поэтому ключ считается от исходного пути.
  *
- * Граница по метке записи корзины обязательна: имя окружения переиспользуется, а новый агент на
- * том же пути получает тот же ключ. Снимок свежее метки принадлежит уже ему, и удалять его —
- * значит стереть чужую хронику конфликта. Запись без метки времени (её даёт только ручная правка
- * имени корзины) не чистится: её возраст не определить.
+ * Границы сегмента обязательны в обе стороны: имя окружения переиспользуется, а новый агент на
+ * том же пути получает тот же ключ. Снимок свежее метки удалёемой записи принадлежит уже ему;
+ * снимок младее метки самой свежей ИЗ ОСТАВШИХСЯ записей с тем же именем принадлежит окружению,
+ * которое всё ещё лежит в корзине (ревью `cf066cf`, находка 1: без нижней границы «удалить
+ * совсем» по свежей записи стиралась хроника восстанавливаемого окружения). Соседняя запись без
+ * метки времени (её даёт только ручная правка имени в `.trash`) блокирует чистку целиком:
+ * возраст её окружения не определить, а угадывать здесь нечем — копия артефакта может быть одной.
  */
 function pruneTrashSnapshots(loop: Loop, dirName: string): void {
   const entry = trashEntryParts(dirName);
   if (entry.ts === null || entry.name === '') return;
-  pruneAgentSnapshots(loop.storeDir, storeAgentKey(join(loop.root, entry.name)), entry.ts);
+  const siblings = listTrash(loop.root).filter((e) => e.kind === 'dir' && e.name === entry.name);
+  if (siblings.some((e) => e.ts === null)) return;
+  const minAt = siblings.reduce((max, e) => Math.max(max, e.ts ?? 0), 0);
+  pruneAgentSnapshots(loop.storeDir, storeAgentKey(join(loop.root, entry.name)), minAt, entry.ts);
 }
 
 /**
@@ -508,13 +515,18 @@ function rootsOwn(
       const dest = busy ? join(storeDir, storeRootSnapshotName(root, agentKey, now)) : target;
       try {
         mkdirSync(storeDir, { recursive: true });
+        // Пунинг лишней копии дерева пакетов (`npm.from-…`, `git.from-…`) — ДО переезда и при
+        // ЛЮБОМ состоянии общего корня. Порядок принципиален: пока свежая копия ещё не в
+        // хранилище, пунинг не может удалить то, что обязан вернуть `own.undo` при откате
+        // включения (у старых снимков `at` бывает свежее «сейчас»: отматывание часов, `<store>`
+        // из бэкапа или с другой машины). Вызов и при свободном корне: иначе хроника пары
+        // (корень, агент), накопленная раньше, не сокращается никогда. Под занятом корне
+        // зарезервирована клетка окна под копию, которая сейчас появится. Артефактные корни
+        // функция пропускает: их пунинг внутри `mergeRootContents`, там копия может быть последней.
+        prunePackageSnapshots(storeDir, root, agentKey, busy ? 1 : 0);
         if (!busy) rmSync(target, { recursive: true, force: true }); // пустая папка освобождает место под переезд
         renameSync(from, dest);
         snapshots.set(root, dest);
-        // Лишняя копия дерева пакетов (`npm.from-…`, `git.from-…`) — сотни мегабайт на каждое
-        // включение при занятом общем корне, поэтому граница роста нужна и ей (артефактные
-        // снимки пунятся внутри `mergeRootContents` — там копия может быть последней).
-        if (busy) prunePackageSnapshots(storeDir, root, agentKey);
         if (!busy) moved.set(root, 'whole');            // переехало всё своё — конфликта нет
         else moved.set(root, []);                       // лишняя копия уехала в снимок, общего не тронули
       } catch {

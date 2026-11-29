@@ -785,6 +785,53 @@ test('сквозной: включение при занятом общем ко
     'снимки другого агента чистка не трогает');
 });
 
+// Находка 2 ревью `cf066cf`: пунинг обязан идти ДО переезда копии. Иначе, если у старых снимков
+// `at` свежее «сейчас» (отматывание часов, `<store>` из бэкапа или с другой машины), пунинг
+// удаляет ровно ту копию, которую обязан вернуть `own.undo` при откате включения.
+test('сквозной: свежий пакетный снимок выживает, когда у старых копий at свежее текущего момента', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  const key = storeAgentKey(join(rt, 'e1'));
+  const store = join(rt, '.store');
+  const future = Date.now() + 60_000;                       // «будущие» метки старых копий
+  for (let i = 1; i <= 5; i++) {
+    mkdirSync(join(store, storeRootSnapshotName('npm', key, future + i * 1000)), { recursive: true });
+  }
+  mkdirSync(join(rt, 'e1', 'npm', 'node_modules', 'pi-zentui'), { recursive: true });
+  writeFileSync(join(rt, 'e1', 'npm', 'node_modules', 'pi-zentui', 'package.json'),
+    JSON.stringify({ name: 'pi-zentui', version: '1.0.0' }));
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+
+  await driveAt(rt, ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);  // включаем e1
+
+  const pre = `npm.from-${key}-`;
+  const ats = readdirSync(store).filter((n) => n.startsWith(pre))
+    .map((n) => Number(n.slice(pre.length)));
+  assert.equal(ats.length, 5, `пять снимков на пару (корень, агент): ${ats.join(', ')}`);
+  assert.equal(ats.filter((at) => at < future).length, 1,
+    'копия этого включения на месте — её не съел пунинг со «старыми» метками');
+  assert.equal(lstatSync(join(rt, 'e1', 'npm')).isSymbolicLink(), true, 'корень связан');
+});
+
+// Та же находка, вторая половина: при свободном общем корне нового снимка не появляется, но
+// хроника пары обязана сокращаться — иначе накопленные раньше копии не убираются никогда.
+test('сквозной: включение со свободным общим корнем тоже чистит старые снимки пары npm.from-*', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  const store = join(rt, '.store');
+  // При первом включении своим содержимым первым переезжает основной агент: у него общий корень
+  // пуст, нового снимка не появляется — и именно поэтому пунинг нужен не только занятым.
+  const key = storeAgentKey(agent);
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    mkdirSync(join(store, storeRootSnapshotName('npm', key, at)), { recursive: true });
+  }
+  await driveWithRoot(rt, ENABLE, agent);
+  const left = readdirSync(store).filter((n) => n.startsWith(`npm.from-${key}-`)).sort();
+  assert.deepEqual(left, [3, 4, 5, 6, 7].map((at) => storeRootSnapshotName('npm', key, at)),
+    'до починки пунинг при свободном корне не вызывался вовсе — осталось бы семь копий');
+});
+
 test('сквозной: `⚠` конфликта не переезжает на окружение с именем-префиксом (`e0` и `e0-copy`)', async () => {
   const { rt, agent } = rootWithArtifacts();
   // клон штатным `C` даёт имя `<имя>-copy`: снимок `skills.from-e0-copy-…` не обязан «звучать» у e0

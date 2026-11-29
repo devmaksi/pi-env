@@ -566,19 +566,46 @@ test('pruneAgentSnapshots: окончательное удаление окру�
   // То же имя заняло новое окружение (ключ считается от пути): его снимки старше удалять нельзя.
   const fresh = storeRootSnapshotName('skills', key, 5000);
   mkdirSync(join(store, fresh, 'dup'), { recursive: true });
-  pruneAgentSnapshots(store, key, 4000);          // метка записи корзины
+  pruneAgentSnapshots(store, key, 0, 4000);       // метка записи корзины, соседей в корзине нет
   const left = readdirSync(store).filter((n) => n.includes('from-')).sort();
   assert.deepEqual(left, [storeRootSnapshotName('skills', other, 1500), fresh].sort(),
     'своя хроника удалена, чужая и более свежая — нет');
 });
 
-test('pruneAgentSnapshots: запись без метки времени не определяет возраст снимков', () => {
+test('pruneAgentSnapshots: снимок новее maxAt не удаляется', () => {
   const store = tmpDir();
   mkdirSync(join(store, storeRootSnapshotName('skills', K('e1', '/x/e1'), 1000)), { recursive: true });
-  // `ts === null` обрабатывает слой эффектов (вызов функции не выполняется), поэтому сама
-  // функция обязана требовать границу: `maxAt` раньше снимка ничего не удаляет.
-  pruneAgentSnapshots(store, K('e1', '/x/e1'), 999);
+  pruneAgentSnapshots(store, K('e1', '/x/e1'), 0, 999);
   assert.ok(existsSync(join(store, storeRootSnapshotName('skills', K('e1', '/x/e1'), 1000))));
+});
+
+// Находка 1 ревью `cf066cf`: у одного имени в корзине бывает несколько записей, и все они носят
+// один ключ каталога. Верхней границы мало: «удалить совсем» по свежей записи стирал снимки
+// окружения, которое всё ещё лежит в корзине (копию артефакта и `⚠` о ней).
+test('pruneAgentSnapshots: нижняя граница — хроника предыдущего поколения того же имени остаётся', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const key = K('e0', join(root, 'e0'));
+  const older = storeRootSnapshotName('skills', key, 1000);      // поколение A, всё ещё в корзине
+  const newer = storeRootSnapshotName('npm', key, 6000);         // поколение B, его удаляют совсем
+  mkdirSync(join(store, older, 'dup'), { recursive: true });
+  mkdirSync(join(store, newer, 'dup'), { recursive: true });
+  pruneAgentSnapshots(store, key, 5000, 7000);                   // сегмент записи B
+  assert.equal(existsSync(join(store, newer)), false, 'своя хроника убрана');
+  assert.ok(existsSync(join(store, older)), 'хроника поколения A в корзине не тронута');
+  pruneAgentSnapshots(store, key, 0, 4000);                      // дальше удаляют запись A
+  assert.equal(existsSync(join(store, older)), false, 'с последней записью имени уходит и её хроника');
+});
+
+test('prunePackageSnapshots: окно считает копию, которая появится этим включением (reserved = 1)', () => {
+  const store = tmpDir();
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    mkdirSync(join(store, storeRootSnapshotName('npm', K('e1'), at)), { recursive: true });
+  }
+  prunePackageSnapshots(store, 'npm', K('e1'), 1);   // до переезда свежей копии
+  const left = readdirSync(store).filter((n) => n.startsWith(`npm.from-${K('e1')}-`)).sort();
+  assert.deepEqual(left, [4, 5, 6, 7].map((at) => storeRootSnapshotName('npm', K('e1'), at)),
+    'после переезда копии пары остаётся ровно пять снимков');
 });
 
 test('repairStoreRootLinks: чинит только broken, linked не трогает', () => {

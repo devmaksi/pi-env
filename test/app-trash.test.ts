@@ -80,7 +80,7 @@ test('app: окончательное удаление окружения уби
 
   // то же имя заняло новое окружение — тот же ключ каталога, снимок свежее метки корзины
   mkdirSync(join(root, 'e0'), { recursive: true });
-  const fresh = storeRootSnapshotName('skills', key, Date.now() + 60_000);   // sнимок заметно позже метки корзины
+  const fresh = storeRootSnapshotName('skills', key, Date.now() + 60_000);   // снимок заметно позже метки корзины
   mkdirSync(join(store, fresh), { recursive: true });
 
   // список: основной, e0 (новое), «Создать», «Корзина» → Enter → X → Enter (совсем)
@@ -89,6 +89,55 @@ test('app: окончательное удаление окружения уби
   assert.ok(own.every((s) => !existsSync(join(store, s))), `снимки удалённого окружения убраны: ${readdirSync(store).join(', ')}`);
   assert.ok(existsSync(join(store, foreign)), 'хроника другого окружения цела');
   assert.ok(existsSync(join(store, fresh)), 'снимок окружения, занявшего то же имя позже, цел');
+});
+
+// Находка 1 ревью `cf066cf`: у одного имени в корзине бывает несколько записей, и все они носят
+// один ключ каталога. Без нижней границы сегмента «удалить совсем» по свежей записи (курсор 0 —
+// свежая запись сверху) стиралась хроника окружения, которое ещё лежит в корзине: копия предмета,
+// не переехавшего в общий каталог, и `⚠` о ней.
+test('app: две записи одного имени — «удалить совсем» по свежей не трогает хронику старой', async () => {
+  const root = tmpRoot();
+  const store = join(root, '.store');
+  const key = storeAgentKey(join(root, 'e0'));
+  const older = storeRootSnapshotName('skills', key, 1000);      // поколение A: снимок до первого удаления
+  mkdirSync(join(store, older, 'dup'), { recursive: true });
+  await drive(root, [...KEYS_DELETE, 'ctrlc']);
+  const t1 = listTrash(root)[0]!.ts!;
+  assert.ok(existsSync(join(store, older)), 'пока окружение в корзине, его хроника цела');
+
+  // новое окружение на том же пути (тот же ключ): снимок между T1 и T2
+  mkdirSync(join(root, 'e0'));
+  writeFileSync(join(root, 'e0', 'settings.json'), '{}');
+  const newer = storeRootSnapshotName('skills', key, t1 + 5);
+  mkdirSync(join(store, newer, 'dup'), { recursive: true });
+  await new Promise((r) => setTimeout(r, 20));                   // T2 обязана быть позже снимка B
+  await drive(root, [...KEYS_DELETE, 'ctrlc']);
+  assert.equal(listTrash(root).length, 2, 'две записи одного имени');
+
+  // список корзины: основной, «Создать», «Корзина» → Enter → X → Enter (совсем) по курсору 0
+  await drive(root, ['down', 'down', 'enter', 'x', 'enter', 'ctrlc']);
+  assert.equal(listTrash(root).length, 1, 'удалена свежая запись');
+  assert.equal(existsSync(join(store, newer)), false, 'хроника удалённого поколения убрана');
+  assert.ok(existsSync(join(store, older)), 'хроника поколения в корзине не тронута');
+
+  // восстановление возвращает окружение вместе с копией конфликта
+  await drive(root, ['down', 'down', 'enter', 'enter', 'ctrlc']);
+  assert.ok(existsSync(join(root, 'e0')), 'поколение A восстановлено');
+  assert.ok(existsSync(join(store, older)), 'и его копия цела');
+});
+
+// Соседняя запись того же имени без метки времени (её даёт только ручная правка имени в `.trash`):
+// возраст её окружения не определить, а угадывать нечем — копия артефакта может быть единственной.
+test('app: соседняя запись имени без метки времени отключает чистку снимков', async () => {
+  const root = tmpRoot();
+  const store = join(root, '.store');
+  const own = storeRootSnapshotName('skills', storeAgentKey(join(root, 'e0')), 1000);
+  mkdirSync(join(store, own, 'dup'), { recursive: true });
+  await drive(root, [...KEYS_DELETE, 'ctrlc']);
+  mkdirSync(join(root, '.trash', 'e0'), { recursive: true });     // запись `e0` без @<мс>
+  await drive(root, ['down', 'down', 'enter', 'x', 'enter', 'ctrlc']);
+  assert.equal(listTrash(root).length, 1, 'датированная запись удалена');
+  assert.ok(existsSync(join(store, own)), 'чистки нет: возраст соседней записи неизвестен');
 });
 
 test('app: суб-экран корзины — Enter восстанавливает окружение, X + Enter удаляет совсем', async () => {
