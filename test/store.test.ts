@@ -10,7 +10,7 @@ import {
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
-  ARTIFACT_ROOTS, mergeRootContents, pruneRootSnapshots, storeRootConflicts, storeRootSnapshotName,
+  ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneRootSnapshots, storeRootConflicts, storeRootSnapshotName,
 } from '../src/store.js';
 import { t } from '../src/i18n.js';
 
@@ -456,6 +456,62 @@ test('pruneRootSnapshots: снимков конфликта одной пары 
   pruneRootSnapshots(store, 'skills', 'e1');
   const left = readdirSync(store).filter((n) => n.startsWith('skills.from-e1-')).sort();
   assert.deepEqual(left, [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', 'e1', n)), 'старые копии убраны');
+});
+
+test('parseStoreRootSnapshot: окружение с дефисом и время в суффиксе', () => {
+  assert.deepEqual(parseStoreRootSnapshot('skills.from-dev-copy-1700'), { root: 'skills', envName: 'dev-copy', at: 1700 });
+  assert.deepEqual(parseStoreRootSnapshot('skills.from-e1-2-1700'), { root: 'skills', envName: 'e1-2', at: 1700 },
+    'время — последняя группа `-<цифры>`, окружение `e1-2` читается целиком');
+  assert.equal(parseStoreRootSnapshot('skills.from-e1'), null, 'без метки времени это не снимок');
+  assert.equal(parseStoreRootSnapshot('skills.from-e1-x'), null);
+  assert.equal(parseStoreRootSnapshot('secrets.from-e1-1700'), null, 'не корень хранилища');
+});
+
+test('storeRootConflicts: снимок `dev-copy` не приписывается окружению `dev`', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'общий');
+  mkdirSync(join(store, 'skills.from-dev-copy-1000', 'dup'), { recursive: true });
+  assert.deepEqual(storeRootConflicts(store, 'dev'), [], 'у dev своих снимков нет — `⚠` быть не должно');
+  assert.deepEqual(storeRootConflicts(store, 'dev-copy'), ['skills/dup']);
+});
+
+test('pruneRootSnapshots: окружение `dev` не удаляет снимки `dev-copy`', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  for (const at of [1000, 2000, 3000, 4000, 5000, 6000]) {
+    mkdirSync(join(store, storeRootSnapshotName('skills', 'dev-copy', at), 'dup'), { recursive: true });
+  }
+  pruneRootSnapshots(store, 'skills', 'dev');   // у dev нет ни одного снимка
+  const left = readdirSync(store).filter((n) => n.startsWith('skills.from-')).sort();
+  assert.equal(left.length, 6, `чужие копии целы: ${JSON.stringify(left)}`);
+});
+
+test('pruneRootSnapshots: копия неразрешённого конфликта старше окна остаётся', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const env = join(root, 'e9');
+  mkdirSync(join(store, 'skills', 'dup-a'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup-a', 'SKILL.md'), 'общий A');
+  const merge = (name: string, at: number) => {
+    mkdirSync(join(env, 'skills', name), { recursive: true });
+    writeFileSync(join(env, 'skills', name, 'SKILL.md'), `своя ${name} ${at}`);
+    const r = mergeRootContents(env, store, 'skills', 'e9', at);
+    rmSync(join(env, 'skills'), { recursive: true, force: true });
+    return r.merged.conflicts;
+  };
+  assert.deepEqual(merge('dup-a', 1), ['dup-a']);
+  mkdirSync(join(store, 'skills', 'dup-b'), { recursive: true });
+  for (const at of [2, 3, 4, 5, 6]) assert.deepEqual(merge('dup-b', at), ['dup-b']);
+  const left = readdirSync(store).filter((n) => n.startsWith('skills.from-e9-')).sort();
+  assert.deepEqual(left, [1, 2, 3, 4, 5, 6].map((at) => storeRootSnapshotName('skills', 'e9', at)),
+    'копия dup-a — единственная: пунинг её не трогает, хотя она старше окна');
+  assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/dup-a', 'skills/dup-b']);
+  rmSync(join(store, 'skills', 'dup-a'), { recursive: true, force: true });   // конфликт разрешили
+  pruneRootSnapshots(store, 'skills', 'e9');
+  const after = readdirSync(store).filter((n) => n.startsWith('skills.from-e9-')).sort();
+  assert.deepEqual(after, [2, 3, 4, 5, 6].map((at) => storeRootSnapshotName('skills', 'e9', at)),
+    'разрешённую копию за окном уборка забирает');
 });
 
 test('repairStoreRootLinks: чинит только broken, linked не трогает', () => {

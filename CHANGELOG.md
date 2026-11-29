@@ -154,6 +154,15 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   the name is still occupied in the shared catalog — resolving the conflict by hand clears the
   marker — and the conflict snapshots are pruned to the five newest per root and environment
   (`pruneRootSnapshots`), so repeated enables no longer accumulate copies forever.
+- **A conflict snapshot belongs to exactly one environment.** Snapshot names are parsed exactly
+  (`parseStoreRootSnapshot`: root, environment, and the milliseconds in the last `-<digits>` group),
+  never looked up by the prefix `from-<env>-`. The clone screen names its copy `⟨name⟩-copy`, and a
+  prefix lookup gave `dev` a warning for `dev-copy`'s snapshot and — worse — pruning deleted those
+  foreign copies. Pruning also never removes the last copy of a still-unresolved name: while the
+  shared catalog holds a foreign file under that name and no newer snapshot has the environment's
+  copy, the snapshot survives, so pruning can no longer destroy the only copy of an artifact along
+  with its warning. Growth stays bounded — one newest copy per unresolved name, resolved names beyond
+  the window are removed.
 - Tests: `test/artifacts.test.ts` (entry parsing, pi's matching semantics, item detection per root,
   `compositionOf`, ordinary `+path` entries are preserved, `!` globs and the `!` → `+` → `-`
   precedence, the glob matcher compared with Pi's `minimatch` case by case), `test/store.test.ts`

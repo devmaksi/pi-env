@@ -728,6 +728,25 @@ test('сквозной: занятое имя артефакта не перез
   assert.ok(again.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))), again.join('\n').slice(-900));
 });
 
+test('сквозной: `⚠` конфликта не переезжает на окружение с именем-префиксом (`e0` и `e0-copy`)', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  // клон штатным `C` даёт имя `<имя>-copy`: снимок `skills.from-e0-copy-…` не обязан «звучать» у e0
+  file(join(rt, 'e0-copy', 'skills', 'own-a', 'SKILL.md'), 'копия');
+  writeFileSync(join(rt, 'e0-copy', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  await driveAt(rt, ENABLE, agent);                                                  // включаем e0
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent); // и e0-copy
+  const store = join(rt, '.store');
+  assert.ok(readdirSync(store).some((n) => n.startsWith('skills.from-e0-copy-')), 'снимок конфликта — у e0-copy');
+  // e0: конфликта нет → `⚠` в инфо-панели нет
+  const { painted: e0 } = await driveAt(rt, ['down', 'ctrlc'], agent);
+  assert.ok(!e0.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))),
+    `e0 не обязан видеть чужой снимок: ${e0.join('\n').slice(-600)}`);
+  // e0-copy: он и есть владелец конфликта
+  const { painted: copy } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);
+  assert.ok(copy.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))),
+    copy.join('\n').slice(-600));
+});
+
 test('сквозной: сохранение формы связанного окружения оставляет файлы хранилища целыми', async () => {
   const { rt, agent } = rootWithArtifacts();
   await driveAt(rt, ENABLE, agent);

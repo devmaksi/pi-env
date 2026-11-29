@@ -248,9 +248,41 @@ export function storeRootSnapshotName(root: StoreRoot, envName: string, now: num
   return `${storeRootSnapshotPrefix(root, envName)}${now}`;
 }
 
-/** Префикс имени снимка копии корня (по нему же снимок находится при перечитывании хранилища). */
+/** Префикс имени снимка копии корня (только для создания имени: по нему снимки НЕ ищутся). */
 export function storeRootSnapshotPrefix(root: StoreRoot, envName: string): string {
-  return `${root}.from-${envName.replace(/[/@\\s]/g, '-')}-`;
+  return `${root}.from-${storeEnvPart(envName)}-`;
+}
+
+/** Как имя окружения попадает в имя снимка (символы, ломающие один уровень пути, свёрнуты в `-`). */
+function storeEnvPart(envName: string): string {
+  return envName.replace(/[/@\\s]/g, '-');
+}
+
+/** Разобранное имя снимка копии корня. */
+export interface StoreRootSnapshot {
+  root: StoreRoot;
+  /** Окружение снимка в его «имя-в-файловой-системе» форме (ср. `storeEnvPart`). */
+  envName: string;
+  /** Метки времени создания. */
+  at: number;
+}
+
+/**
+ * Точный разбор имени снимка: `<корень>.from-<окружение>-<мс>`.
+ * Снимки НЕ ищутся префиксом `from-<окружение>-`: окружение `dev-copy` начинает снимки
+ * `skills.from-dev-copy-…`, и префикс окружения `dev` (`skills.from-dev-`) матчит их тоже
+ * — чужой `⚠` и, что хуже, чужие копии удаляются пунингом. Имена окружения разрешены
+ * `[A-Za-z0-9_-]`, поэтому время — ПОСЛЕДНЯЯ группа `-<цифры>`: окружение `e1-2` и снимок
+ * `skills.from-e1-2-<мс>` разбираются однозначно.
+ */
+export function parseStoreRootSnapshot(name: string): StoreRootSnapshot | null {
+  const m = /^(?<root>\w+)\.from-(?<env>.+)-(?<at>\d+)$/.exec(name);
+  const root = m?.groups?.root;
+  const env = m?.groups?.env;
+  const at = m?.groups?.at;
+  if (root === undefined || env === undefined || at === undefined) return null;
+  if (!(STORE_ROOTS as readonly string[]).includes(root)) return null;
+  return { root: root as StoreRoot, envName: env, at: Number(at) };
 }
 
 /** Артефактный ли корень (тот, чей состав задают записи `settings.<root>`). */
@@ -258,12 +290,26 @@ export function isArtifactRoot(root: StoreRoot): root is ArtifactRoot {
   return (ARTIFACT_ROOTS as readonly StoreRoot[]).includes(root);
 }
 
-/** Корень, чью копию содержит снимок (`skills.from-e0-1732…` → `skills`); null — имя не снимок. */
-function snapshotRoot(name: string): StoreRoot | null {
-  const dot = name.indexOf('.from-');
-  if (dot <= 0) return null;
-  const root = name.slice(0, dot);
-  return (STORE_ROOTS as readonly string[]).includes(root) ? (root as StoreRoot) : null;
+type Snapshot = StoreRootSnapshot & { name: string };
+
+/** Все снимки копий корней хранилища: ОДИН обход каталога, сортировка по времени (свежий первым). */
+function storeSnapshots(storeDir: string): Snapshot[] {
+  let names: string[];
+  try {
+    names = readdirSync(storeDir);
+  } catch {
+    return [];
+  }
+  return names
+    .map((name) => { const p = parseStoreRootSnapshot(name); return p === null ? null : { ...p, name }; })
+    .filter((x): x is Snapshot => x !== null)
+    .sort((a, b) => b.at - a.at);
+}
+
+/** Снимки одного корня одного окружения: имя окружения обязано совпасть целиком. */
+function rootSnapshots(storeDir: string, root: StoreRoot, envName: string): Snapshot[] {
+  const env = storeEnvPart(envName);
+  return storeSnapshots(storeDir).filter((s) => s.root === root && s.envName === env);
 }
 
 /**
@@ -274,24 +320,18 @@ function snapshotRoot(name: string): StoreRoot | null {
  * Предмет считается конфликтом только пока копия лежит в снимке, а имя в общем каталоге по-прежнему
  * занято чужим файлом: освободившееся имя (конфликт разрешили) `⚠` не даёт — иначе метка жила бы
  * вечно, потому что снимки остаются. `R` чинит ссылки, а не содержимое, поэтому конфликта он не
- * снимает; список дедуплицирован по именам.
+ * снимает; список дедуплицирован по именам. Снимки берутся точным разбором имени (`envName` обязан
+ * совпасть целиком), иначе `dev` получил бы `⚠` по снимкам `dev-copy`.
  */
 export function storeRootConflicts(storeDir: string, envName: string): string[] {
-  let names: string[];
-  try {
-    names = readdirSync(storeDir);
-  } catch {
-    return [];
-  }
+  const env = storeEnvPart(envName);
   const out = new Set<string>();
-  for (const name of names) {
-    const root = snapshotRoot(name);
-    if (root === null || !isArtifactRoot(root)) continue;
-    if (!name.startsWith(storeRootSnapshotPrefix(root, envName))) continue;
+  for (const snap of storeSnapshots(storeDir)) {
+    if (!isArtifactRoot(snap.root) || snap.envName !== env) continue;
     try {
-      for (const item of readdirSync(join(storeDir, name))) {
-        if (!existsSync(join(storeDir, root, item))) continue;   // имя свободно — копия уже не конфликт
-        out.add(`${root}/${item}`);   // одно имя в нескольких снимках — один пункт списка
+      for (const item of readdirSync(join(storeDir, snap.name))) {
+        if (!existsSync(join(storeDir, snap.root, item))) continue;   // имя свободно — копия уже не конфликт
+        out.add(`${snap.root}/${item}`);   // одно имя в нескольких снимках — один пункт списка
       }
     } catch {
       /* снимок не читается — предмет не показываем, сам факт переезда виден по снимку */
@@ -300,15 +340,44 @@ export function storeRootConflicts(storeDir: string, envName: string): string[] 
   return [...out].sort((a, b) => a.localeCompare(b));
 }
 
+
 /** Сколько снимков конфликта держать для одной пары (корень, окружение) — как у моделей. */
 const ROOT_SNAPSHOT_KEEP = 5;
 
 /**
  * Снимки конфликта не должны плодиться бесконечно: каждое включение с занятым именем
- * создаёт новый `<корень>.from-<окр>-<мс>`, и старые копии только занимают место.
+ * создаёт новый `<корень>.from-<окр>-<мс>`. Пунинг держит `keep` последних копий ИЕ
+ * не трогает ни одну копию ещё НЕ разрешённого конфликта: если под именем в общем каталоге
+ * по-прежнему чужой файл, а своей копии больше нет ни в одном более свежем снимке, копия
+ * в этом снимке — единственная, и удалить её означало бы молча уничтожить артефакт
+ * окружения вместе с `⚠` о нём. Граница роста: на каждое неразрешённое имя остаётся ровно
+ * одна (самая свежая) копия, поэтому рост ограничен числом конфликтных имён.
  */
 export function pruneRootSnapshots(storeDir: string, root: StoreRoot, envName: string, keep = ROOT_SNAPSHOT_KEEP): void {
-  pruneSnapshots(storeDir, storeRootSnapshotPrefix(root, envName), keep);
+  const target = storePackagesRoot(storeDir, root);
+  const covered = new Set<string>();   // имена, чья копия уже есть в более свежем оставленном снимке
+  let window = keep;
+  for (const snap of rootSnapshots(storeDir, root, envName)) {   // от свежего к старому
+    let items: string[];
+    try {
+      items = readdirSync(join(storeDir, snap.name));
+    } catch {
+      continue;                        // снимок не читается — удалять нельзя
+    }
+    const unresolved = items.filter((item) => existsSync(join(target, item)));
+    const lastCopy = unresolved.some((item) => !covered.has(item));
+    const inWindow = window > 0;
+    if (inWindow) window--;
+    if (inWindow || lastCopy) {
+      for (const item of unresolved) covered.add(item);
+      continue;
+    }
+    try {
+      rmSync(join(storeDir, snap.name), { recursive: true, force: true });
+    } catch {
+      /* снимок остался — не критично */
+    }
+  }
 }
 
 /** Результат слияния своего содержимого артефактного корня с общим каталогом хранилища. */
