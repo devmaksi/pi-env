@@ -24,8 +24,8 @@ test('listLength', () => {
   assert.equal(listLength('extensions', 0), 2);
   // Строка «Убрать осиротевшие пакеты» — только когда осиротевшие есть: без неё курсор
   // не доезжает до несуществующей кнопки, с ней — доезжает.
-  assert.equal(listLength('extensions', 0, 3, 0, { ...initialState(), storeOrphans: ['npm:x'] }), 6);
-  assert.equal(listLength('extensions', 0, 3, 0, { ...initialState(), storeOrphans: [] }), 5);
+  assert.equal(listLength('extensions', 0, 3, { ...initialState(), storeOrphans: ['npm:x'] }), 6);
+  assert.equal(listLength('extensions', 0, 3, { ...initialState(), storeOrphans: [] }), 5);
   assert.equal(listLength('settings', 0), SETTINGS_COUNT);
   assert.equal(SETTINGS_COUNT, 5);
   assert.equal(LANGUAGE_ROW, 4);

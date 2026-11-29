@@ -156,14 +156,17 @@ export type Action =
   | { type: 'self-update-result'; info: SelfUpdate | null }
   | { type: 'changelog-result'; ok: boolean; rows: ChangelogRow[] };
 
-export function listLength(tab: Tab, envCount: number, pkgCount = 0, mcpCount = 0, state?: AppState): number {
+export function listLength(tab: Tab, envCount: number, pkgCount = 0, state?: AppState): number {
   if (tab === 'envs') return envCount + 2; // окружения + «Создать» + «Корзина»
   // пакеты + «Обновить все» + «Установить» + «Убрать осиротевшие пакеты» (есть только когда
   // осиротевшие есть — иначе строка была бы обещанием без работы)
   if (tab === 'extensions') return pkgCount + 2 + (state !== undefined && state.storeOrphans.length > 0 ? 1 : 0);
-  // mcp: длина — из того же union-списка, что рисует кадр (`mcpRows`); `mcpCount` — только для
-  // вызовов без снимка (живого отчёта нет → union = конфиг).
-  if (tab === 'mcp') return state !== undefined ? mcpRows(state) : mcpCount + 1;
+  // mcp: длина — из того же union-списка, что рисует кадр (`mcpRows`), поэтому снимок обязателен:
+  // счёт по `catalog.mcp.length` живые строки вне `mcp.json` не видит (кнопка «Добавить»
+  // становилась недостижимой). Отдельного «счёта без снимка» здесь нет намеренно: число на месте
+  // `state` больше не принимает компилятор, а без снимка возвращаем 0 — «списка нет» видно сразу,
+  // тогда как правдоподобная длина молча ломала бы навигацию.
+  if (tab === 'mcp') return state === undefined ? 0 : mcpRows(state);
   if (tab === 'settings') return SETTINGS_COUNT;
   if (tab === 'update') return state === undefined ? 0 : updateListLength(state);
   return 0;
@@ -198,7 +201,7 @@ function clampMcpSelected(state: AppState): AppState {
 }
 
 function clampSelected(state: AppState, ctx: ReducerCtx): number {
-  const len = listLength(state.tab, ctx.envNames.length, packagesOf(state, state.tab).length, state.catalog.mcp.length, state);
+  const len = listLength(state.tab, ctx.envNames.length, packagesOf(state, state.tab).length, state);
   return Math.max(0, Math.min(state.selected, len - 1));
 }
 
@@ -417,7 +420,7 @@ function onUpDown(state: AppState, delta: number, ctx: ReducerCtx): AppState {
   if (state.sub !== null) return state;
   // `state` обязателен: длина списка «Расширения» зависит от снимка осиротевших, без него
   // курсор не доезжает до строки чистки.
-  const len = listLength(state.tab, ctx.envNames.length, packagesOf(state, state.tab).length, state.catalog.mcp.length, state);
+  const len = listLength(state.tab, ctx.envNames.length, packagesOf(state, state.tab).length, state);
   if (len === 0) return state;
   const selected = Math.min(len - 1, Math.max(0, state.selected + delta));
   return { ...state, selected };

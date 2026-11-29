@@ -19,8 +19,11 @@ function tabState(over: Partial<AppState> = {}): AppState {
   return { ...initialState(catalog), tab: 'mcp', selected: 0, ...over };
 }
 
-test('listLength: mcp — серверы + «Добавить»', () => {
-  assert.equal(listLength('mcp', 0, 0, 2), 3);
+test('listLength: mcp — серверы + «Добавить» только по снимку', () => {
+  // `mcpCount` из сигнатуры убран: число на месте снимка не принимает компилятор, а без снимка
+  // возвращаем 0 («списка нет»), а не правдоподобную длину по `catalog.mcp.length`.
+  assert.equal(listLength('mcp', 0, 0, tabState()), 3);
+  assert.equal(listLength('mcp', 0), 0);
 });
 
 // Живые серверы вне mcp.json (project-override) входят в нарисованный список, поэтому и длина
@@ -35,7 +38,7 @@ const liveReport = (name: string) => ({
 
 test('listLength mcp со снимком — union конфига и живого отчёта + «Добавить»', () => {
   const s = tabState({ mcpCheck: 'done', mcpLive: liveReport('project-only') });
-  assert.equal(listLength('mcp', 0, 0, s.catalog.mcp.length, s), 4);   // docs, fs, project-only, кнопка
+  assert.equal(listLength('mcp', 0, 0, s), 4);   // docs, fs, project-only, кнопка
 });
 
 test('↓ доезжает до «＋ Добавить», когда есть живой сервер вне mcp.json', () => {
