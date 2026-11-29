@@ -107,9 +107,11 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
 ### Shared artifact roots (slice 2b)
 
 - **The artifacts of an environment are shared too.** `extensions/`, `skills/`, `prompts/`,
-  `themes/` and `agents/` join `npm/` and `git/`: `STORE_ROOTS` is now seven roots
-  (`PACKAGE_ROOTS` + `ARTIFACT_ROOTS`, helper `isArtifactRoot`), enabling storage links all of
-  them onto `<store>/<root>`, `R` repairs all of them, and disabling hands each root back as a
+  `themes/` and `agents/` join `npm/` and `git/`: `STORE_ROOTS` is now seven roots derived as
+  `[...PACKAGE_ROOTS, ...ARTIFACT_ROOTS]` — the roots are listed in one place, helpers
+  `isArtifactRoot` and `isComposedRoot` (which four roots have a composition of `settings.<root>`
+  entries), enabling storage links all of them onto `<store>/<root>`, `R` repairs all of them,
+  and disabling hands each root back as a
   copy. pi reads those roots through a symlinked agent directory (verified on 1.6.1 and 1.7.0 by
   running `DefaultPackageManager.resolve()`/`resourceLoader()` from the installed dist), so no
   feature ticket against pi is needed; the note «Extensions are skipped … Run `pi update

@@ -48,7 +48,6 @@ export function envModelsFile(envDir: string): string {
  * pi 1.6.1 и 1.7.0), поэтому вынести содержимое по-другому нельзя.
  */
 export type StoreRoot = 'npm' | 'git' | 'extensions' | 'skills' | 'prompts' | 'themes' | 'agents';
-export const STORE_ROOTS: readonly StoreRoot[] = ['npm', 'git', 'extensions', 'skills', 'prompts', 'themes', 'agents'];
 
 /** Корни, за которые отвечает пакетный менеджер pi (`pi install`/`update`/`remove`). */
 export const PACKAGE_ROOTS: readonly StoreRoot[] = ['npm', 'git'];
@@ -59,6 +58,15 @@ export const PACKAGE_ROOTS: readonly StoreRoot[] = ['npm', 'git'];
  */
 export type ArtifactRoot = Exclude<StoreRoot, 'npm' | 'git'>;
 export const ARTIFACT_ROOTS: readonly ArtifactRoot[] = ['extensions', 'skills', 'prompts', 'themes', 'agents'];
+
+/**
+ * Все общие корни — ВЫВОД из двух списков, а не третье перечисление: состав держится в одном
+ * месте, и утверждения `AGENTS.md`/`CHANGELOG` («семь корней = `PACKAGE_ROOTS` + `ARTIFACT_ROOTS`»)
+ * совпадают с кодом по построению. Находка 1 ревью `46daabe`: после удаления `isPackageRoot`
+ * `PACKAGE_ROOTS` не имел ни одного потребителя, а `STORE_ROOTS` жил отдельным литералом из семи
+ * значений — новый корень приходилось бы добавлять в два независимых списка.
+ */
+export const STORE_ROOTS: readonly StoreRoot[] = [...PACKAGE_ROOTS, ...ARTIFACT_ROOTS];
 
 /**
  * Артефактные корни, чей СОСТАВ pi читает записями `settings.<корень>`: `RESOURCE_TYPES` pi

@@ -7,7 +7,7 @@ import {
   allRootsLinked, conflictSources, foreignSources, hasBrokenRoot, linkedArtifactRoots, scan, withMain,
   realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment,
 } from '../src/environments.js';
-import { renameStoreRootSnapshots, rewritePackages, storeAgentKey, storeRootSnapshotName } from '../src/store.js';
+import { renameStoreRootSnapshots, rewritePackages, storeAgentKey, storeLinkSummary, storeRootSnapshotName } from '../src/store.js';
 import { patchSettings } from '../src/create.js';
 import { symlinkSync, unlinkSync } from 'node:fs';
 
@@ -630,7 +630,9 @@ test('scan: `⚠` конфликта нет при выключенном хра
 });
 
 // Смешанное частичное состояние связи (один корень связан, другой живёт своей копией) — ровно то,
-// что даёт `rootLinks` со значением `partial`. Фикстура обязана быть смешанной НАСТОЯЩЕВРЕМЕННО:
+// что даёт `storeLinkSummary` со значением `partial` (он же его и закрепляет, находка 3 ревью
+// `46daabe`: комментарий обещал `partial`, а агрегат в тесте не проверялся). Фикстура обязана быть
+// смешанной НАСТОЯЩЕВРЕМЕННО:
 // прошлая версия теста под этим именем крутила один-единственный корень `themes`, поэтому фильтр
 // `storeRootConflicts` по живым корням здесь не проверялся бы вовсе (находка 3 ревью `7d2dadc`).
 test('scan: `⚠` не зависит от других корней: выключенные `themes` не гасят метку связанного `skills`', () => {
@@ -657,6 +659,9 @@ test('scan: `⚠` не зависит от других корней: выклю
     const details = () => scan(dir, store)!.find((e) => e.name === 'e1')!.details;
     assert.equal(details().rootLinks.skills, 'linked');
     assert.equal(details().rootLinks.themes, 'off');
+    // Агрегат — то, что читает строка «Хранилище» формы; именно на нём ломается фильтр по живым
+    // корням, поэтому состояние связи закреплено в тесте, а не только в комментарии.
+    assert.equal(storeLinkSummary(env, store), 'partial', 'смешанная связь: skills связан, themes — своя копия');
     assert.deepEqual(details().artifactConflicts, ['skills/dup'],
       'снимок `themes` на диске, но корень выключен: метка только по связанному корню');
 
@@ -664,6 +669,7 @@ test('scan: `⚠` не зависит от других корней: выклю
     rmSync(join(env, 'themes'), { recursive: true, force: true });
     symlinkSync(join(store, 'themes'), join(env, 'themes'));
     assert.deepEqual(details().artifactConflicts, ['skills/dup', 'themes/dup.json']);
+    assert.equal(storeLinkSummary(env, store), 'partial', 'пакетные корни всё ещё свои — связь частичная');
 
     // и обратный ход: выключение `skills` гасит его метку, оставляя метку `themes`
     unlinkSync(join(env, 'skills'));
@@ -671,6 +677,7 @@ test('scan: `⚠` не зависит от других корней: выклю
     assert.equal(details().rootLinks.skills, 'off');
     assert.deepEqual(details().artifactConflicts, ['themes/dup.json'],
       'связанный корень с конфликтом — один, и он теперь `themes`');
+    assert.equal(storeLinkSummary(env, store), 'partial', 'смешанная связь и в обратную сторону');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

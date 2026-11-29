@@ -132,8 +132,8 @@
   (снимок мог пересчитаться, пока открыт экран подтверждения: очередь обязана убрать ровно то,
   что показано).
 - Общие артефакты (подрез 2b): `extensions/`, `skills/`, `prompts/`, `themes/`, `agents/` — те же
-  симлинки на `<store>/<корень>`: `STORE_ROOTS` = `PACKAGE_ROOTS` + `ARTIFACT_ROOTS` (семь корней,
-  `isArtifactRoot`), включение/`R`/выключение проходят по всем семи, `env-cache` держит их mtime в
+  симлинки на `<store>/<корень>`: `STORE_ROOTS` выведен как `[...PACKAGE_ROOTS, ...ARTIFACT_ROOTS]`
+  (семь корней — одно место перечисления, `isArtifactRoot`), включение/`R`/выключение проходят по всем семи, `env-cache` держит их mtime в
   подписи. pi читает артефактные корни сквозь симлинк каталога агента (проверено прогоном
   `DefaultPackageManager.resolve()`/`resourceLoader()` из dist pi 1.6.1 и 1.7.0), отдельный тик в pi не
   нужен; команда «Extensions are skipped … `pi update --extensions`» касается только пакетных корней,
@@ -644,8 +644,12 @@
   `unlinkModels`/`repairModelsLink`, `enableModelsStorage` (порядок «общий файл → своя копия →
   симлинк», с `undo` при провале симлинка), `archiveEnvModelsIntoStore` (своя копия вне `<root>` →
   снимок хранилища, отдаёт путь снимка) и `restoreFromStoreSnapshot` (откат), `storeFileUsable`;
-  пакетные и артефактные корни (подрезы 2a/2b): `StoreRoot`/`STORE_ROOTS` (`npm`, `git`) +
-  `ARTIFACT_ROOTS` (`extensions`, `skills`, `prompts`, `themes`, `agents`), `isArtifactRoot`,
+  пакетные и артефактные корни (подрезы 2a/2b): `StoreRoot`, `PACKAGE_ROOTS` (`npm`, `git`) +
+  `ARTIFACT_ROOTS` (`extensions`, `skills`, `prompts`, `themes`, `agents`), а `STORE_ROOTS` — их
+  вывод `[...PACKAGE_ROOTS, ...ARTIFACT_ROOTS]` (список корней в одном месте; закреплён тестом
+  `STORE_ROOTS выведен из PACKAGE_ROOTS + ARTIFACT_ROOTS`, находка 1 ревью `46daabe`),
+  `COMPOSED_ROOTS`/`isComposedRoot` (у каких корней есть состав записями `settings.<корень>`),
+  `isArtifactRoot`,
   `storeSettingsFile` (реестр),
   `storePackagesRoot`, `envRootDir`, `rootLinkState`, `storeLinkSummary` (агрегат
   `off`/`linked`/`partial`/`broken`), `storeRegistrySources`, `snapshotStoreManifest`,
@@ -666,7 +670,10 @@
   (пакетные снимки `npm.from-*`/`git.from-*`: `keep` свежих на пару корень+агент, `reserved` — клетка
   окна под копию, которая появится этим включением; зовётся до переезда копии и без условия по занятому
   корню; без охраны неразрешённых копий — она здесь невозможна, а артефактный корень отсекается
-  тем же `isArtifactRoot`, что и скан конфликтов — второго предикатора корней в слое нет), `pruneAgentSnapshots(storeDir, agentKey, minAt, maxAt)` (вся хроника агента во всех
+  тем же `isArtifactRoot`, что и скан конфликтов: дубля дополнения (`isPackageRoot`) в слое нет, а
+  `isComposedRoot` — предикатор другого признака, «у корня есть состав записями
+  `settings.<корень>`» (`COMPOSED_ROOTS`: extensions/skills/prompts/themes, без `agents/`)),
+  `pruneAgentSnapshots(storeDir, agentKey, minAt, maxAt)` (вся хроника агента во всех
   корнях сегментом `minAt < at <= maxAt`: старше границы — чужое прошлое поколение имени, новее —
   окружение, занявшее тот же путь позже),
   `mergeRootContents` (сливание артефактного

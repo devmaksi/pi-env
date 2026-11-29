@@ -9,6 +9,7 @@ import {
   enableModelsStorage, restoreFromStoreSnapshot,
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
+  PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
   pruneRootSnapshots, renameStoreRootSnapshots,
@@ -290,6 +291,22 @@ test('storeLinkSummary: off / linked / partial / broken', () => {
   assert.equal(storeLinkSummary(env, store), 'partial');
   rmSync(join(store, 'npm'), { recursive: true });                    // симлинк npm в никуда
   assert.equal(storeLinkSummary(env, store), 'broken');
+});
+
+// Один источник перечисления общих корней (находка 1 ревью `46daabe`): `PACKAGE_ROOTS` обязан
+// быть потребителем `STORE_ROOTS`, иначе документы («семь корней = PACKAGE_ROOTS + ARTIFACT_ROOTS»)
+// расходятся с кодом, а новый корень правится в двух независимых списках.
+test('STORE_ROOTS выведен из PACKAGE_ROOTS + ARTIFACT_ROOTS: корней ровно семь, дублей нет', () => {
+  assert.deepEqual([...STORE_ROOTS], [...PACKAGE_ROOTS, ...ARTIFACT_ROOTS],
+    'состав корней — вывод из двух списков, а не третье перечисление');
+  assert.equal(new Set(STORE_ROOTS).size, 7, 'семь корней без дублей');
+  assert.deepEqual(ARTIFACT_ROOTS.filter((r) => (PACKAGE_ROOTS as readonly string[]).includes(r)), [],
+    'пакетные и артефактные корни не пересекаются');
+  for (const r of COMPOSED_ROOTS) {
+    assert.ok(isComposedRoot(r) && isArtifactRoot(r) && (STORE_ROOTS as readonly string[]).includes(r),
+      `состав записями пишут только артефактные корни, входящие в STORE_ROOTS: ${r}`);
+  }
+  assert.equal(COMPOSED_ROOTS.length, 4, 'состав есть у четырёх корней, `agents/` — без состава');
 });
 
 test('snapshotStoreManifest: package.json и package-lock.json уходят в .bak-<мс>', () => {
