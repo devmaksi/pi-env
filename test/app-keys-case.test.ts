@@ -8,6 +8,7 @@ import type { Term } from '../src/terminal.js';
 import type { FramePatch } from '../src/diff.js';
 import { DEFAULT_APP_SETTINGS, saveAppSettings } from '../src/appsettings.js';
 import { t } from '../src/i18n.js';
+import { MAX_NAME } from '../src/state.js';
 
 /**
  * Регистр буквенных горячих клавиш на реальном цикле `run()`.
@@ -178,6 +179,21 @@ test('сквозной: кириллица в поле имени новой ф�
   assert.ok(all(shots).includes(`${nameRow}тест▌`),
     `поле имени не показало напечатанное:\n${last(shots).slice(0, 12).join('\n')}`);
   assert.deepEqual(names(root), ['e0'], 'ничего не должно быть создано');
+});
+
+// Находка 3 ревью: 41-й символ имени раньше сбрасывался молча — ни изменения кадра,
+// ни причины. Теперь на лимите в кадре та же строка, что и у остальных отказов поля.
+test('сквозной: на лимите имени в кадре err.name-too-long, копирование не начинается', async () => {
+  const root = tmpRoot();
+  const erase = Array<string>(7).fill('backspace'); // дефолтное имя «e0-copy»
+  const typed = Array<string>(MAX_NAME + 3).fill('a');
+  const shots = await drive(root, ['down', 'C', ...erase, ...typed, 'ctrlc'], 100);
+  const f = all(shots);
+  assert.ok(f.includes(t('ru', 'err.name-too-long', { max: MAX_NAME })),
+    `в кадре нет причины отказа:\n${last(shots).slice(0, 12).join('\n')}`);
+  assert.ok(!f.includes('a'.repeat(MAX_NAME + 1)), 'имя не должно расти за лимит');
+  assert.ok(f.includes('a'.repeat(MAX_NAME)), 'набранное имя обязано быть видно в кадре');
+  assert.deepEqual(names(root), ['e0'], 'копирование с полным именем запускать нельзя');
 });
 
 // --- Гварды: заглавная не горячая там, где открыт суб-экран или другая вкладка ---------

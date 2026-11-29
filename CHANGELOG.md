@@ -315,6 +315,14 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   form name, MCP form fields and both package searches. Backspace erases the character before the
   caret; in the MCP form it used to erase the last character of the value no matter where the caret
   stood.
+- **A limit and an invisible character answer too.** Reaching the name limit used to drop the
+  keystroke without a trace: the frame did not change and nothing explained it. The field now answers
+  «Name: at most 40 characters» (`err.name-too-long`), and the limit counts characters — code points —
+  not UTF-16 blocks, so an emoji costs one rather than two. Separators and format code points (NBSP,
+  soft hyphen, zero-width space, U+2028, ideographic space) are not printable either: the predicate
+  takes the Unicode categories `\p{Cc}\p{Cf}\p{Zs}\p{Zl}\p{Zp}` instead of a numeric range, which let
+  those through, and in a field without validation — the package search — an invisible remainder
+  emptied the list with no reason given. They behave the way the space key does.
 - **The reason comes from validation, not from an input filter.** Names of environments and MCP
   servers stay restricted where the filesystem and `pi` require it: Enter or «Save» answers with
   «Name: Latin letters, digits, "_" and "-" only» (`err.name-invalid`, `err.mcp-name-invalid`)
@@ -325,7 +333,10 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   asserts that neither a step, nor a clamp, nor a delete splits a surrogate pair; the same boundary
   is asserted per field (clone name, form name, MCP name, both package searches). Mutating the step
   or the deletion back to one code unit, and mutating `+ action.length` into `+ 1`, each drop a test
-  in every one of those fields. Also `test/state-clone.test.ts` (cyrillic in the clone name,
+  in every one of those fields. The name limit is covered for the clone, the form and a real `run()`
+  frame (the reason is visible, no copy starts) and `charCount` for character counting; putting the
+  numeric range back into `isPrintable` drops the matrix plus the MCP-name and package-search field
+  tests. Also `test/state-clone.test.ts` (cyrillic in the clone name,
   `err.name-invalid` on Enter, a character outside the BMP kept whole with the caret behind it), `test/state.test.ts` and
   `test/state-ext.test.ts`/`test/state-create.test.ts` (cyrillic in a form name and in a package
   search), `test/render-clone.test.ts` (the frame invariant on a name with cyrillic and a character

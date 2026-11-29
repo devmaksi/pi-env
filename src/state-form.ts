@@ -1,7 +1,8 @@
 import { validateName, envSkillDirName, type EnvSettings } from './create.js';
+import { t } from './i18n.js';
 import { normalizePkgSource, type Catalog, type CatalogPkg, type Provider } from './catalog.js';
 import { isPrintable, type McpFormAdd } from './state-mcp.js';
-import { backspaceBefore, caretNext, caretPrev } from './text.js';
+import { backspaceBefore, caretNext, caretPrev, charCount } from './text.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import type { Action, PkgCheck } from './state.js';
 
@@ -203,7 +204,8 @@ export function formReducer(c: CreateState, action: Action, envNames: string[], 
       return { ...c, name: cut.text, caret: cut.caret, error: null };
     }
     if (isPrintable(action)) {
-      if (c.name.length >= MAX_NAME) return c;
+      // лимит имени отвечает причиной, а не молчаливым сбросом клавиши
+      if (charCount(c.name) >= MAX_NAME) return { ...c, error: t(language, 'err.name-too-long', { max: MAX_NAME }) };
       return {
         ...c,
         name: c.name.slice(0, c.caret) + action + c.name.slice(c.caret),

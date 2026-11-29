@@ -372,6 +372,17 @@ test('каталог: Backspace стирает символ вне BMP из по
   assert.equal(s.ext!.query, '', 'эмодзи стёрт целиком');
 });
 
+// Находка 4 ревью: поиск каталога ничего не проверяет, поэтому невидимый символ
+// (NBSP, мягкий дефис, zero-width space) пустел список без всякой причины.
+test('каталог: невидимые и форматирующие символы не попадают в строку поиска', () => {
+  let s = reducer({ ...tab(), selected: 2 }, 'enter', rc());
+  s = { ...s, ext: { ...s.ext!, catalogStatus: 'ready', catalog: [{ name: 'pi', types: [], downloads: 0, description: null, author: null }] } };
+  for (const ch of ['p', 'i', '\u00a0', '\u00ad', '\u200b', '\u2028', '\u3000']) s = reducer(s, ch, rc());
+  assert.equal(s.ext!.query, 'pi', 'невидимый символ попал в запрос: список пустеет молча');
+  s = reducer(s, 'enter', rc());
+  assert.equal(s.ext!.installing, 'pi', 'невидимый хвост мешал совпадению');
+});
+
 // ─── одна команда «Убрать осиротевшие пакеты (N)» ────────────────────
 
 // Снимок `storeOrphans` — единственное место, откуда вкладка знает про осиротевших: по нему

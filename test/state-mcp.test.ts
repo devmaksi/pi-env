@@ -161,7 +161,7 @@ test('Форма: submit — view submitting', () => {
 // ASCII 0x21..0x7e, поэтому кириллица в поле исчезала молча (тот же класс дефекта, что
 // молчавшая подсказка клавиши): кадр не менялся, ошибки не было.
 test('isPrintable: не-ASCII проходит; сервисные действия, управляющие коды и объекты — нет', () => {
-  for (const ch of ['a', 'Z', '0', '-', '_', '!', '~', 'х', 'Ж', 'ё', 'é', 'β', '中', '😀', '·']) {
+  for (const ch of ['a', 'Z', '0', '-', '_', '!', '~', 'х', 'Ж', 'ё', 'é', 'β', '中', '😀', '·', '\u0301']) {
     assert.equal(isPrintable(ch), true, `«${ch}» обязана печататься в поле`);
   }
   for (const a of ['enter', 'esc', 'tab', 'space', 'backspace', 'up', 'down', 'left', 'right', 'ctrlc']) {
@@ -169,6 +169,12 @@ test('isPrintable: не-ASCII проходит; сервисные действ�
   }
   for (const c of ['\u0000', '\u001b', '\u007f', '\u0080', '\u009f', ' ']) {
     assert.equal(isPrintable(c), false, `управляющий код/пробел U+${c.codePointAt(0)!.toString(16)} не печатается`);
+  }
+  // Находка 4 ревью: разделители и форматные кодпоинты. Раньше стоял числовой
+  // диапазон, и они проходили: в необерегаемом поле невидимый символ оставался в
+  // значении, а причина не называлась.
+  for (const c of ['\u00a0', '\u00ad', '\u200b', '\u200e', '\u2060', '\u2028', '\u2029', '\u3000']) {
+    assert.equal(isPrintable(c), false, `невидимый U+${c.codePointAt(0)!.toString(16)} не печатается`);
   }
   assert.equal(isPrintable('ab'), false, 'две клавиши — не один символ');
   assert.equal(isPrintable({ type: 'run-result', ok: true, message: '' }), false);
@@ -209,6 +215,14 @@ test('Форма MCP: символ вне BMP — каретка после па
   l = reducer(l, 'left', rc(envs(1)));
   assert.equal(l.mcp?.form?.caret, 0, '← должно сесть к левому краю пары, а не внутрь неё');
   assert.ok(reducer(l, 'y', rc(envs(1))).mcp?.form?.name?.isWellFormed(), 'вставка после ← прорезала пару');
+});
+
+// Находка 4 ревью: невидимые символы не должны попадать ни в одно значение поля.
+test('Форма: невидимые и форматирующие символы не попадают в значение', () => {
+  let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  for (const ch of ['a', 'b', '\u00a0', '\u00ad', '\u200b', '\u2028', '\u3000']) s = reducer(s, ch, rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, 'ab', 'невидимый символ попал в имя сервера');
+  assert.equal(s.mcp?.form?.caret, 2);
 });
 
 // Backspace стирает символ ПЕРЕД кареткой, а не последний символ строки: каретка

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { backspaceBefore, caretNext, caretPrev, clampCaret } from '../src/text.js';
+import { backspaceBefore, caretNext, caretPrev, charCount, clampCaret } from '../src/text.js';
 
 // Карточка «Текстовые поля молча игнорируют не-ASCII ввод», находка 1 ревью:
 // каретка и удаление обязаны идти по кодовым точкам, иначе Backspace оставляет
@@ -54,6 +54,13 @@ test('backspaceBefore: стирает символ перед кареткой �
   assert.deepEqual(backspaceBefore(EMOJI + 'a', 3), { text: EMOJI, caret: 2 });
   assert.deepEqual(backspaceBefore(EMOJI + 'a', 1), { text: EMOJI + 'a', caret: 0 },
     'каретка внутри пары: выход к её левому краю, удалять нечего, строка целая');
+});
+
+test('charCount: считает кодовые точки, а не кодовые блоки UTF-16', () => {
+  assert.equal(charCount(''), 0);
+  assert.equal(charCount('копия'), 5);
+  assert.equal(charCount(EMOJI), 1, 'эмодзи — один символ, хотя `length` даёт 2');
+  assert.equal(charCount(EMOJI + 'x' + EMOJI), 3);
 });
 
 test('backspaceBefore: после удаления строка и остаток корректны по суррогатам', () => {

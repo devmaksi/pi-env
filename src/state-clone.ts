@@ -2,7 +2,7 @@ import { validateName } from './create.js';
 import { t } from './i18n.js';
 import { isPrintable } from './state-mcp.js';
 import { MAX_NAME } from './state-form.js';
-import { backspaceBefore, caretNext, caretPrev } from './text.js';
+import { backspaceBefore, caretNext, caretPrev, charCount } from './text.js';
 import { realNamesOf } from './state.js';
 import type { AppState, Action, ReducerCtx } from './state.js';
 
@@ -51,10 +51,14 @@ export function cloneMachine(state: AppState, action: Action, ctx: ReducerCtx): 
     const err = validateName(cl.name, realNamesOf(ctx), state.language);
     return err !== null
       ? { ...state, clone: { ...cl, error: err } }
-      : { ...state, clone: { ...cl, pending: true } };
+      : { ...state, clone: { ...cl, pending: true, error: null } };
   }
   if (isPrintable(action)) {
-    if (cl.name.length >= MAX_NAME) return state;
+    // лимит имени не должен сбрасывать клавишу молча (тот же симптом, что и
+    // выбранный ASCII-фильтр): причина говорит та же строка, что и остальные отказы
+    if (charCount(cl.name) >= MAX_NAME) {
+      return { ...state, clone: { ...cl, error: t(state.language, 'err.name-too-long', { max: MAX_NAME }) } };
+    }
     const name = cl.name.slice(0, cl.caret) + action + cl.name.slice(cl.caret);
     return { ...state, clone: { ...cl, name, caret: cl.caret + action.length, error: null } };
   }

@@ -47,15 +47,31 @@ test('ввод имени, Backspace и каретка ←/→', () => {
   assert.equal(s.clone!.name, 'azb');
 });
 
-test('ошибка имени снимается при вводе, длинное имя не растёт', () => {
+test('ошибка имени снимается при вводе, на лимите имени поле отвечает причиной', () => {
   let s = open({ name: 'пло хое', caret: 7, error: 'Имя: только латинские буквы, цифры, «_» и «-»' });
   s = reducer(s, 'x', ctx);
   assert.equal(s.clone!.error, null);
+  // Находка 3 ревью: за MAX_NAME клавиша раньше сбрасывалась молча — кадр не менялся,
+  // и пользователь не понимал, почему имя не растёт.
   const long = 'a'.repeat(MAX_NAME);
-  let t = open({ name: long, caret: MAX_NAME });
-  t = reducer(t, 'b', ctx);
-  assert.equal(t.clone!.name, long);
-  assert.equal(t.clone!.caret, MAX_NAME);
+  let full = open({ name: long, caret: MAX_NAME });
+  full = reducer(full, 'b', ctx);
+  assert.equal(full.clone!.name, long, 'имя не обязано расти за лимит');
+  assert.equal(full.clone!.caret, MAX_NAME);
+  assert.equal(full.clone!.error, t('ru', 'err.name-too-long', { max: MAX_NAME }));
+});
+
+// Лимит объявлен в символах, поэтому считается по кодовым точкам: `length` считает
+// кодовые блоки UTF-16, и эмодзи стоил бы два символа лимита.
+test('лимит имени считается по кодовым точкам, а не по блокам UTF-16', () => {
+  const name = 'a'.repeat(MAX_NAME - 1);
+  let s = open({ name, caret: name.length });
+  s = reducer(s, '😀', ctx);
+  assert.equal(s.clone!.name, name + '😀', 'символ вне BMP — один символ лимита');
+  assert.equal(s.clone!.error, null);
+  s = reducer(s, 'b', ctx);
+  assert.equal(s.clone!.name, name + '😀');
+  assert.equal(s.clone!.error, t('ru', 'err.name-too-long', { max: MAX_NAME }));
 });
 
 test('Enter с невалидным именем — ошибка в поле, суб-экран открыт, pending не выставлен', () => {

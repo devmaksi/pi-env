@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import {
   initialState, reducer, listLength, makeCtx, realNamesOf, emptyCatalog, freshCreate, freshExt, freshMcpTab, freshClone, busyProcessView,
-  SETTINGS_COUNT, LANGUAGE_ROW, type AppState, type ReducerCtx, type Catalog, type CatalogPkg, type ExtState } from '../src/state.js';
+  SETTINGS_COUNT, LANGUAGE_ROW, MAX_NAME, type AppState, type ReducerCtx, type Catalog, type CatalogPkg, type ExtState } from '../src/state.js';
+import { t } from '../src/i18n.js';
 import { ROW_ACTION, ROW_DELETE } from '../src/state.js';
 
 /** Контекст reducer: имена окружений + раскладка. */
@@ -239,6 +240,15 @@ test('edit: символ вне BMP в имени формы — каретка 
   l = reducer(l, 'left', rc(envs(2)));
   assert.equal(l.create!.caret, base, '← должно сесть к левому краю пары, а не внутрь неё');
   assert.ok(reducer(l, 'y', rc(envs(2))).create!.name.isWellFormed(), 'вставка после ← прорезала пару');
+});
+
+// Находка 3 ревью: 41-й символ имени раньше сбрасывался молча. Причина говорит та же
+// строка, что и остальные отказы поля.
+test('edit: на лимите имени формы поле отвечает err.name-too-long, а не молчит', () => {
+  let s = editState('env0', 0);
+  for (const ch of 'x'.repeat(MAX_NAME + 5)) s = reducer(s, ch, rc(envs(2)));
+  assert.equal(s.create!.name, 'env0' + 'x'.repeat(MAX_NAME - 'env0'.length), 'имя не обязано расти за лимит');
+  assert.equal(s.create!.error, t('ru', 'err.name-too-long', { max: MAX_NAME }));
 });
 
 test('edit: курсор «Удалить» → confirm-delete, Esc — в форму, Enter → deleting', () => {

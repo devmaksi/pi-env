@@ -205,6 +205,7 @@
   "err.name-empty": "Enter an environment name",
   "err.name-invalid": "Name: Latin letters, digits, \"_\" and \"-\" only",
   "err.name-exists": "An environment with this name already exists",
+  "err.name-too-long": "Name: at most {max} characters",
   "err.dir-create": "Failed to create directory {dir}",
   "err.not-found": "Environment not found",
   "err.rename": "Failed to rename environment to {name}",
