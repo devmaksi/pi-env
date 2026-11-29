@@ -3,6 +3,7 @@ import { ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_MCP, RO
 import assert from 'node:assert';
 import { emptyCatalog, initialState, reducer, freshCreate, freshEdit, type AppState, type ReducerCtx, type Catalog } from '../src/state.js';
 import type { CatalogPkg } from '../src/catalog.js';
+import { junkKeys } from './csi-input.js';
 
 /** Контекст reducer: имена окружений + раскладка. */
 const rc = (names: string[], two = true): ReducerCtx => ({ envNames: names, twoColumns: two });
@@ -628,4 +629,27 @@ test('окно установки: X/S/R/E в обоих регистрах — 
   assert.equal(s.create!.query, 'XxSRE');
   assert.equal(s.create!.view, 'install');
   assert.equal(s.create!.installing, null, 'буква не должна запускать установку/удаление');
+});
+
+// Карточка «Unhandled escape sequences inject junk characters into text fields»: четвёртое и
+// пятое поле (имя формы и поиск каталога в форме) страдали от тех же байт CSI: `Delete` → `~`,
+// `Shift+Right` → `;`, `5`, `C`. Цепочка проверяется целиком: байты → `parseKeys` → `reducer`.
+test('имя формы: байты CSI не попадают в значение (цепочка parseKeys → reducer)', () => {
+  let s = withCreate();
+  for (const ch of 'prod') s = reducer(s, ch, rc([]));
+  for (const k of junkKeys()) s = reducer(s, k, rc([]));
+  assert.equal(s.create!.name, 'prod', 'в имя окружения попали байты escape-последовательности');
+  assert.equal(s.create!.caret, 4, 'каретка уехала без клавиши');
+});
+
+test('install: байты CSI не попадают в поиск каталога (цепочка parseKeys → reducer)', () => {
+  const items: CatalogPkg[] = [{ name: 'пакет-а', types: [], downloads: 0, description: null, author: null }];
+  let s: AppState = {
+    ...initialState(catalog),
+    sub: 'create',
+    create: { ...freshEdit('dev', {}, catalog), view: 'install' as const, installCatalog: items, installStatus: 'ready' as const },
+  };
+  for (const ch of 'пакет') s = reducer(s, ch, rc([]));
+  for (const k of junkKeys()) s = reducer(s, k, rc([]));
+  assert.equal(s.create!.query, 'пакет', 'в поиск попали байты escape-последовательности');
 });

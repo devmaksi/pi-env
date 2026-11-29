@@ -4,6 +4,7 @@ import { initialState, reducer, listLength, freshMcpForm, freshMcpTab, enumValue
 import { isPrintable } from '../src/state-mcp.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
+import { junkKeys } from './csi-input.js';
 
 /** Контекст reducer: имена окружений + раскладка. */
 const rc = (names: string[], two = true): ReducerCtx => ({ envNames: names, twoColumns: two });
@@ -404,4 +405,16 @@ test('mcp-live-result (main) с null — статус error, прежний от
   const next = reducer(tabState({ mcpCheck: 'checking', mcpLive: prev }), { type: 'mcp-live-result', ok: false, message: 'boom', scope: 'main', report: null }, rc(envs(0)));
   assert.equal(next.mcpCheck, 'error');
   assert.deepEqual(next.mcpLive, prev);
+});
+
+// Карточка «Unhandled escape sequences inject junk characters into text fields»: имя MCP-сервера
+// — третье поле, куда байты CSI попадали печатными символами (`Delete` → `~`, `Shift+Right` →
+// `;5C`), поэтому «невалидное имя» выглядело как ошибка пользователя.
+test('Форма MCP: байты CSI не попадают в значение (цепочка parseKeys → reducer)', () => {
+  let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  for (const ch of 'srv') s = reducer(s, ch, rc(envs(1)));
+  for (const k of junkKeys()) s = reducer(s, k, rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, 'srv', 'в имя сервера попали байты escape-последовательности');
+  assert.equal(s.mcp?.form?.caret, 3, 'каретка уехала без клавиши');
+  assert.equal(s.mcp?.view, 'add', 'escape-последовательность закрыла форму');
 });

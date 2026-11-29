@@ -346,6 +346,50 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   `e0-copyхплохо` and Enter must print the reason. Put the old ASCII range back and the run breaks at
   that step — the name stays `e0-copy` and the clone really starts — so the check is not vacuous.
 
+### Escape sequences: no junk in text fields
+
+- **`Delete` no longer types `~`.** After `ESC [` `parseKeys` (`src/terminal.ts`) recognized only
+  the arrows `A`..`D` and dropped the rest one byte at a time, printing whatever was left as
+  characters: `Delete` (`ESC [ 3 ~`) and `PageUp` (`ESC [ 5 ~`) inserted `~` into a value,
+  `Shift+Right` (`ESC [ 1 ; 5 C`) — `;`, `5`, `C`, and a terminal reply (`ESC [ ? 1 ; 2 c`) — `1`,
+  `;`, `2`, `c`. The environment name, the clone name, the package search and the MCP form fields
+  ended up holding characters the user never pressed, and the refusal on Enter («Name: Latin
+  letters, digits, "_" and "-" only») looked like a lie. Same class of dishonest input as the
+  letter-case and the non-ASCII cards fixed.
+- **CSI is read to its end.** Parameter bytes (0x20..0x3f) accumulate in `PrevState.csi` and
+  survive chunk boundaries; the final byte (0x40..0x7e) closes the sequence. `~` keys 1..8 give
+  `home`/`insert`/`delete`/`end`/`pageup`/`pagedown` (a modifier sits in the second parameter and
+  does not change the key — `ESC [ 3 ; 5 ~` is still `Delete`), `H` and `F` without parameters give
+  `home` and `end`, `A`..`D` without parameters give the arrows. Everything else — modified arrows,
+  CUP/ED/EL masks (`ESC [ 1 ; 2 H`, `ESC [ 2 J`, `ESC [ K`), focus events, the kitty protocol and
+  terminal replies — gives nothing. No byte of a CSI becomes printable. A new ESC or a control byte
+  inside a CSI aborts the broken sequence; ESC also aborts an unfinished UTF-8 run, which used to
+  survive to the next stdin read and fuse with the next character's first byte (a phantom in the
+  field).
+- **The named keys are not bound to anything yet.** `delete`, `insert`, `home`, `end`, `pageup`,
+  `pagedown` reach the reducer and no screen handles them: the key does nothing instead of corrupting
+  a value. That is safe by construction — `Key = ControlKey | string`, `isPrintable` requires exactly
+  one code point and `hotkey` one Latin letter, so a long action name becomes neither a field
+  character nor a hotkey. Binding them (say `Delete` = delete the character after the caret) is a
+  separate task.
+- **The boundary this change does not close.** A lone `ESC` at the end of a chunk stays the Esc key:
+  otherwise Esc would not work at all (a synchronous parser cannot wait for the next byte). So `ESC`
+  and `[ 3 ~` arriving in different stdin reads still produce `esc` plus printable bytes. That needs
+  an escape-delay timer — a separate task.
+- **Tests.** The matrix in `test/terminal.test.ts`: `~` keys and `H`/`F` → a named action; modified
+  arrows, CUP/ED/EL masks, focus, kitty and CSI u → empty `keys`; parameters carried across chunks;
+  an aborted CSI; 200 parameter bytes; ESC aborting an unfinished UTF-8 run. `test/csi-input.ts`
+  lists the sequences, and each of the five fields (clone name, form name, the package search in the
+  form, the “Extensions” tab search, the MCP form fields) gets a chain test: bytes → `parseKeys` →
+  `reducer` → the value did not change. Mutating the parser back to `A`..`D`-only drops 12 new
+  asserts and all five fields; mutating «ESC does not reset the UTF-8 run» and «`csi` is not carried
+  across chunks» each drop one test. The PTY regression types `ESC [ 3 ~`, `ESC [ 1;5C` and
+  `ESC [ 5 ~` into the clone name field of the built `dist/index.js`, and `csi_checks` is a negative
+  check: the stream never shows `e0-copyхплохо` immediately followed by `~`, `;`, `5` or `C` (a
+  positive marker would not catch the junk — a name with junk contains the marker as a substring).
+  Put the old fallthrough back and the run fails with «кадр показывает «e0-copyхплохо~»», so the
+  check is not vacuous.
+
 ## [0.2.6] — 2026-11-19
 
 ### Responsiveness of long operations

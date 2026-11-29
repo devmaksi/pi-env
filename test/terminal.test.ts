@@ -92,6 +92,7 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { copyToClipboard, createTerm, initialPrev, parseKeys } from '../src/terminal.js';
 import { withFakeTermStreams } from './fake-streams.js';
+import { JUNK_SEQUENCES, keysOf } from './csi-input.js';
 
 test('parseKeys: печатные ASCII-символы', () => {
   assert.deepEqual(parseKeys(Buffer.from('ab'), initialPrev).keys, ['a', 'b']);
@@ -119,6 +120,110 @@ test('parseKeys: смешанная последовательность', () =>
 
 test('parseKeys: неизвестная CSI-последовательность игнорируется', () => {
   assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x4f]), initialPrev).keys, []);
+});
+
+// Карточка «Unhandled escape sequences inject junk characters into text fields»: после `ESC [`
+// разбирались только стрелки `A`..`D`, а остальные байты CSI автомат выбрасывал по одному и
+// печатал остальное: `Delete` → `~`, `PageUp` → `~`, `Shift+Right` → `;`, `5`, `C`.
+// Теперь CSI дочитывается до финального байта и даёт именованное действие либо ничего.
+test('parseKeys: матрица `~`-клавиш — именованное действие', () => {
+  const matrix: Array<[string, number[], string[]]> = [
+    ['Insert', [0x1b, 0x5b, 0x32, 0x7e], ['insert']],
+    ['Delete', [0x1b, 0x5b, 0x33, 0x7e], ['delete']],
+    ['Home (ESC [ 7 ~)', [0x1b, 0x5b, 0x37, 0x7e], ['home']],
+    ['End (ESC [ 8 ~)', [0x1b, 0x5b, 0x38, 0x7e], ['end']],
+    ['PageUp', [0x1b, 0x5b, 0x35, 0x7e], ['pageup']],
+    ['PageDown', [0x1b, 0x5b, 0x36, 0x7e], ['pagedown']],
+    // модификатор — во втором параметре, клавиша та же
+    ['Ctrl+Delete (ESC [ 3 ; 5 ~)', [0x1b, 0x5b, 0x33, 0x3b, 0x35, 0x7e], ['delete']],
+  ];
+  for (const [name, bytes, want] of matrix) {
+    assert.deepEqual(parseKeys(Buffer.from(bytes), initialPrev).keys, want, name);
+  }
+});
+
+test('parseKeys: Home/End без параметров и стрелки с модификатором', () => {
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x48]), initialPrev).keys, ['home']);
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x46]), initialPrev).keys, ['end']);
+  // с параметрами это управление курсором терминала (`ESC [ 1 ; 5 C` — Shift+Right,
+  // `ESC [ 1 ; 2 H` — CUP), а не клавиша приложения: действия нет
+  for (const bytes of [
+    [0x1b, 0x5b, 0x31, 0x3b, 0x35, 0x43], // Shift+Right
+    [0x1b, 0x5b, 0x31, 0x3b, 0x35, 0x44], // Shift+Left
+    [0x1b, 0x5b, 0x31, 0x3b, 0x35, 0x41], // Shift+Up
+    [0x1b, 0x5b, 0x31, 0x3b, 0x35, 0x42], // Shift+Down
+    [0x1b, 0x5b, 0x31, 0x3b, 0x32, 0x48], // CUP
+  ]) {
+    assert.deepEqual(parseKeys(Buffer.from(bytes), initialPrev).keys, [], `0x${bytes.at(-1)!.toString(16)}`);
+  }
+});
+
+// Последовательности, у которых клавиши приложения нет вовсе: маски ED/EL и CUP,
+// ответы терминала на запросы, focus-события, kitty-протокол.
+const CSI_SILENT: Array<[string, number[]]> = [
+  ['CUP (ESC [ 1 ; 2 H)', [0x1b, 0x5b, 0x31, 0x3b, 0x32, 0x48]],
+  ['ED (ESC [ 2 J)', [0x1b, 0x5b, 0x32, 0x4a]],
+  ['EL (ESC [ K)', [0x1b, 0x5b, 0x4b]],
+  ['Focus in/out (ESC [ I ESC [ O)', [0x1b, 0x5b, 0x49, 0x1b, 0x5b, 0x4f]],
+  ['Ответ терминала DA (ESC [ ? 1 ; 2 c)', [0x1b, 0x5b, 0x3f, 0x31, 0x3b, 0x32, 0x63]],
+  ['kitty-флаги (ESC [ ? u)', [0x1b, 0x5b, 0x3f, 0x75]],
+  ['CSI u (ESC [ 27 ; 5 ; 13 ~)', [0x1b, 0x5b, 0x32, 0x37, 0x3b, 0x35, 0x3b, 0x31, 0x33, 0x7e]],
+  ['пустой параметр (ESC [ ~)', [0x1b, 0x5b, 0x7e]],
+];
+
+test('parseKeys: маски ED/EL/CUP и ответы терминала не дают ни одного действия', () => {
+  for (const [name, bytes] of CSI_SILENT) {
+    const got = parseKeys(Buffer.from(bytes), initialPrev);
+    assert.deepEqual(got.keys, [], name);
+    assert.deepEqual(got.prev, initialPrev, `${name}: автомат завис в CSI`);
+  }
+});
+
+test('parseKeys: ни один байт CSI не становится печатным символом', () => {
+  for (const [name, bytes] of JUNK_SEQUENCES) {
+    for (const k of keysOf(bytes)) {
+      assert.ok([...k].length > 1, `${name}: «${k}» — печатный символ из байтов escape-последовательности`);
+    }
+  }
+});
+
+test('parseKeys: CSI разрезана по чанкам — параметры переносятся', () => {
+  const a = parseKeys(Buffer.from([0x1b, 0x5b, 0x33]), initialPrev);
+  assert.deepEqual(a.keys, []);
+  assert.equal(a.prev.esc, 2, 'автомат ждёт финальный байт');
+  assert.deepEqual(a.prev.csi, [0x33], 'параметр не потерян между чанками');
+  assert.deepEqual(parseKeys(Buffer.from([0x7e]), a.prev).keys, ['delete']);
+  // `ESC [` и параметры в разных чанках: `esc` и накопленные параметры переносятся
+  // (одиночная ESC в конце чанка — это клавиша Esc, её автомат отдаёт сразу)
+  let prev = initialPrev;
+  const keys: string[] = [];
+  for (const part of [[0x1b, 0x5b], [0x31, 0x3b], [0x35, 0x43]]) {
+    const r = parseKeys(Buffer.from(part), prev);
+    keys.push(...r.keys);
+    prev = r.prev;
+  }
+  assert.deepEqual(keys, [], 'Shift+Right дал мусор');
+  assert.deepEqual(prev, initialPrev, 'автомат не завис в CSI');
+});
+
+test('parseKeys: оборванная CSI не печатает накопленные параметры', () => {
+  // новая ESC обрывает незавершённую последовательность
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x31, 0x3b, 0x1b, 0x5b, 0x41]), initialPrev).keys, ['up']);
+  // управляющий байт внутри CSI — последовательность испорчена, автомат сброшен
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x07]), initialPrev).keys, []);
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x07]), initialPrev).prev, initialPrev);
+});
+
+test('parseKeys: длинные параметры CSI дочитываются и не печатаются', () => {
+  const bytes = [0x1b, 0x5b, ...Array(200).fill(0x30), 0x7e];
+  assert.deepEqual(parseKeys(Buffer.from(bytes), initialPrev).keys, []);
+});
+
+test('parseKeys: ESC обрывает незавершённый UTF-8-побег (фантомного символа нет)', () => {
+  const a = parseKeys(Buffer.from([0xd1, 0x1b, 0x5b, 0x41]), initialPrev);
+  assert.deepEqual(a.keys, ['up']);
+  assert.deepEqual(a.prev.utf8, [], 'лидирующий байт UTF-8 дожил до следующего чанка');
+  assert.deepEqual(parseKeys(Buffer.from([0x8f]), a.prev).keys, [], 'из обрезанного побега вырос символ');
 });
 
 test('copyToClipboard: OSC 52 с base64 UTF-8', () => {

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { initialState, reducer, makeCtx, freshClone, applyCloneResult, MAX_NAME, type AppState } from '../src/state.js';
 import { t } from '../src/i18n.js';
+import { junkKeys } from './csi-input.js';
 
 const ctx = makeCtx(['one', 'two'], true);
 
@@ -261,4 +262,16 @@ test('суб-экран клонирования: ↑↓ и Tab не созда�
   assert.equal(reducer(s, 'down', ctx).clone!.pending, false);
   assert.equal(reducer(s, 'tab', ctx).clone!.pending, false);
   assert.equal(reducer(s, 'enter', ctx).clone!.pending, true);
+});
+
+// Карточка «Unhandled escape sequences inject junk characters into text fields»: после `ESC [`
+// разбирались только стрелки, поэтому Delete вставлял в имя `~`, Shift+Right — `;`, `5`, `C`,
+// а отказ `validateName` на Enter выглядел неправдой (откуда мусор — непонятно).
+test('имя копии: байты CSI не попадают в значение (цепочка parseKeys → reducer)', () => {
+  let s = open({ name: 'prod', caret: 4 });
+  const keys = junkKeys();
+  assert.ok(keys.length > 0, 'цепочка обязана давать действия, иначе тест пуст');
+  for (const k of keys) s = reducer(s, k, ctx);
+  assert.equal(s.clone!.name, 'prod', 'в имя копии попали байты escape-последовательности');
+  assert.equal(s.clone!.caret, 4, 'каретка уехала без клавиши');
 });

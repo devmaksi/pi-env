@@ -6,6 +6,7 @@ import {
 } from '../src/state.js';
 import { conflictSourcesOf } from '../src/state-ext.js';
 import { type RegistryGap } from '../src/environments.js';
+import { junkKeys } from './csi-input.js';
 
 /**
  * Вкладка «Расширения» как реестр хранилища: группа конфликта ищется по идентичности пакета
@@ -441,4 +442,15 @@ test('чистка осиротевших: Enter фиксирует список
   // курсор остался на строке чистки, а осиротевших уже нет — Enter не запускает пустую очередь
   const empty = reducer({ ...orphansTab([]), selected: 4 }, 'enter', rc([]));
   assert.equal(empty.ext, null);
+});
+
+// Карточка «Unhandled escape sequences inject junk characters into text fields»: строка поиска
+// каталога принимала всё, что отдавал терминал, поэтому Delete и Shift+Arrow дописывали в запрос
+// `~`, `;`, `5`, `C` и список пустел без объяснения.
+test('каталог: байты CSI не попадают в строку поиска (цепочка parseKeys → reducer)', () => {
+  let s = reducer({ ...tab(), selected: 2 }, 'enter', rc());
+  s = { ...s, ext: { ...s.ext!, catalogStatus: 'ready', catalog: [{ name: 'пакет', types: [], downloads: 0, description: null, author: null }] } };
+  for (const ch of 'пак') s = reducer(s, ch, rc());
+  for (const k of junkKeys()) s = reducer(s, k, rc());
+  assert.equal(s.ext!.query, 'пак', 'в запрос поиска попали байты escape-последовательности');
 });

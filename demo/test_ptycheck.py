@@ -13,10 +13,11 @@ import unittest
 from pathlib import Path
 
 from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON
-from demo.ptycheck import (M_ABOUT, M_CLONE, M_CLONE_NAME, M_EXT, M_LIST, M_MCP, M_NAME_INVALID,
+from demo.ptycheck import (CSI_DELETE, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT, M_CLONE,
+                           M_CLONE_NAME, M_EXT, M_LIST, M_MCP, M_NAME_INVALID,
                            M_SETTINGS, M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_OFF, M_STORE_ON,
                            M_TRASH, PHASES, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
-                           MAIN_PKG, fingerprint, make_fixture, read_json, steps_on,
+                           MAIN_PKG, csi_checks, fingerprint, make_fixture, read_json, steps_on,
                            store_linked_checks, store_off_checks, stream_checks, tab_checks,
                            write_json)
 
@@ -101,6 +102,27 @@ class TabChecksTest(unittest.TestCase):
         checks: list[tuple[bool, str]] = []
         tab_checks(checks, " ".join([M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT]))
         self.assertTrue(any("цикл" in f for f in failures(checks)))
+
+
+class CsiChecksTest(unittest.TestCase):
+    """Проверка CSI непустая: кадр с мусором после имени обязан её валить."""
+
+    def test_clean_name_passes(self):
+        checks: list[tuple[bool, str]] = []
+        csi_checks(checks, f"{M_CLONE} │ {M_CLONE_NAME} │")
+        self.assertEqual(failures(checks), [])
+
+    def test_junk_after_name_fails(self):
+        # неразобранная CSI: `Delete` → `~`, `Shift+Right` → `;5C`, `PageUp` → `~`
+        checks: list[tuple[bool, str]] = []
+        csi_checks(checks, f"{M_CLONE} │ {M_CLONE_NAME}~;5C~ │")
+        self.assertEqual(len(failures(checks)), 1)
+
+    def test_clone_step_sends_csi_bytes(self):
+        # без шага с этими байтами проверка была бы вакуумной
+        keys = [k for step in steps_on() for k in step.keys]
+        for seq in (CSI_DELETE, CSI_SHIFT_RIGHT, CSI_PAGE_UP):
+            self.assertIn(seq, keys, "шаг CSI не набирается в PTY")
 
 
 class FingerprintTest(unittest.TestCase):
