@@ -130,6 +130,7 @@ test('parseKeys: матрица `~`-клавиш — именованное де
   const matrix: Array<[string, number[], string[]]> = [
     ['Insert', [0x1b, 0x5b, 0x32, 0x7e], ['insert']],
     ['Delete', [0x1b, 0x5b, 0x33, 0x7e], ['delete']],
+    ['Home (ESC [ 1 ~)', [0x1b, 0x5b, 0x31, 0x7e], ['home']],
     ['Home (ESC [ 7 ~)', [0x1b, 0x5b, 0x37, 0x7e], ['home']],
     ['End (ESC [ 8 ~)', [0x1b, 0x5b, 0x38, 0x7e], ['end']],
     ['PageUp', [0x1b, 0x5b, 0x35, 0x7e], ['pageup']],
@@ -212,6 +213,25 @@ test('parseKeys: оборванная CSI не печатает накоплен
   // управляющий байт внутри CSI — последовательность испорчена, автомат сброшен
   assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x07]), initialPrev).keys, []);
   assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x07]), initialPrev).prev, initialPrev);
+});
+
+// Находка 2 ревью 79caad4: прежний разбор (и первая версия правки) вместе с битой CSI терял
+// и байт, который её оборвал: Enter, Tab, Backspace и UTF-8-побег после `ESC [ 3` пропадали.
+test('parseKeys: байт, оборвавший CSI, разбирается как обычный ввод', () => {
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x0d]), initialPrev).keys, ['enter']);
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x0a]), initialPrev).keys, ['enter']);
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x09]), initialPrev).keys, ['tab']);
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x7f]), initialPrev).keys, ['backspace']);
+  // BEL — управляющий, его и быть не должно
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x07]), initialPrev).keys, []);
+  // UTF-8-побег после битой CSI живёт через чанки, как и обычный
+  const half = parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0xd1]), initialPrev);
+  assert.deepEqual(half.keys, []);
+  assert.deepEqual(half.prev.utf8, [0xd1], 'UTF-8-лидирующий байт после битой CSI потерян');
+  assert.deepEqual(parseKeys(Buffer.from([0x8f]), half.prev).keys, ['я']);
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0xd1, 0x8f]), initialPrev).keys, ['я']);
+  // перечитывание байта не зацикливается и не съедает следующую клавишу
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x5b, 0x33, 0x0d, 0x1b, 0x5b, 0x41]), initialPrev).keys, ['enter', 'up']);
 });
 
 test('parseKeys: длинные параметры CSI дочитываются и не печатаются', () => {

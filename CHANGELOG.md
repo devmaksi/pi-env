@@ -363,7 +363,9 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   `home` and `end`, `A`..`D` without parameters give the arrows. Everything else — modified arrows,
   CUP/ED/EL masks (`ESC [ 1 ; 2 H`, `ESC [ 2 J`, `ESC [ K`), focus events, the kitty protocol and
   terminal replies — gives nothing. No byte of a CSI becomes printable. A new ESC or a control byte
-  inside a CSI aborts the broken sequence; ESC also aborts an unfinished UTF-8 run, which used to
+  inside a CSI aborts the broken sequence, and the byte that aborted it is parsed again as ordinary
+  input: otherwise `ESC [ 3` followed by Enter, Tab, Backspace or a UTF-8 character lost that key
+  press with the sequence. ESC also aborts an unfinished UTF-8 run, which used to
   survive to the next stdin read and fuse with the next character's first byte (a phantom in the
   field).
 - **The named keys are not bound to anything yet.** `delete`, `insert`, `home`, `end`, `pageup`,
@@ -378,7 +380,10 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   an escape-delay timer — a separate task.
 - **Tests.** The matrix in `test/terminal.test.ts`: `~` keys and `H`/`F` → a named action; modified
   arrows, CUP/ED/EL masks, focus, kitty and CSI u → empty `keys`; parameters carried across chunks;
-  an aborted CSI; 200 parameter bytes; ESC aborting an unfinished UTF-8 run. `test/csi-input.ts`
+  an aborted CSI (and the byte that aborted it: `ESC [ 3` + Enter → `enter`, + `я` → `я`); 200
+  parameter bytes; ESC aborting an unfinished UTF-8 run. Review follow-ups: the `ESC [ 1 ~` → `home`
+  mapping is in the matrix (deleting it from the map used to pass green), and «drop the byte that
+  aborted the CSI» now drops a test too. `test/csi-input.ts`
   lists the sequences, and each of the five fields (clone name, form name, the package search in the
   form, the “Extensions” tab search, the MCP form fields) gets a chain test: bytes → `parseKeys` →
   `reducer` → the value did not change. Mutating the parser back to `A`..`D`-only drops 12 new

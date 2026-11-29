@@ -67,7 +67,9 @@ export function parseKeys(chunk: Buffer, prev: PrevState): KeyParse {
   let esc = prev.esc;
   let utf8 = prev.utf8.slice(); // не мутируем входное состояние
   let csi = prev.csi.slice();
-  for (const b of chunk) {
+  // индекс вместо `of`: байт, оборвавший CSI, перечитывается заново (см. `i--` ниже)
+  for (let i = 0; i < chunk.length; i++) {
+    const b = chunk[i]!;
     if (esc === 0) {
       // ESC обрывает незавершённый UTF-8-побег: иначе его лидирующий байт доживёт до
       // следующего чанка и слипнется с первым байтом следующего символа (фантом в поле).
@@ -108,11 +110,17 @@ export function parseKeys(chunk: Buffer, prev: PrevState): KeyParse {
     if (b >= 0x40 && b <= 0x7e) {
       const key = csiKey(csi, b);
       if (key !== null) keys.push(key);
+      esc = 0;
+      csi = [];
+      continue;
     }
-    // управляющий байт (кроме ESC) или 0x7f внутри CSI — последовательность испорчена:
-    // автомат сбрасывается, байт выбрасывается (печатным символом он не был никогда)
+    // Управляющий байт (кроме ESC), 0x7f или начало UTF-8 внутри CSI — последовательность
+    // испорчена: автомат сбрасывается, а сам байт разбирается ЗАНОВО в состоянии 0. Иначе
+    // вместе с CSI терялась и клавиша: `ESC [ 3` + Enter не давала `enter`, + Backspace —
+    // `backspace`, + UTF-8-лид — символ (прежний разбор их отдавал).
     esc = 0;
     csi = [];
+    i--; // тот же байт разбирается заново, уже как обычный ввод (ветка esc === 0)
   }
   if (esc === 1) {
     keys.push('esc');
