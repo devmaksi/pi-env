@@ -577,6 +577,20 @@ export function mergeRootContents(
   return { ok: true, error: '', merged };
 }
 
+/**
+ * Есть ли у хранилища файл реестра (`<store>/settings.json`). Это НЕ то же самое, что
+ * пустой `storeRegistrySources`: pi оставляет `{"packages": []}` после удаления последнего
+ * пакета, и по длине списка вкладка не отличает «реестра нет» от «реестр пуст».
+ * Нечитаемый файл считается имеющимся: хранилище подключено, и «реестра нет» было бы неправдой.
+ */
+export function storeRegistryExists(storeDir: string): boolean {
+  try {
+    return statSync(storeSettingsFile(storeDir)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */
 export function storeRegistrySources(storeDir: string): string[] {
   try {

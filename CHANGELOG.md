@@ -52,6 +52,15 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   repeating the command is safe. `status.orphans-removed` / `status.orphans-partial` report the
   result, and the cleanup list is fixed at confirmation (`ExtState.purge`): the queue removes
   exactly what was shown.
+- **An empty store no longer claims it is switched off.** After the last `pi remove` — `X` on the
+  last package or an orphan cleanup — pi leaves `{"packages": []}` in `<store>/settings.json`, and
+  the tab printed “Store is not enabled” with “Enable the store in an environment form”: the user
+  went to enable what was already enabled. An empty list is now classified by facts instead of by
+  its length (`storeEmptyState`): no registry file keeps the old pair of strings, a registry whose
+  shared package root is gone says “The store has no shared package root” with the `R` hint, and a
+  registry and root on disk say “The store registry is empty: no packages” with “＋ Install”. The
+  list line and its hint come from one helper, and the fact itself is `storeRegistryExists`, which
+  travels to the frame as `AppState.storeRegistryFile` next to `storeNpmRoot`.
 - **A source conflict is resolved in one action.** A package name declared by different sources used
   to be a permanent `⚠` with no way out: whichever environment updated last silently won, because the
   store registry keeps exactly one declaration per package name. Now the info panel of a conflicting

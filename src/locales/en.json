@@ -161,6 +161,8 @@
   "ext.store.empty": "Store is not enabled",
   "ext.store.used-by": "Environments that will lose it: {v}",
   "ext.hint.store-off": "Enable the store in an environment form",
+  "ext.store.registry-empty": "The store registry is empty: no packages",
+  "ext.store.registry-empty.hint": "＋ Install — add a package to the store",
   "ext.conflict.title": "Conflict “{name}”: winning source",
   "ext.conflict.hint": "S — pick the winning source",
   "ext.conflict.envs": "Declared by: {v}",

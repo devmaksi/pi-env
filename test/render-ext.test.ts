@@ -78,10 +78,50 @@ test('вкладка «Расширения»: scoped- и unscoped-объявл�
   assert.ok(!s.includes(t('ru', 'ext.store.conflict', { name: 'pi-open-tui' })), s);
 });
 
-test('пустое хранилище: пустой список с подсказкой, операции недоступны', () => {
+// Реестр `<store>/settings.json` мог остаться с `"packages": []` — так pi пишет после
+// удаления последнего пакета (`X` по последнему пакету, чистка осиротевших). Это не
+// «хранилище не подключено»: подсказка «включите хранилище» отправляет включать уже включённое.
+test('пустой реестр при включённом хранилище: «реестр пуст», без подсказки включить', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: true, storeNpmRoot: true };
+  const s = render({ state, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Реестр на месте, а общего пакетного корня нет: причина — корень, лечит его `R` на окружении.
+test('пустой список без общего пакетного корня: говорит про корень, а не про включение', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: true, storeNpmRoot: false };
+  const s = render({ state, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+});
+
+// Файла реестра нет — это и есть «хранилище не подключено», прежняя строка и подсказка.
+test('реестра хранилища нет вовсе: пустой список с подсказкой включить', () => {
   const s = render({ state: st, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
   assert.ok(s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+});
+
+// Новая строка содержит «＋» (широкий глиф) — граница рамки обязана держаться на обоих
+// предположениях о ширине символа.
+test('пустой реестр включённого хранилища: кадр ровно height строк фиксированной ширины', () => {
+  const state = { ...st, storePackages: [], storeRegistryFile: true, storeNpmRoot: true };
+  for (const width of [40, 62, 90]) {
+    const s = render({ state, envs: [env('test-ai', [])], width, height: 20, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 20, `width=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+  }
 });
 
 test('кадр вкладки хранилища: ровно height строк фиксированной ширины', () => {

@@ -8,7 +8,7 @@ import {
   snapshotStoreModels, linkModels, unlinkModels, archiveEnvModelsIntoStore, envModelsFile, storeSnapshotName,
   enableModelsStorage, restoreFromStoreSnapshot,
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
-  storeLinkSummary, snapshotStoreManifest, storeRegistrySources,
+  storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryExists,
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
@@ -323,6 +323,21 @@ test('storeRegistrySources: packages из реестра, [] если файла
   assert.deepEqual(storeRegistrySources(store), []);
   writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: ['npm:pi-zentui', 5, 'git:github.com/obra/superpowers'] }));
   assert.deepEqual(storeRegistrySources(store), ['npm:pi-zentui', 'git:github.com/obra/superpowers']);
+});
+
+// Пустой список вкладки обязан отличать «реестра нет» от «реестр пуст»: `storeRegistrySources`
+// даёт `[]` в обоих случаях, а pi оставляет `{"packages": []}` после удаления последнего пакета.
+test('storeRegistryExists: файла нет — false; пустой packages и битый JSON — true', () => {
+  const store = tmpDir();
+  assert.equal(storeRegistryExists(join(store, 'nostore')), false, 'каталога хранилища нет');
+  assert.equal(storeRegistryExists(store), false, 'каталог есть, файла реестра нет');
+  writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: [] }));
+  assert.equal(storeRegistryExists(store), true, 'реестр есть, просто пустой');
+  writeFileSync(storeSettingsFile(store), '{ не json');
+  assert.equal(storeRegistryExists(store), true, 'нечитаемый реестр — подключённый, а не отсутствующий');
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(storeSettingsFile(store), { recursive: true });
+  assert.equal(storeRegistryExists(store), false, 'каталог вместо файла — не реестр');
 });
 
 // --- Подрез 2a: включение/выключение пакетных корней ---

@@ -692,6 +692,23 @@ function nameOfSourceIn(pkgs: PkgItem[], src: string): string {
   return pkgs.find((p) => p.source === src)?.name ?? src;
 }
 
+/**
+ * Почему список вкладки пуст. Длина списка об этом не говорит: pi оставляет в реестре
+ * `{"packages": []}` после удаления последнего пакета (`X` по последнему пакету, чистка
+ * осиротевших), и прежняя одна ветка называла это «хранилище не подключено» с подсказкой
+ * «включите хранилище» — пользователь шёл включать уже включённое.
+ * `line` и `hint` отдаются одной функцией: строка списка и подсказка обязаны описывать одно
+ * состояние, иначе метка и совет разойдутся.
+ */
+function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean } {
+  // Файла реестра нет (или состояние не читалось — фикстуры без хранилища): лечится формой окружения
+  if (ctx.state.storeRegistryFile !== true) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false };
+  // Реестр на месте, а общего каталога пакетов нет: лечится `R` на окружении
+  if (ctx.state.storeNpmRoot === false) return { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true };
+  // Реестр и корень на месте, объявлений нет: это не поломка, так ставить `⚠` нельзя
+  return { line: 'ext.store.registry-empty', hint: 'ext.store.registry-empty.hint', warn: false };
+}
+
 // Вкладка «Расширения»: список пакетов main-агента + кнопки
 function extList(ctx: Ctx): Section {
   const left: string[] = [];
@@ -713,7 +730,10 @@ function extList(ctx: Ctx): Section {
   // Объявление реестра без файлов пакета в <store>/npm: строка есть, разобрать пакет нельзя.
   const nofiles = pkgs.filter((p) => p.missing === true);
   left.push(c(ANSI.bold, ctx.useColor) + t(ctx.lang, 'ext.title.store') + c(ANSI.reset, ctx.useColor));
-  if (pkgs.length === 0) left.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'ext.store.empty') + c(ANSI.reset, ctx.useColor));
+  const empty = storeEmptyState(ctx);
+  if (pkgs.length === 0) {
+    left.push(c(ANSI.dim, ctx.useColor) + (empty.warn ? '⚠ ' : '') + t(ctx.lang, empty.line) + c(ANSI.reset, ctx.useColor));
+  }
   pkgs.forEach((p, i) => {
     const users = storePackageUsage(ctx.envs, p.source);
     // «нет файлов» заменяет маркер обновления: сравнивать с latest нечего, пакета нет
@@ -795,7 +815,9 @@ function extList(ctx: Ctx): Section {
     }
   }
   if (pkgs.length === 0) {
-    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'ext.hint.store-off') + c(ANSI.reset, ctx.useColor));
+    // Подсказка — та же самая ветка, что и строка списка: «включите хранилище» здесь звучит
+    // только когда реестра действительно нет
+    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, empty.hint) + c(ANSI.reset, ctx.useColor));
   } else {
     // Для строки без файлов Enter — переустановка, а не обновление; для строки чистки —
     // одна команда на всех осиротевших, а не поштучный `X`.

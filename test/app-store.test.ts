@@ -168,6 +168,69 @@ test('сквозной: объявленного в хранилище паке�
   assert.ok(painted.some((f) => f.includes(t('ru', 'envs.problem.missing', { v: 'npm:pkg-gone' }))), painted.join('\n').slice(-2500));
 });
 
+// Живой прогон: после чистки последнего пакета pi оставил `{"packages": []}`, и вкладка
+// заявила «хранилище не подключено» с подсказкой «включите хранилище» — пользователь шёл
+// включать уже включённое. То же состояние даёт `X` по последнему пакету.
+test('сквозной: пустой реестр включённого хранилища — «реестр пуст», не «не подключено»', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  mkdirSync(join(store, 'npm'), { recursive: true });
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty.hint'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
+});
+
+// Тот же пустой реестр, но общего пакетного корня нет: причина — корень, и лечит её `R`
+// на окружении, а не форма включения хранилища.
+test('сквозной: пустой реестр без общего корня — вкладка говорит про корень', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  mkdirSync(store, { recursive: true });
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes('⚠ ' + t('ru', 'ext.store.noroot'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.noroot.hint'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
+});
+
+// Включение хранилища в том же прогоне: `<store>/npm` появляется уже после старта цикла,
+// и вкладка обязана видеть свежий факт, а не снимок запуска, иначе сразу после «включил»
+// она говорит «не подключено» / «нет общего корня».
+test('сквозной: включил хранилище — вкладка не зовёт включать уже включённое', async () => {
+  const agent = tmpDir();
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({}));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { p: { models: { m: {} } } } }));
+  const rt0 = tmpDir();
+  writeFileSync(join(rt0, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt0, 'e0'), { recursive: true });
+  writeFileSync(join(rt0, 'e0', 'settings.json'), JSON.stringify({}));
+  // ↓ — e0, e — правка, ↓×3 — строка «Хранилище», Enter+Enter — включить, Esc — из формы, TAB — «Расширения»
+  const { painted, rt } = await driveAt(rt0, ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'esc', 'tab', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(lstatSync(join(rt, 'e0', 'npm')).isSymbolicLink(), `хранилище должно включиться: ${frames.slice(-2500)}`);
+  // Включение пишет реестр хранилища даже без объявленных пакетов — поэтому сразу после
+  // «включил» вкладка говорит «реестр пуст», а не «хранилище не подключено»
+  assert.ok(existsSync(join(rt, '.store', 'settings.json')), `реестра хранилища нет: ${frames.slice(-2500)}`);
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.noroot'))), frames.slice(-2500));
+});
+
 test('сквозной прогон: обновление пакета с вкладки идёт в каталог хранилища', async () => {
   const agent = agentWithPackage();
   // TAB — вкладка «Расширения», Enter по первой строке пакета → `pi update <source>`
