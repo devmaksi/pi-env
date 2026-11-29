@@ -253,9 +253,13 @@ export function storeRootSnapshotPrefix(root: StoreRoot, envName: string): strin
   return `${root}.from-${storeEnvPart(envName)}-`;
 }
 
-/** Как имя окружения попадает в имя снимка (символы, ломающие один уровень пути, свёрнуты в `-`). */
+/** Как имя окружения попадает в имя снимка: в односегментном имени недопустимы `/` и `@`
+ * (разделитель корзины), сворачиваются ещё пробелы. Класс символов обязан быть именно `[/@\s]`:
+ * в регулярном литерале `[/@\\s]` — это `/`, `@`, обратная косая и буква `s`, из-за чего каждая
+ * `s` сворачивалась в `-` и разные имена давали один ключ (`asb` и `a-b`). Ключ владельца снимка
+ * должен различать имена окружений, иначе `⚠` и пунинг лезут в чужие копии. */
 function storeEnvPart(envName: string): string {
-  return envName.replace(/[/@\\s]/g, '-');
+  return envName.replace(/[/@\s]/g, '-');
 }
 
 /** Разобранное имя снимка копии корня. */
@@ -420,9 +424,10 @@ export function mergeRootContents(
     if (merged.conflicts.length === 0) {
       // Каталог окружения пуст: его снимок не нужен, а пустой каталог помешал бы поставить симлинк.
       rmSync(snap, { recursive: true, force: true });
-    } else {
-      pruneRootSnapshots(storeDir, root, envName);   // занятое имя плодит снимок на каждое включение
     }
+    // Снимков конфликта плодит столько же, сколько включений с занятым именем, поэтому пунинг
+    // идёт при ЛЮБОМ слиянии: разрешённая история обязана уходить и без нового конфликта.
+    pruneRootSnapshots(storeDir, root, envName);
     rmdirSync(from);
   } catch {
     return { ok: false, error: '', merged };

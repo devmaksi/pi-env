@@ -163,6 +163,14 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   copy, the snapshot survives, so pruning can no longer destroy the only copy of an artifact along
   with its warning. Growth stays bounded — one newest copy per unresolved name, resolved names beyond
   the window are removed.
+- **The owner key in a snapshot name distinguishes environments.** The environment part folded
+  `[/@\\s]`: as a regex literal that class is `/`, `@`, a backslash and the letter `s`, so every `s`
+  in a name became `-`. `asb` and `a-b` then shared one key, which brought back the bug the previous
+  fix had just closed - one environment got another's conflict `⚠`, and pruning deleted foreign
+  copies. The class is now exactly `/`, `@` and whitespace. Snapshots that builds of this unreleased
+  branch already wrote under a mangled name stay inert: they mark nothing, are never pruned and touch
+  no other environment. Pruning also runs on every merge instead of only after a conflict, otherwise
+  history whose conflicts were resolved waited for the next occupied name to disappear.
 - Tests: `test/artifacts.test.ts` (entry parsing, pi's matching semantics, item detection per root,
   `compositionOf`, ordinary `+path` entries are preserved, `!` globs and the `!` → `+` → `-`
   precedence, the glob matcher compared with Pi's `minimatch` case by case), `test/store.test.ts`

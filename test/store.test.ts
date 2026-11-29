@@ -700,3 +700,90 @@ test('mergeRootContents: повторные конфликты одной пар
     'хроника конфликта ограничена пятью копиями');
   assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/dup'], 'живой конфликт по-прежнему виден');
 });
+
+// Класс символов в имени снимка — часть идентичности владельца: регулярный литерал `[/@\\s]`
+// сворачивал ещё букву `s`, и имена `asb` с `a-b` получали один ключ.
+test('storeRootSnapshotName: из имени окружения сворачиваются только `/`, `@` и пробелы', () => {
+  assert.equal(storeRootSnapshotName('skills', 'test-env', 1000), 'skills.from-test-env-1000', 'буква `s` обязана оставаться');
+  assert.equal(storeRootSnapshotName('skills', 'asb', 1000), 'skills.from-asb-1000');
+  assert.equal(storeRootSnapshotName('skills', 'a-b', 1000), 'skills.from-a-b-1000');
+  assert.equal(storeRootSnapshotName('skills', 'a b', 1000), 'skills.from-a-b-1000', 'пробел ломает один уровень пути');
+  assert.equal(storeRootSnapshotName('skills', 'a@b', 1000), 'skills.from-a-b-1000', '`@` — разделитель корзины');
+});
+
+test('storeRootConflicts: `asb` и `a-b` — разные владельцы снимков, пунинг одного не трогает другого', () => {
+  const store = mkdtempSync(join(tmpdir(), 'pienv-conf-'));
+  try {
+    mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+    writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'хранилище');
+    const snap = join(store, storeRootSnapshotName('skills', 'asb', 1000), 'dup');
+    mkdirSync(snap, { recursive: true });
+    writeFileSync(join(snap, 'SKILL.md'), 'копия asb');
+
+    assert.deepEqual(storeRootConflicts(store, 'a-b'), [], 'снимок `asb` не принадлежит `a-b`');
+    assert.deepEqual(storeRootConflicts(store, 'asb'), ['skills/dup']);
+
+    pruneRootSnapshots(store, 'skills', 'a-b', 0);
+    assert.ok(existsSync(join(store, storeRootSnapshotName('skills', 'asb', 1000))),
+      'пунинг чужого окружения обязан оставлять копию');
+  } finally {
+    rmSync(store, { recursive: true, force: true });
+  }
+});
+
+// Пакетные корни тоже уходят в снимок (`npm.from-…` в run-side), но конфликта артефакта
+// у них нет: без охраны такой снимок дал бы `⚠` с бессмысленным `npm/node_modules`.
+test('storeRootConflicts: пакетный снимок `npm.from-…` конфликта артефакта не даёт', () => {
+  const store = mkdtempSync(join(tmpdir(), 'pienv-conf-'));
+  try {
+    mkdirSync(join(store, 'npm', 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(store, 'npm', 'node_modules', 'pkg', 'index.js'), 'хранилище');
+    const snap = join(store, storeRootSnapshotName('npm', 'e0', 1000), 'node_modules');
+    mkdirSync(snap, { recursive: true });
+    writeFileSync(join(snap, 'keep'), '');
+
+    assert.deepEqual(storeRootConflicts(store, 'e0'), []);
+    pruneRootSnapshots(store, 'skills', 'e0', 0);
+    assert.ok(existsSync(join(store, storeRootSnapshotName('npm', 'e0', 1000))),
+      'пунинг артефактного корня не трогает пакетный снимок');
+  } finally {
+    rmSync(store, { recursive: true, force: true });
+  }
+});
+
+// Пунинг обязан идти при любом слиянии: разрешённая история не имеет права ждать следующего
+// конфликта.
+test('mergeRootContents: разрешённые снимки уходят и при чистом включении', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const snaps = () => readdirSync(store).filter((n) => n.startsWith('skills.from-e9-'))
+    .sort((a, b) => a.localeCompare(b));
+  for (const name of ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7']) {
+    mkdirSync(join(store, 'skills', name), { recursive: true });
+    writeFileSync(join(store, 'skills', name, 'SKILL.md'), 'хранилище');
+  }
+  let at = 0;
+  for (const name of ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7']) {
+    at += 1;
+    const env = join(root, 'e9');
+    mkdirSync(join(env, 'skills', name), { recursive: true });
+    writeFileSync(join(env, 'skills', name, 'SKILL.md'), `копия ${name}`);
+    const r = mergeRootContents(env, store, 'skills', 'e9', at);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.merged.conflicts, [name]);
+  }
+  assert.equal(snaps().length, 7, 'копия каждого неразрешённого имени остаётся сверх окна');
+
+  rmSync(join(store, 'skills', 'k1'), { recursive: true, force: true });   // конфликт разрешили руками
+  rmSync(join(store, 'skills', 'k2'), { recursive: true, force: true });
+  const env = join(root, 'e9');
+  mkdirSync(join(env, 'skills', 'free'), { recursive: true });
+  writeFileSync(join(env, 'skills', 'free', 'SKILL.md'), 'свободное имя');
+  const clean = mergeRootContents(env, store, 'skills', 'e9', 100);
+  assert.equal(clean.ok, true, clean.error);
+  assert.deepEqual(clean.merged.conflicts, [], 'слияние без конфликта');
+
+  assert.deepEqual(snaps(), [3, 4, 5, 6, 7].map((n) => storeRootSnapshotName('skills', 'e9', n)),
+    'разрешённые копии за окном убраны без нового конфликта');
+  assert.deepEqual(storeRootConflicts(store, 'e9'), ['skills/k3', 'skills/k4', 'skills/k5', 'skills/k6', 'skills/k7']);
+});
