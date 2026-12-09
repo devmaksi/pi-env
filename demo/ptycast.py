@@ -47,13 +47,20 @@ Chunk = tuple[float, str]
 
 @dataclass(frozen=True)
 class Step:
-    """Один шаг сценария: дождаться маркера, потом набрать клавиши."""
+    """Один шаг сценария: дождаться маркера, потом набрать клавиши.
+
+    `hook` — внешнее файловое действие между нажатиями (после маркера, перед
+    клавишами): состояние песочницы, которое процесс не создаёт сам, но которое
+    обязан измениться между двумя клавишами (например, chmod 000 на реестр
+    между загрузкой списка и нажатием `S`). None — действие не нужно.
+    """
 
     keys: tuple[str, ...]
     wait_for: str | tuple[str, ...] | None = None
     per_key: float = 0.08
     before: float = 0.0   # пауза между найденным маркером и клавишами: время прочитать кадр
     after: float = 0.0
+    hook: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -404,6 +411,8 @@ def record(
             window_start = len(chunks)
             if step.before > 0:
                 time.sleep(step.before)
+            if step.hook is not None:
+                step.hook()
             for key in step.keys:
                 if eof.is_set() and proc.poll() is not None:
                     raise RuntimeError(

@@ -51,6 +51,14 @@
   (`view gap`) — `pi remove` проигравшего и `pi install` победителя в `<store>` с
   перезаписью объявлений окружений (фазы `conflict`/`gap`, `conflict_checks`/`gap_checks`,
   журнал вызовов подставки `pi`);
+* guard нечитаемого реестра на операции (карточка «PTY-фаза: guard нечитаемого реестра
+  на собранном бинаре»): внешний chmod 000 на `<store>/settings.json` МЕЖДУ загрузкой
+  списка и нажатием `S` (hook шага, как в app-store.test.ts) — `doResolveConflict`
+  отказывает: статус с причиной err.store-registry-unreadable в шаблоне отказа, объявлений
+  и pi-команд нет, ложный рапорт «победитель» исключён; включение хранилища при нечитаемом реестре
+  (свой корень песочницы) не запускает докачку объявлений и говорит причину
+  (фаза `enable-unreadable`); обе фазы пропускаются под root — root не слушает права
+  (фаза `conflict-unreadable`, `conflict_unreadable_checks`);
 * узкий кадр 40×10: правая колонка с подсказками не рисуется, таб-бар и футер переходят на
   короткие формы — отдельный набор маркеров одноколоночной раскладки (фаза `narrow`,
   `narrow_layout_checks`);
@@ -118,6 +126,10 @@ PI_UNPINNED = "npm:main-pkg"
 # на другом источнике той же идентичности) — фаза `gap`.
 GAP_NEW = "npm:gap-pkg@2.0.0"
 GAP_OLD = "npm:gap-pkg@1.0.0"
+# Пакет фикстуры фазы «включение при нечитаемом реестре»: объявление окружения, которое
+# ушло бы в докачку `pi install`, читайся реестр (фаза `enable-unreadable`, свой корень).
+ENABLE_PKG = "npm:enable-pkg@1.0.0"
+ENABLE_PKG_NAME = "enable-pkg"  # имя каталога `npm/node_modules/<имя>` (как его кладёт pi)
 PI_LOG_NAME = "pi-invocations.log"
 EXIT_MARK = "PIENV_EXIT=0"
 # Порог непустоты прогона — снизу от фактического числа проверок, с запасом на легитимные
@@ -208,6 +220,13 @@ M_CONFLICT_WILL_INSTALL = f"Будет установлено: {PI_UNPINNED}"  #
 M_CONFLICT_CONFIRM = f"Применить «{PI_UNPINNED}»?"  # ext.conflict.confirm
 M_CONFLICT_BUSY = f"Приведение хранилища к {PI_UNPINNED}…"  # busy.resolving
 M_CONFLICT_DONE = f"Конфликт «{PI_UNPINNED}»: победитель {PI_UNPINNED}"  # начало status.conflict-resolved
+# Фаза `conflict-unreadable`: отказ guard'а нечитаемого реестра — начало status.conflict-error
+# с утверждением причины err.store-registry-unreadable (до « — »): полный текст с причиной
+# длиннее футера, и кадр режет статус-строку по ширине, поэтому маркер — видимое начало
+# (тот же расчёт, что в app-store.test.ts). Негатив фазы — M_CONFLICT_DONE: ложный рапорт
+# «победитель» без guard'а.
+M_CONFLICT_UNRESOLVED = (f"Конфликт «{PI_UNPINNED}» в хранилище не разрешён: "
+                         "реестр хранилища не читается")
 M_GAP_TITLE = "Приведение реестра хранилища: 1"  # ext.gap.title, n=1
 M_GAP_DECLARED = f"Объявлено: {GAP_NEW}"  # ext.gap.declared
 M_GAP_CONFIRM = f"Применить «{GAP_NEW}»?"  # ext.conflict.confirm на разрыве
@@ -215,6 +234,12 @@ M_GAP_WILL_REMOVE = f"Уйдёт из хранилища: {GAP_OLD}"  # ext.conf
 M_GAP_WILL_INSTALL = f"Будет установлено: {GAP_NEW}"  # ext.conflict.will-install
 M_GAP_BUSY = f"Приведение хранилища к {GAP_NEW}…"  # busy.resolving на приведении
 M_GAP_DONE = f"Реестр хранилища приведён к {GAP_NEW}"  # начало status.registry-repaired
+# Фаза `enable-unreadable`: статус guard'а докачки при нечитаемом реестре — весь
+# status.store-registry-unreadable: в футер влезает целиком (короче внутренней ширины),
+# поэтому маркер не режется префиксом. Негатив фазы — M_STORE_ON: общий факт включения
+# («Хранилище включено…») неважнее причины.
+M_ENABLE_UNREADABLE = ("Реестр хранилища не читается — объявления пакетов не добавлены "
+                       "в хранилище; восстановите доступ")
 # Фаза `narrow`: маркеры ОДНОКОЛОНОЧНОЙ раскладки. Таб-бар при внутренней ширине 38
 # (40 - 2) не вмещает полных имён и переключается на короткие (`tabBarPlan`, `src/render.ts`):
 # активная вкладка берётся в квадратные скобки, поэтому «[Окр]» и «[Окружения]» — разные
@@ -481,6 +506,32 @@ def make_pgform_agent(path: Path) -> None:
         (ext / f"tool{i:02d}").write_text("", encoding="utf-8")
 
 
+def make_enable_root(path: Path) -> None:
+    """Корень фазы «включение при нечитаемом реестре»: окружение `e0` с объявлением пакета.
+
+    Своего пакетного корня у окружения нет: включение доказывается симлинком `npm/` на
+    общий корень (та же фикстура, что в app-store.test.ts). Состояние хранилища фазы
+    (наполненный `npm/` и реестр без прав) ставит `enable_unreadable_setup` перед каждым
+    прогоном фазы, а не фикстура: корень фазы переиспользуется между запусками `--keep`.
+    """
+
+    path.mkdir(parents=True, exist_ok=True)
+    write_json(path / ".pi-env.json", {"language": "ru"})
+    write_json(path / ENV_NAME / "settings.json", {"packages": [ENABLE_PKG]})
+
+
+def make_enable_agent(path: Path) -> None:
+    """Каталог агента фазы «включение при нечитаемом реестре»: свой, как у «pgform».
+
+    Общий агент фикстуры остаётся в хранилище после фазы «включение» — диалог включения
+    фазы не имеет права видеть состояние чужих фаз. `models.json` — источник общего
+    каталога моделей (`enableModelsStorage` читает его при включении).
+    """
+
+    write_json(path / "settings.json", {"packages": []})
+    write_json(path / "models.json", {"providers": {"p1": {"models": [{"id": "m1"}]}}})
+
+
 def make_fixture(sandbox: Path) -> dict[str, Path]:
     """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`,
     корень фазы «пагинация» `page/` (p01..p27 — список длиннее кадра).
@@ -538,9 +589,14 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     make_pgform_root(pgform_root)
     pgform_agent = sandbox / "pgform-agent"
     make_pgform_agent(pgform_agent)
+    enable_root = sandbox / "enable-unreadable"
+    make_enable_root(enable_root)
+    enable_agent = sandbox / "enable-unreadable-agent"
+    make_enable_agent(enable_agent)
     return {"root": root, "agent": agent, "env": env, "home": home,
             "store": root / ".store", "page_root": page_root, "pgsub_root": pgsub_root,
             "pgform_root": pgform_root, "pgform_agent": pgform_agent,
+            "enable_root": enable_root, "enable_agent": enable_agent,
             "hangup": sandbox / HANGUP_DIR, "sigint": sandbox / SIGINT_DIR}
 
 
@@ -629,6 +685,61 @@ def conflict_setup(fx: dict[str, Path]) -> None:
     truncate_pi_log(fx)
 
 
+def conflict_unreadable_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой «конфликт при нечитаемом реестре»: конфликт + ЧИТАЕМЫЙ реестр.
+
+    Конфликт тот же, что у фазы `conflict` (идентичность `npm:main-pkg`, два источника), но
+    chmod здесь НЕ ставится: список вкладки грузится на TAB, пока реестр ещё читается, а
+    права снимает hook шага МЕЖДУ TAB и `S` — внешний chmod между нажатиями, как в
+    app-store.test.ts. setup с chmod сломал бы саму фазу: при реестре-000 список загрузился
+    бы с TAB пустым, и `S` не открыл бы суб-экран выбора. Объявления основного агента
+    возвращаются к фикстурным: после фаз `conflict`/`gap` полного прогона агент нёс бы
+    победителя (тот же источник, что и у окружения, — конфликта нет, и `S` ничего не открыл).
+    """
+
+    conflict_setup(fx)
+    agent_settings = read_json(fx["agent"] / "settings.json")
+    agent_settings["packages"] = [MAIN_PKG]
+    write_json(fx["agent"] / "settings.json", agent_settings)
+
+
+def enable_unreadable_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой «включение при нечитаемом реестре»: наполненное хранилище + реестр без прав.
+
+    Общий корень фазы наполнен (`npm/node_modules` + `package.json` — фикстура как в
+    app-store.test.ts): включение НЕ первое, реестр не дописывается `mergeStoreRegistry`,
+    и объявление окружения идёт в очередь докачки `pi install` — ровно тот шаг, на котором
+    guard обязан отказать. Файл реестра существует, но без прав (chmod 000):
+    `storeRegistryUnreadable` → guard глушит докачку и говорит причину. Окружение — в своём
+    состоянии: симлинки от прежнего прогона (если остался) снимаются, чтобы включение было
+    настоящим. Реестр, оставшийся без прав сорванным прогоном, возвращается в читаемый
+    перед перезаписью.
+    """
+
+    root, env = fx["enable_root"], fx["enable_root"] / ENV_NAME
+    store = root / ".store"
+    reg = store / "settings.json"
+    for name in ALL_ROOTS:
+        p = env / name
+        if p.is_symlink():
+            p.unlink()
+        elif p.is_dir():
+            shutil.rmtree(p)
+    if (env / "models.json").is_symlink():
+        (env / "models.json").unlink()
+    try:
+        if reg.is_file() and not reg.is_symlink():
+            reg.chmod(0o644)
+    except OSError:
+        pass
+    if store.is_dir():
+        shutil.rmtree(store)
+    add_pkg(store, ENABLE_PKG_NAME, "1.0.0")
+    write_json(reg, {"packages": []})
+    reg.chmod(0o000)
+    truncate_pi_log(fx)
+
+
 def gap_setup(fx: dict[str, Path]) -> None:
     """Состояние перед фазой `gap`: e0 объявляет `npm:gap-pkg@2.0.0`, реестр стоит на
     `npm:gap-pkg@1.0.0` (другой источник той же идентичности, файлы есть).
@@ -663,6 +774,10 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         conflict_setup(fx)
     elif name == "gap":
         gap_setup(fx)
+    elif name == "conflict-unreadable":
+        conflict_unreadable_setup(fx)
+    elif name == "enable-unreadable":
+        enable_unreadable_setup(fx)
     elif name in ("store-unreadable", "store-unreadable-ext"):
         store_dir_setup_unreadable(fx)
     elif name in (HANGUP_DIR, SIGINT_DIR):
@@ -736,7 +851,8 @@ def store_dir_setup_unreadable(fx: dict[str, Path]) -> None:
 # Фазы, которые под root вакуумны или ложны: root не слушает права, поэтому chmod 000 не
 # создаёт нечитаемого состояния — фаза упала бы на далёком маркере вместо чистого пропуска.
 # Прогон обычно не под root (раннеры CI — не root), но фикстура обязана быть защищена.
-ROOT_SENSITIVE_PHASES = ("registry-unreadable", "store-unreadable", "store-unreadable-ext")
+ROOT_SENSITIVE_PHASES = ("registry-unreadable", "store-unreadable", "store-unreadable-ext",
+                         "conflict-unreadable", "enable-unreadable")
 
 
 def current_euid() -> int | None:
@@ -765,7 +881,8 @@ def restore_registry_mode(fx: dict[str, Path], name: str) -> None:
     постмортем — нет). Фазы `store-unreadable`/`store-unreadable-ext` закрывают не файл,
     а каталог хранилища:
     без возврата режима `shutil.rmtree` в `make_fixture` (ignore_errors) молча оставил
-    бы старое хранилище.
+    бы старое хранилище. `conflict-unreadable` снимает права hook шага (chmod между
+    нажатиями), `enable-unreadable` — свой setup: возврат тот же.
     """
 
     if name in ("store-unreadable", "store-unreadable-ext"):
@@ -776,12 +893,15 @@ def restore_registry_mode(fx: dict[str, Path], name: str) -> None:
         except OSError:
             pass
         return
-    if PHASE_SETUPS.get(name) != "unreadable":
+    if name == "enable-unreadable":
+        reg_path = fx["enable_root"] / ".store" / "settings.json"
+    elif name == "conflict-unreadable" or PHASE_SETUPS.get(name) == "unreadable":
+        reg_path = fx["store"] / "settings.json"
+    else:
         return
-    reg = fx["store"] / "settings.json"
     try:
-        if reg.is_file() and not reg.is_symlink():
-            reg.chmod(0o644)
+        if reg_path.is_file() and not reg_path.is_symlink():
+            reg_path.chmod(0o644)
     except OSError:
         pass
 
@@ -992,6 +1112,61 @@ def steps_gap() -> list[Step]:
         Step(keys=(), wait_for=M_GAP_DONE, per_key=0.0, after=0.5),
         Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
         Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
+def steps_conflict_unreadable(fx: dict[str, Path]) -> list[Step]:
+    """Фаза `conflict-unreadable`: `S` при правах, снятых с файла реестра hook'ом между нажатиями.
+
+    Путь тот же, что у `conflict` (список → TAB → «Расширения» → `S` → два Enter), но
+    реестр становится нечитаемым только ПОСЛЕ загрузки списка: hook снимает права между
+    гейтом M_EXT и клавишей `S` — внешний chmod между нажатиями, как в app-store.test.ts.
+    Guard читает права с диска на Enter: `doResolveConflict` отказывает до pi-команд и
+    перезаписи объявлений — статус с причиной (игла `M_CONFLICT_UNRESOLVED`), а рапорт
+    «победитель» (`M_CONFLICT_DONE`) был бы ложью.
+    """
+
+    reg = fx["store"] / "settings.json"
+
+    def close_registry() -> None:
+        reg.chmod(0o000)
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_EXT, per_key=0.0, after=0.4),
+        # Hook срабатывает после гейта M_EXT (список загружен на TAB — reloadCatalog
+        # синхронен), до клавиши `S`: права сняты между нажатиями.
+        Step(keys=("S",), hook=close_registry, wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_CONFLICT_TITLE, per_key=0.0, after=0.4),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=M_CONFLICT_CONFIRM, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.2),
+        Step(keys=(), wait_for=M_CONFLICT_UNRESOLVED, per_key=0.0, after=0.5),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
+def steps_enable_unreadable() -> list[Step]:
+    """Фаза `enable-unreadable`: включение хранилища при реестре без прав (свой корень песочницы).
+
+    Путь — блок включения `steps_on` (список → E → форма → «Хранилище» → Enter
+    подтверждения → Enter), но файл реестра своего хранилища имеет chmod 000 (setup
+    `enable_unreadable_setup`). Включение само состоялось (связи на месте), а докачка
+    `pi install` объявления окружения отказана guard'ом: статус с причиной
+    `M_ENABLE_UNREADABLE`, а `M_STORE_ON` (рапорт успеха без причины) — ложь.
+    """
+
+    clamp = (UP,) * UP_CLAMP
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=clamp + (DOWN, "E"), wait_for=None, per_key=0.08, after=0.8),
+        Step(keys=(DOWN,) * 3, wait_for=M_STORE_OFF, per_key=0.08, after=0.4),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
+        Step(keys=(ENTER,), wait_for=M_STORE_CONFIRM, per_key=0.0, after=1.6),
+        Step(keys=(ESC, ESC), wait_for=M_ENABLE_UNREADABLE, per_key=0.3, after=1.0),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
     ]
 
 
@@ -1451,6 +1626,98 @@ def gap_checks(checks: list[tuple[bool, str]], fx: dict[str, Path],
            f"обе команды ушли в каталог хранилища {store_dir}: {[a for a, _, _ in ops]}")
 
 
+def conflict_unreadable_checks(checks: list[tuple[bool, str]], text: str,
+                               fx: dict[str, Path],
+                               invocations: list[tuple[str, list[str]]]) -> None:
+    """Итог guard'а фазы `conflict-unreadable`: операции в нечитаемый реестр нет.
+
+    Пара не декоративная: без guard'а `doResolveConflict` поверил бы пустому
+    `storeRegistrySources` (losers не с чем сравнить), перезаписал бы объявления вполсилы
+    и запустил `pi remove`/`pi install` на недоступный путь — pi завершается кодом 0
+    с «Installed», и `status.conflict-resolved` стал бы ложным рапортом (хранилище
+    осталось бы неприведённым). Диск: объявления не переписаны (конфликт видим, повтор
+    операции идемпотентен), pi-команд в хранилище нет. Режим — cleanup: hook снял
+    chmod 000 между нажатиями, следующая фаза обязана найти файл читаемым.
+    """
+
+    pairs: list[tuple[str, bool, str]] = [
+        (M_CONFLICT_UNRESOLVED, True,
+         "конфликт при нечитаемом реестре: статус «Конфликт … не разрешён: реестр хранилища не читается»"),
+        (M_CONFLICT_DONE, False,
+         "ложный рапорт разрешения исключён: «победитель …» отсутствует"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
+    env_packages = read_json(fx["env"] / "settings.json").get("packages")
+    agent_packages = read_json(fx["agent"] / "settings.json").get("packages")
+    registry = read_json(fx["store"] / "settings.json").get("packages")
+    expect(checks, env_packages == [PI_UNPINNED],
+           f"guard не перезаписал объявления окружения (конфликт остаётся видимым): {env_packages}")
+    expect(checks, agent_packages == [MAIN_PKG],
+           f"guard не перезаписал объявления основного агента: {agent_packages}")
+    expect(checks, registry == [MAIN_PKG],
+           f"хранилище не приведено (ни remove, ни install): {registry}")
+    ops = _pi_ops(invocations)
+    expect(checks, ops == [],
+           f"pi-команды в нечитаемое хранилище не запускаются: {ops}")
+    # Режим — не «ровно 0644», а бит чтения: cleanup обязан вернуть файлу читаемость
+    # (chmod 000 его не имеет), а umask песочницы числа режима не диктует.
+    reg = fx["store"] / "settings.json"
+    try:
+        mode_ok = bool(reg.stat().st_mode & 0o400)
+    except OSError:
+        mode_ok = False
+    expect(checks, mode_ok,
+           "cleanup вернул файлу реестра право чтения (следующая фаза его читает)")
+
+
+def enable_unreadable_checks(checks: list[tuple[bool, str]], text: str,
+                             fx: dict[str, Path]) -> None:
+    """Итог guard'а фазы `enable-unreadable`: включение состоялось, докачка отказана.
+
+    Пара не декоративная: без guard'а объявление окружения ушло бы в фоновую очередь
+    `pi install` — на недоступный путь pi завершается кодом 0 с «Installed» и ничего не
+    пишет, и включение рапортовало бы успех (`M_STORE_ON`) без причины, оставив пакет
+    без докачки молча. Диск: само включение состоялось (guard глушит только докачку —
+    симлинк `npm/` на общий корень на месте), реестр guard'ом не перезаписан.
+    Режим — cleanup: setup снял chmod 000, следующая фаза обязана найти файл читаемым.
+    """
+
+    pairs: list[tuple[str, bool, str]] = [
+        (M_ENABLE_UNREADABLE, True,
+         "включение при нечитаемом реестре: статус «Реестр хранилища не читается — объявления пакетов не добавлены в хранилище…»"),
+        (M_STORE_ON, False,
+         "причина важнее рапорта успеха: «Хранилище включено…» отсутствует"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
+    env = fx["enable_root"] / ENV_NAME
+    store = fx["enable_root"] / ".store"
+    expect(checks, (env / "npm").is_symlink()
+           and os.readlink(env / "npm") == str(store / "npm"),
+           f"включение состоялось (guard глушит только докачку): {env / 'npm'} → {link_target(env / 'npm')}")
+    ops = _pi_ops(read_pi_log(fx))
+    expect(checks, ops == [],
+           f"pi-команды в нечитаемый реестр не запускаются (докачка не стартовала): {ops}")
+    registry = read_json(store / "settings.json")
+    expect(checks, registry.get("packages") == [],
+           f"guard не писал в реестр (объявление не добавлено): {registry}")
+    # Режим — бит чтения, не «ровно 0644»: umask песочницы числа режима не диктует.
+    reg = store / "settings.json"
+    try:
+        mode_ok = bool(reg.stat().st_mode & 0o400)
+    except OSError:
+        mode_ok = False
+    expect(checks, mode_ok,
+           "cleanup вернул файлу реестра право чтения (следующая фаза его читает)")
+
+
 def narrow_layout_checks(checks: list[tuple[bool, str]], text: str) -> None:
     """Одноколоночная раскладка 40×10: позитив — короткие формы таб-бара и футера,
     отрицание — инфо-панель (правая колонка) не рисуется вовсе.
@@ -1857,7 +2124,7 @@ def mutate_cleanup(phase: HangupPhaseRun) -> None:
 
 
 def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
-    for key in ("root", "page_root", "pgsub_root", "pgform_root"):
+    for key in ("root", "page_root", "pgsub_root", "pgform_root", "enable_root"):
         root = fx.get(key)
         if root is None:
             continue
@@ -1934,6 +2201,8 @@ PHASES = (
     ("gap", "разрыв реестра (S)",
      (M_GAP_TITLE, M_GAP_DECLARED, M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_CONFIRM,
       M_GAP_BUSY, M_GAP_DONE)),
+    ("conflict-unreadable", "конфликт при нечитаемом реестре (S)",
+     (M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_UNRESOLVED)),
     ("registry-empty", "пустой реестр", (M_REGISTRY_EMPTY,)),
     ("registry-dangling", "нечитаемый реестр: цель на месте", (M_REGISTRY_BROKEN,)),
     ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
@@ -1942,6 +2211,8 @@ PHASES = (
     ("store-unreadable", "хранилище без прав (R)", (M_STORE_UNREADABLE,)),
     ("store-unreadable-ext", "хранилище без прав (вкладка «Расширения»)",
      (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
+    ("enable-unreadable", "включение при нечитаемом реестре",
+     (M_STORE_OFF, M_STORE_CONFIRM, M_ENABLE_UNREADABLE)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
@@ -1973,15 +2244,17 @@ REGISTRY_MARKERS = {
 }
 
 # Зависимости фаз: песочница общая, фаза стартует с состояния, которое создаёт зависимая.
-# repair/conflict/gap/off/registry-*/store-unreadable/store-unreadable-ext требуют
+# repair/conflict/conflict-unreadable/gap/off/registry-*/store-unreadable/store-unreadable-ext требуют
 # включённого хранилища (фаза «on»): без ссылок на общие корни кадр реестра, проверки
-# конфликта/разрыва и состояние «путь не читается» вакуумны или падают на далёкой проверке; «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
+# конфликта/разрыва и состояние «путь не читается» вакуумны или падают на далёкой проверке;
+# «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
 # (окружение со своими копиями, основной агент в хранилище). Фазы с собственными корнями
-# (page_root/pgsub_root) и раскладочная «narrow» ни от чего не зависят.
+# (page_root/pgsub_root/pgform_root/enable_root) и раскладочная «narrow» ни от чего не зависят.
 PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "repair": ("on",),
     "conflict": ("on",),
     "gap": ("on",),
+    "conflict-unreadable": ("on",),
     "off": ("on",),
     "registry-empty": ("on",),
     "registry-dangling": ("on",),
@@ -2023,7 +2296,7 @@ def select_phases(only: str) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
     return tuple(phase for phase in PHASES if phase[0] in selected)
 
 
-def steps_of(name: str) -> list[Step]:
+def steps_of(name: str, fx: dict[str, Path] | None = None) -> list[Step]:
     if name == "on":
         return steps_on()
     if name == "off":
@@ -2048,6 +2321,12 @@ def steps_of(name: str) -> list[Step]:
         # Тот же путь к вкладке, что у фаз реестра: список → TAB → «Расширения» → Esc.
         # Гейт — строка состояния кадра; подсказку и отрицания проверяет хук фазы.
         return steps_registry(M_REGISTRY_BROKEN)
+    if name == "conflict-unreadable":
+        if fx is None:
+            raise ValueError("steps_of('conflict-unreadable') требует песочницу: hook chmod замыкает на <store>/settings.json")
+        return steps_conflict_unreadable(fx)
+    if name == "enable-unreadable":
+        return steps_enable_unreadable()
     return steps_registry(REGISTRY_MARKERS[name])
 
 
@@ -2072,13 +2351,22 @@ def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespa
         root = fx["pgsub_root"]
     elif name == "pgform":
         root = fx["pgform_root"]
+    elif name == "enable-unreadable":
+        root = fx["enable_root"]
     else:
         root = fx["root"]
-    agent = fx["pgform_agent"] if name == "pgform" else fx["agent"]
+    if name == "pgform":
+        agent = fx["pgform_agent"]
+    elif name == "enable-unreadable":
+        # Свой каталог агента, как у «pgform»: общий агент фикстуры остаётся в хранилище
+        # после фазы «включение» — диалог включения фазы не имеет права видеть его состояние.
+        agent = fx["enable_agent"]
+    else:
+        agent = fx["agent"]
     cols, rows = phase_dims(name, args)
     cast = Path(args.cast.replace("{phase}", name))
     chunks = record(launch(root, dist), cwd=REPO, cols=cols, rows=rows,
-                    env=child_env(fx, root, agent), steps=steps_of(name),
+                    env=child_env(fx, root, agent), steps=steps_of(name, fx),
                     marker_timeout=args.marker_timeout)
     write_cast(chunks, cast, width=cols, height=rows, title=f"pi-env ptycheck · {name}")
     return "".join(chunk for _, chunk in chunks)
@@ -2110,13 +2398,17 @@ def main(argv: Sequence[str]) -> int:
               "env": sandbox / "root" / ENV_NAME, "home": sandbox / "home",
               "store": sandbox / "root" / ".store", "page_root": sandbox / "page",
               "pgsub_root": sandbox / "pgsub", "pgform_root": sandbox / "pgform",
-              "pgform_agent": sandbox / "pgform-agent", "hangup": sandbox / HANGUP_DIR,
-              "sigint": sandbox / SIGINT_DIR}
+              "pgform_agent": sandbox / "pgform-agent",
+              "enable_root": sandbox / "enable-unreadable",
+              "enable_agent": sandbox / "enable-unreadable-agent",
+              "hangup": sandbox / HANGUP_DIR, "sigint": sandbox / SIGINT_DIR}
         make_sandbox_bin(fx)
         make_page_root(sandbox / "page")
         make_pgsub_root(sandbox / "pgsub")
         make_pgform_root(sandbox / "pgform")
         make_pgform_agent(sandbox / "pgform-agent")
+        make_enable_root(sandbox / "enable-unreadable")
+        make_enable_agent(sandbox / "enable-unreadable-agent")
     else:
         fx = make_fixture(sandbox)
 
@@ -2193,6 +2485,10 @@ def main(argv: Sequence[str]) -> int:
             conflict_checks(checks, fx, read_pi_log(fx))
         elif name == "gap":
             gap_checks(checks, fx, read_pi_log(fx))
+        elif name == "conflict-unreadable":
+            # Права снял hook шага (chmod между нажатиями), а не setup: хук проверяет кадр
+            # отказа И диск (объявления не переписаны, pi-команд в хранилище нет).
+            conflict_unreadable_checks(checks, text, fx, read_pi_log(fx))
         elif name == "off":
             store_off_checks(checks, fx)
         elif name == "page":
@@ -2212,6 +2508,10 @@ def main(argv: Sequence[str]) -> int:
             # Setup фазы — chmod 000 на каталоге хранилища, а не состояние файла реестра
             # (PHASE_SETUPS сюда не входит): хук проверяет кадр этого же состояния.
             store_unreadable_ext_checks(checks, text, fx)
+        elif name == "enable-unreadable":
+            # Setup фазы — свой корень песочницы с реестром без прав (PHASE_SETUPS сюда не
+            # входит): хук проверяет статус guard'а и диск (включение состоялось, докачки нет).
+            enable_unreadable_checks(checks, text, fx)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
             # файл, хук проверяет кадр этого же состояния)
