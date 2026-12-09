@@ -471,6 +471,7 @@ def write_cast(
 
 # Цель скачивания — linux-gnu бинарник (AGG_URL): настоящий agg всегда ELF.
 _AGG_ELF_MAGIC = b"\x7fELF"
+_AGG_HEAD_LIMIT = 16   # сколько байт скачанного файла показать в диагностике отказа
 
 
 def agg_binary_ok(agg: Path) -> bool:
@@ -517,6 +518,15 @@ def ensure_agg(dest: Path) -> Path:
     или неисполняемый файл, и прежняя проверка отдавала его рендеру —
     следующий `npm run demo` падал на subprocess вместо перекачки.
     Негодный файл удаляется и скачивается заново.
+
+    Результат скачивания тоже не доверям: `urlretrieve` бросает исключение
+    только на HTTP-ошибке статуса, и 200-ответ с HTML-страницей (корпоративный
+    прокси, captive portal, зеркало) записывает в dest не-ELF файл с +x —
+    `render_agg` упал бы на нём с непонятной ошибкой exec. После скачивания
+    файл перепроверяется `agg_binary_ok`; при отказе — RuntimeError с URL,
+    размером и первыми байтами вместо молчаливой выдачи файла в рендер.
+    Негодный файл на диске остаётся: следующий вызов отбракует его
+    `agg_binary_ok` и перекачает заново — прогон лечится сам.
     """
 
     dest = Path(dest)
@@ -525,6 +535,14 @@ def ensure_agg(dest: Path) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(AGG_URL, dest)
         dest.chmod(0o755)
+        if not agg_binary_ok(dest):
+            data = dest.read_bytes()
+            raise RuntimeError(
+                f"скачивание agg отклонено ({AGG_URL}): получено {len(data)} байт, "
+                f"начало файла {data[:_AGG_HEAD_LIMIT]!r} — не ELF-бинарник; "
+                "вместо бинарника пришёл не-бинарный ответ (прокси, зеркало, "
+                "captive portal)"
+            )
     return dest
 
 

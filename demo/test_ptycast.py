@@ -191,7 +191,10 @@ class EnsureAggTest(unittest.TestCase):
 
     Обрыв скачивания оставляет 0-байтовый или неисполняемый файл: прежняя
     проверка `dest.exists()` отдавала его рендеру, и следующий прогон падал
-    на subprocess вместо перекачки.
+    на subprocess вместо перекачки. Результат скачивания не доверям молча:
+    200-ответ с не-ELF содержимым (прокси, зеркало, captive portal) отклоняется
+    RuntimeError'ом с диагностикой, а негодный файл перекачивается заново
+    на следующем прогоне.
     """
 
     def _patched_download(self, calls, payload=FAKE_ELF):
@@ -224,11 +227,53 @@ class EnsureAggTest(unittest.TestCase):
                     dest = Path(d) / "agg"
                     dest.write_bytes(broken)
                     dest.chmod(mode)
-                    with self._patched_download(calls, payload=b"fresh"):
+                    # payload — годный ELF: негодный payload здесь тестировал
+                    # бы уже ДРУГУЮ ветку (отказ результата скачивания —
+                    # test_non_elf_download_raises_with_diagnostic)
+                    with self._patched_download(calls, payload=FAKE_ELF):
                         got = ensure_agg(dest)
                     self.assertEqual(got, dest)
                     self.assertEqual(calls, [AGG_URL])
-                    self.assertEqual(dest.read_bytes(), b"fresh")
+                    self.assertEqual(dest.read_bytes(), FAKE_ELF)
+
+    def test_non_elf_download_raises_with_diagnostic(self):
+        # 200-ответ с HTML-страницей (корпоративный прокси, captive portal,
+        # зеркало): urlretrieve бросает исключение только на HTTP-ошибке
+        # статуса, так что в dest ложится не-ELF файл с +x — прежний код
+        # отдавал его рендеру, и прогон падал на непонятной ошибке exec
+        html = b"<!DOCTYPE html>\n<html><body>corporate proxy</body></html>\n"
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "bin" / "agg"
+            with self._patched_download(calls, payload=html):
+                with self.assertRaises(RuntimeError) as ctx:
+                    ensure_agg(dest)
+            self.assertEqual(calls, [AGG_URL])
+            message = str(ctx.exception)
+            self.assertIn(AGG_URL, message)
+            self.assertIn(str(len(html)), message)
+            self.assertIn(repr(html[:16]), message)
+
+    def test_rejected_download_is_retried_on_the_next_run(self):
+        # отказ не тупик: негодный файл остаётся на диске, но следующий
+        # вызов отбраковывает его agg_binary_ok и перекачивает заново —
+        # прогон лечится сам после восстановления источника
+        payloads = [b"<html>portal</html>", FAKE_ELF]
+        calls = []
+
+        def fake(url, filename):
+            calls.append(url)
+            Path(filename).write_bytes(payloads[len(calls) - 1])
+
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "agg"
+            with mock.patch("urllib.request.urlretrieve", side_effect=fake):
+                with self.assertRaises(RuntimeError):
+                    ensure_agg(dest)
+                got = ensure_agg(dest)
+            self.assertEqual(got, dest)
+            self.assertEqual(calls, [AGG_URL, AGG_URL])
+            self.assertEqual(dest.read_bytes(), FAKE_ELF)
 
     def test_valid_binary_is_kept(self):
         calls = []
