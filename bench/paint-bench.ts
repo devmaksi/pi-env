@@ -2,13 +2,16 @@
  * Замер «до/после» отрисовки: сколько байт уходит в терминал на один репок.
  * Режим «full» — как было до диффа (каждый репок = clear + весь кадр),
  * режим «diff» — тот же кадр через построчный дифф (src/diff.ts).
- * Запускается как `npm run bench`, в dist не попадает (tsconfig include — только src).
+ * Запускается как `npm run bench`, в dist не попадает (сборочный tsconfig — только src),
+ * но типы обязательны: `bench` стоит в include у `tsconfig.test.json` (`npm run typecheck`),
+ * поэтому тип Environment берётся из канонического модуля, а не из `state.js`.
  */
 
 import { render, type RenderArgs } from '../src/render.js';
 import { diffFrames, type FrameKey, type FramePatch, type PrevFrame } from '../src/diff.js';
 import { computeLayout } from '../src/layout.js';
-import { initialState, emptyCatalog, freshExt, type AppState, type Environment } from '../src/state.js';
+import type { Environment } from '../src/environments.js';
+import { initialState, emptyCatalog, freshExt, type AppState } from '../src/state.js';
 
 const WIDTH = 100;
 const HEIGHT = 40;

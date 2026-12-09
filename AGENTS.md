@@ -370,7 +370,7 @@
   объявленных пакетов, что закреплено сквозным тестом): опциональный `boolean` позволял `undefined`
   молча выбрать ветку «не подключено», теперь `{...initialState(), storeRegistryFile: undefined}` —
   ошибка компиляции (TS2322, проверено пробой в `src/`), `initialState` обязан нести ключ, а его
-  параметр по умолчанию — `absent` (тест `initialState`). Типы `test/` проверяет второй tsconfig
+  параметр по умолчанию — `absent` (тест `initialState`). Типы `test/` и `bench/` проверяет второй tsconfig
   (`tsconfig.test.json`, `npm run typecheck`), сборочный гейт `tsconfig.json` видит только `src`;
   границу там держит значение по умолчанию: фикстура, забывшая поле, попадает в
   `absent` и роняет собственные assert'ы про включённое хранилище. Строка списка и подсказка
@@ -435,8 +435,8 @@
   принимает компилятор (проверено прямым `tsc` на зонде: TS2345), а без снимка вкладка отдаёт 0 —
   «списка нет» видно сразу, тогда как правдоподобная длина молча ломала бы навигацию.
   Важная оговорка: сборочный гейт `tsconfig.json` включает только `src`, поэтому типы `test/`
-  проверяет второй tsconfig — `tsconfig.test.json` (`npm run typecheck`, шаг реюз-воркфлоу
-  `tests.yml`); сама сборка тесты не видит.
+  и `bench/` проверяет второй tsconfig — `tsconfig.test.json` (`npm run typecheck`, шаг реюз-воркфлоу
+  `tests.yml`); сама сборка тесты и замер не видит.
   Проверка: при первом входе
   в список и по клавише `R`; далее при каждом входе — только с настройкой
   «Перепроверять MCP» (по умолчанию выкл). Во время проверки список доступен
@@ -540,9 +540,10 @@
 - `npm run build` — компиляция `src/` → `dist/` и `chmod +x dist/index.js` (bin-файл; без него
   `pi-env`, установленный `npm link` на это дерево, перестаёт запускаться)
 - `npm test` — `tsx --test test/*.test.ts`
-- `npm run typecheck` — `tsc -p tsconfig.test.json`: единая проверка `src/` и `test/` разом
+- `npm run typecheck` — `tsc -p tsconfig.test.json`: единая проверка `src/`, `test/` и `bench/` разом
   (сборочный гейт `tsconfig.json` видит только `src/`; `lib: ES2024` нужен `isWellFormed` в фикстурах)
-- `npm run bench` — замер байт на репок (`bench/paint-bench.ts`: полный кадр против построчного диффа; в `dist` не попадает)
+- `npm run bench` — замер байт на репок (`bench/paint-bench.ts`: полный кадр против построчного диффа;
+  в `dist` не попадает, но типы его проверяет `npm run typecheck`: `bench` в include `tsconfig.test.json`)
 - `npm run start` — запуск CLI (`node dist/index.js`)
 - `npx tsx src/index.ts` — запуск без сборки
 - `npm run demo` — пересъёмка `docs/demo.gif` и `docs/demo.ru.gif`
@@ -1089,7 +1090,7 @@
   мутация «вернуть прежний fallthrough после `ESC [`» валит 12
   новых assert'ов), общий `test/csi-input.ts` (`JUNK_SEQUENCES`, `keysOf`, `junkKeys`) и по
   сквозному тесту в каждом из пяти полей (`state-clone`, `state-create` ×2, `state-ext`,
-  `state-mcp`): байты → `parseKeys` → `reducer` → значение поля не изменилось, `paint.test.ts` — `paint`/`screenKnown`, `diff.test.ts` — построчный дифф, `throttle.test.ts` — схлопывание прогресс-репоков, `app-paint.test.ts` — реальный цикл `run()` на фейковом терминале (сколько байт ушло на репок), `trash.test.ts`/`state-trash.test.ts`/`render-trash.test.ts` — корзина (переносы, машина суб-экрана, кадра), `app-trash.test.ts` — сквозной прогон `run()`: удаление → «Корзина (1)» → восстановить → удалить совсем, плюс чистка снимков хранилища при окончательном удалении (своя хроника уходит, чужая и более свежая на том же имени остаются, в корзине снимки целы), `ci.test.ts` — согласие `engines`/матрицы CI/документов, гейт `needs: test` перед публикацией и наличие PTY-шага и typecheck-шага в `tests.yml` (их нет в `ci.yml`/`publish.yml`),
+  `state-mcp`): байты → `parseKeys` → `reducer` → значение поля не изменилось, `paint.test.ts` — `paint`/`screenKnown`, `diff.test.ts` — построчный дифф, `throttle.test.ts` — схлопывание прогресс-репоков, `app-paint.test.ts` — реальный цикл `run()` на фейковом терминале (сколько байт ушло на репок), `trash.test.ts`/`state-trash.test.ts`/`render-trash.test.ts` — корзина (переносы, машина суб-экрана, кадра), `app-trash.test.ts` — сквозной прогон `run()`: удаление → «Корзина (1)» → восстановить → удалить совсем, плюс чистка снимков хранилища при окончательном удалении (своя хроника уходит, чужая и более свежая на том же имени остаются, в корзине снимки целы), `ci.test.ts` — согласие `engines`/матрицы CI/документов, гейт `needs: test` перед публикацией и наличие PTY-шага и typecheck-шага в `tests.yml` (их нет в `ci.yml`/`publish.yml`), а также `bench` в include `tsconfig.test.json` (замер кадра вне гейта типов — молча живёт вне его),
   `selfupdate.test.ts`/`selfupdate-net.test.ts` — версия, способ установки, парсер и диапазон чейнджлога, фолбэк языка; `state-update.test.ts` — динамические вкладки и клавиши вкладки;
   `render-update.test.ts` — `wrapVisible`, план таб-бара и invariant кадра; `app-update.test.ts` — сквозной `run()` с вкладкой и копированием; `debuglog.test.ts` — формат строки журнала, дедуп и writer; `app-debug.test.ts` — сквозной `run()` с `debugLog` (ровно одна строка на проблему при двойном `scan()`); `render-envs.test.ts` — маркер `⚠`, тексты проблемы и кадры с ним;
   `state-ext.test.ts` — машина вкладки «Расширения» для `S`: суб-экран только на пакете с
@@ -1431,8 +1432,13 @@
   шаг того же реюз-воркфлоу `tests.yml` после `npm ci` и до сборки). Сборочный гейт `tsconfig.json`
   включает только `src/`, поэтому дрейф фикстур тестов (PkgItem против CatalogPkg, CmdResult
   против code, `headers` у McpServer и т.п.) для него невидим, а на рантайме тесты ходят по
-  реальным объектам и падают без указания на причину. Шаг и его порядок страхует `test/ci.test.ts`:
-  наличие шага, отсутствие дублей в `ci.yml`/`publish.yml`, скрипт и tsconfig на месте.
+  реальным объектам и падают без указания на причину. В include перечислены ВСЕ не-`dist` каталоги
+  с типизируемым кодом — `src`, `test` и `bench`: type-only импорт стирается tsx, поэтому замер кадра
+  (`npm run bench`) молча живёт вне гейта, пока его каталога там нет (`bench/paint-bench.ts` брал
+  type `Environment` из `../src/state.js`, откуда тот его больше не экспортирует, — рантайм это
+  переживал, гейт не видел вовсе). Шаг и его порядок страхует `test/ci.test.ts`:
+  наличие шага, отсутствие дублей в `ci.yml`/`publish.yml`, скрипт и tsconfig на месте
+  (включая `bench` в include).
 - Печатный символ поля — одна клавиша-кодпоинт без управляющих кодов (`isPrintable` в
   `src/state-mcp.ts`): фильтр ввода НЕ решает, допустимо ли значение. Причина отказа — за
   валидацией (`validateName`/`validateMcpForm`), которая обязана быть локализованной и называть

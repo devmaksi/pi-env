@@ -5,5 +5,5 @@
     "rootDir": ".",
     "lib": ["ES2024"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "bench"]
 }

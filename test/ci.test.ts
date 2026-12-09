@@ -101,6 +101,9 @@ test('tests.yml: реюз-воркфлоу проверки с матрицей 
  * и дрейф типов (PkgItem против CatalogPkg, CmdResult против code и т.п.) невидим до первого
  * прогона тестов — а те падают уже на рантайме, без указания на причину. Шаг стоит в том же
  * реюз-воркфлоу, поэтому его получают и ci.yml, и гейт публикации.
+ *
+ * В include перечислены ВСЕ не-`dist` каталоги с типизируемым кодом: `bench/` тоже там был
+ * (замер кадра), и type-only импорт из него стирался tsx, а гейт его не видел.
  */
 test('tests.yml: typecheck тестов — шаг после npm ci и до сборки', () => {
   const y = repo('.github/workflows/tests.yml');
@@ -122,8 +125,8 @@ test('typecheck: скрипт и tsconfig.test.json на месте', () => {
   };
   assert.ok(cfg.compilerOptions?.lib?.includes('ES2024'),
     'tsconfig.test.json: без ES2024 isWellFormed в фикстурах не типизируется');
-  assert.ok(cfg.include?.includes('src') && cfg.include?.includes('test'),
-    'tsconfig.test.json: обязан проверять src/ и test/ разом');
+  assert.ok(cfg.include?.includes('src') && cfg.include?.includes('test') && cfg.include?.includes('bench'),
+    'tsconfig.test.json: обязан проверять src/, test/ и bench/ разом (bench — замер кадра, его type-only импорты гейт иначе не видит)');
   assert.equal(cfg.compilerOptions?.noEmit, true);
 });
 
