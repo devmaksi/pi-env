@@ -1434,3 +1434,34 @@ test('сквозной: сохранение формы при нечитаем�
     chmodSync(store, 0o755);
   }
 });
+
+// Broken-корень — тот же класс, что unreadable: висячая симлинк-ссылка (цель удалена —
+// хранилище переехало или удалено) отвечает «нет» на existsSync, и «Сохранить» стирало
+// записи состава settings.<root> молча (после починки связи R записи снова были бы нужны).
+// doSubmit передаёт brokenRoots из снимка rootLinks. chmod не нужен — прогон работает и под root.
+test('сквозной: сохранение формы при broken-корне не стирает записи состава settings.<root>', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  const env = join(rt, 'e0');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['extensions', 'skills']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  file(join(store, 'extensions', 'pkg', 'index.ts'), 'p');
+  file(join(store, 'skills', 'a', 'SKILL.md'), 'a');
+  const composition = { extensions: ['-extensions/pkg/index.ts'], skills: ['-skills/a'] };
+  writeFileSync(join(env, 'settings.json'), JSON.stringify(composition));
+  // цели удалены — ссылки висят ('broken')
+  rmSync(join(store, 'extensions'), { recursive: true, force: true });
+  rmSync(join(store, 'skills'), { recursive: true, force: true });
+  // down → e0 (строка 0 — основной агент), e — правка; linked-корней нет, marks undefined,
+  // поэтому строк «Промпты»/«Темы» нет: «Сохранить» — строка 8. enter — submit.
+  const { painted } = await driveAt(rt, ['down', 'e', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  const after = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  for (const r of ['extensions', 'skills'] as const)
+    assert.deepEqual(after[r], composition[r], `состав ${r} не стёрт: ${JSON.stringify(after)}`);
+  assert.ok(paintedHas(painted, t('ru', 'form.updated', { v: env })), painted.join('\n').slice(-700));
+});

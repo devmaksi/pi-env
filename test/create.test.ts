@@ -1062,3 +1062,48 @@ test('updateEnvironmentAt: нечитаемое хранилище (chmod 000) �
   }
   assert.ok(existsSync(join(store, 'extensions', 'pkg', 'index.ts')), 'общий каталог цел');
 });
+
+// Broken-корень — тот же класс, что unreadable: «не linked» ≠ «корня нет». Висячая ссылка
+// (цель удалена) отвечает «нет» на existsSync, и «Сохранить» стирало записи состава молча;
+// копирование выбранного предмета сквозь висячую ссылку падало на ENOENT (mkdir); ссылка в
+// ДРУГОЙ каталог — копировала/удаляла в нём файлы чужого каталога и перезаписывала состав
+// его списком. doSubmit передаёт brokenRoots из снимка rootLinks; правка такой корень не трогает.
+test('updateEnvironmentAt: broken-корень не тронут — висячая ссылка не роняет, состав не стёрт, чужой каталог нечищен', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'e-broken');
+  mkdirSync(env, { recursive: true });
+  // extensions — висячая ссылка (цель удалена): ветка копии упала бы в ENOENT mkdir,
+  // writeResourceList стёр бы запись состава (existsSync — «нет»).
+  mkdirSync(join(store, 'extensions'), { recursive: true });
+  symlinkSync(join(store, 'extensions'), join(env, 'extensions'), 'dir');
+  rmSync(join(store, 'extensions'), { recursive: true, force: true });
+  // skills — ссылка в ДРУГОЙ каталог: existsSync ответил бы «да», и ветка удаления стёрла бы
+  // из него невыбранный предмет каталога, а состав перезаписался бы списком чужого каталога.
+  const elsewhere = join(root, 'elsewhere');
+  mkdirSync(join(elsewhere, 'shared-a'), { recursive: true });
+  writeFileSync(join(elsewhere, 'shared-a', 'SKILL.md'), 'a');
+  symlinkSync(elsewhere, join(env, 'skills'), 'dir');
+  mkdirSync(join(store, 'skills'), { recursive: true });
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({
+    extensions: ['-extensions/a.ts'],
+    skills: ['-skills/shared-a'],
+  }));
+  // Выбранный предмет: без пропуска broken-корня — ENOENT mkdir сквозь висячую ссылку.
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'src', 'newtool.ts'), 'n');
+  const newTool = { name: 'newtool.ts', path: join(root, 'src', 'newtool.ts') };
+  // Предмет каталога вне отметок: без пропуска — удалился бы из чужого каталога.
+  const sharedA = { name: 'shared-a', path: join(elsewhere, 'shared-a') };
+  const res = updateEnvironmentAt(env, { name: 'e-broken', tools: [newTool] },
+    { allTools: [newTool], allSkills: [sharedA] },
+    {
+      rename: false, syncResources: true, storeDir: store, linkedRoots: [], unreadableRoots: [],
+      brokenRoots: ['extensions', 'skills'],
+    }, 'ru');
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.deepEqual(raw.extensions, ['-extensions/a.ts'], 'состав extensions не стёрт');
+  assert.deepEqual(raw.skills, ['-skills/shared-a'], 'состав skills не перезаписан списком чужого каталога');
+  assert.ok(existsSync(join(elsewhere, 'shared-a', 'SKILL.md')), 'чужой каталог не очищен');
+});

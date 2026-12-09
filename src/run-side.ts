@@ -753,15 +753,17 @@ function doSubmit(loop: Loop, names: string[]): void {
   const row = cr.mode === 'edit' ? loop.envs().find((e) => e.name === (cr.origName ?? cr.name)) : undefined;
   const rootLinks = row?.details.rootLinks;
   const linkedRoots = STORE_ROOTS.filter((r) => rootLinks?.[r] === 'linked');
-  // unreadable передаётся отдельно: «не linked» ≠ «нет» — stat сквозь симлинк на
-  // нечитаемый путь падает в EACCES, и правка стёрла бы записи состава settings.<root>.
+  // unreadable/broken передаются отдельно: «не linked» ≠ «нет» — stat сквозь симлинк на
+  // нечитаемый путь падает в EACCES, висячая ссылка отвечает «нет» на existsSync, и правка
+  // стёрла бы записи состава settings.<root> (а копирование сквозь ссылку — упало).
   const unreadableRoots = STORE_ROOTS.filter((r) => rootLinks?.[r] === 'unreadable');
+  const brokenRoots = STORE_ROOTS.filter((r) => rootLinks?.[r] === 'broken');
   const res = cr.mode === 'edit'
     // Основное окружение: имя каталога и ресурсы (extensions/, skills/) не трогаются,
     // settings.json правится точечно.
     ? updateEnvironmentAt(formInstallDir(loop), req, { allTools: cat.tools, allSkills: cat.skills },
       {
-        rename: !cr.main, syncResources: !cr.main, ...store, linkedRoots, unreadableRoots,
+        rename: !cr.main, syncResources: !cr.main, ...store, linkedRoots, unreadableRoots, brokenRoots,
         // После переключения хранилища каталог моделей уже разобран (симлинк или своя копия) —
         // copying из main-агента молча перезаписал бы результат.
         modelSource: cr.main || cr.storeTouched ? undefined : loop.agentDir,

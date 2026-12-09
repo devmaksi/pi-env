@@ -201,6 +201,14 @@ export interface EditOptions {
    * Такой корень правка НЕ трогает вовсе: ни файлов, ни записей `settings.<root>`.
    */
   unreadableRoots?: readonly StoreRoot[];
+  /**
+   * Корни в состоянии `broken` (ссылка висит или указывает в другое место). Та же граница,
+   * что у `unreadable`: «не linked» ≠ «корня нет» — `existsSync` отвечает «нет» (ENOENT),
+   * копирование сквозь висячую ссылку падает (ENOENT mkdir), а удаление — стирает чужой
+   * каталог, на который ссылка указывает. Правка такой корень НЕ трогает: запись
+   * `settings.<root>` остаётся как есть — `R` починит связь, и запись снова будет валидна.
+   */
+  brokenRoots?: readonly StoreRoot[];
 }
 
 /**
@@ -259,13 +267,17 @@ export function updateEnvironmentAt(
 
   const linkedRoots = new Set(opts.linkedRoots ?? []);
   const unreadableRoots = new Set(opts.unreadableRoots ?? []);
+  const brokenRoots = new Set(opts.brokenRoots ?? []);
   const sharedExt = linkedRoots.has('extensions');
   const sharedSkills = linkedRoots.has('skills');
-  // Несвязанный и нечитаемый — разные состояния: у несвязанного корня нет каталога
-  // (файлы свои), у нечитаемого каталог есть, но stat сквозь симлинк падает в EACCES
-  // и existsSync ответил бы «нет». Нечитаемый корень правка пропускает целиком.
-  const untouchableExt = sharedExt || unreadableRoots.has('extensions');
-  const untouchableSkills = sharedSkills || unreadableRoots.has('skills');
+  // Корень, который правка трогать не имеет: linked — общие файлы хранилища; unreadable —
+  // путь не читается (stat сквозь симлинк падает в EACCES, existsSync ответил бы «нет»);
+  // broken — ссылка висит или ведёт в другое место (existsSync — «нет», копирование сквозь
+  // висячую ссылку — ENOENT, удаление — стёрло бы чужой каталог). «Не linked» НЕ значит
+  // «корня нет»: стёртая запись состава молча открывает окружению все общие артефакты
+  // (после починки связи R записи снова были бы нужны).
+  const untouchableExt = sharedExt || unreadableRoots.has('extensions') || brokenRoots.has('extensions');
+  const untouchableSkills = sharedSkills || unreadableRoots.has('skills') || brokenRoots.has('skills');
   if (opts.syncResources) {
     // Связанный корень — файлы хранилища: их не копируют и не удаляют при «Сохранить».
     const selectedTools = new Set((req.tools ?? []).map((t) => basename(t.path)));
@@ -311,8 +323,9 @@ export function updateEnvironmentAt(
   // поэтому пишется только при syncResources. Основной агент (syncResources:false) свои
   // extensions/ и skills/ не трогает — и его settings.json в этих ключах не трогаем.
   if (opts.syncResources) {
-    // Несвязанный корень: список файлов каталога. Нечитаемый — не трогать: его
-    // existsSync(<env>/<root>) дал бы EACCES и unset стёр бы записи состава молча.
+    // Свой корень: список файлов каталога. Unreadable/broken — не трогать: их
+    // existsSync(<env>/<root>) ответил бы «нет» и unset стёр бы записи состава молча
+    // (копия/удаление сквозь такую ссылку — ENOENT/EACCES или чужой каталог).
     if (!untouchableExt) writeResourceList(envDir, 'extensions', false, opts.storeDir, patch, unset, extSel);
     if (!untouchableSkills) writeResourceList(envDir, 'skills', false, opts.storeDir, patch, unset, skillsSel);
   }
