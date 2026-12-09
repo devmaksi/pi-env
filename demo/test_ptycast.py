@@ -8,9 +8,11 @@ import time
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from demo.ptycast import (TAIL_LIMIT, Step, agg_ready, record, record_ctrlc,
-                          record_hangup, render_agg, write_cast)
+from demo.ptycast import (AGG_URL, TAIL_LIMIT, Step, agg_ready, ensure_agg,
+                          record, record_ctrlc, record_hangup, render_agg,
+                          write_cast)
 
 SHELL_ENV = {
     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -167,6 +169,60 @@ class AggReadyTest(unittest.TestCase):
 
             # каталог шрифтов отсутствует
             self.assertFalse(agg_ready(agg, tmp / "no-such-fonts"))
+
+
+class EnsureAggTest(unittest.TestCase):
+    """ensure_agg перекачивает негодный бинарник, а не доверяет exists().
+
+    Обрыв скачивания оставляет 0-байтовый или неисполняемый файл: прежняя
+    проверка `dest.exists()` отдавала его рендеру, и следующий прогон падал
+    на subprocess вместо перекачки.
+    """
+
+    def _patched_download(self, calls, payload=b"#!/bin/sh\nexit 0\n"):
+        def fake(url, filename):
+            calls.append(url)
+            Path(filename).write_bytes(payload)
+        return mock.patch("urllib.request.urlretrieve", side_effect=fake)
+
+    def test_missing_binary_is_downloaded(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "bin" / "agg"
+            with self._patched_download(calls):
+                got = ensure_agg(dest)
+            self.assertEqual(got, dest)
+            self.assertEqual(calls, [AGG_URL])
+            self.assertEqual(dest.read_bytes(), b"#!/bin/sh\nexit 0\n")
+            self.assertTrue(os.access(dest, os.X_OK))
+
+    def test_truncated_binary_is_removed_and_redownloaded(self):
+        # 0 байт (с +x и без — размер решает) и файл без бита исполнения
+        for broken, mode in ((b"", 0o755), (b"", 0o644),
+                             (b"#!/bin/sh\nexit 0\n", 0o644)):
+            with self.subTest(size=len(broken), mode=oct(mode)):
+                calls = []
+                with tempfile.TemporaryDirectory() as d:
+                    dest = Path(d) / "agg"
+                    dest.write_bytes(broken)
+                    dest.chmod(mode)
+                    with self._patched_download(calls, payload=b"fresh"):
+                        got = ensure_agg(dest)
+                    self.assertEqual(got, dest)
+                    self.assertEqual(calls, [AGG_URL])
+                    self.assertEqual(dest.read_bytes(), b"fresh")
+
+    def test_valid_binary_is_kept(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "agg"
+            dest.write_bytes(b"valid")
+            dest.chmod(0o755)
+            with self._patched_download(calls):
+                got = ensure_agg(dest)
+            self.assertEqual(got, dest)
+            self.assertEqual(calls, [])
+            self.assertEqual(dest.read_bytes(), b"valid")
 
 
 class MarkerTimeoutTest(unittest.TestCase):

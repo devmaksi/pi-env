@@ -460,6 +460,17 @@ def write_cast(
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def agg_binary_ok(agg: Path) -> bool:
+    """Годен ли бинарник agg: файл, непустой и исполняемый.
+
+    Один предикат на два места — гард рендера (`agg_ready`) и перекачку
+    (`ensure_agg`): «файл лежит» ≠ «годен», обрубленное скачивание оставляет
+    0-байтовый файл или файл без бита исполнения.
+    """
+    return (agg.is_file() and agg.stat().st_size > 0
+            and os.access(agg, os.X_OK))
+
+
 def agg_ready(agg: Path, font_dir: Path) -> bool:
     """Готов ли стенд рендера GIF: исполняемый agg, identify и каталог шрифтов.
 
@@ -469,16 +480,23 @@ def agg_ready(agg: Path, font_dir: Path) -> bool:
     ImageMagick (`identify`) и отсутствие каталога Nerd Fonts — состояние
     окружения, а не изменения в коде.
     """
-    return (agg.is_file() and os.access(agg, os.X_OK)
+    return (agg_binary_ok(agg)
             and shutil.which("identify") is not None
             and font_dir.is_dir())
 
 
 def ensure_agg(dest: Path) -> Path:
-    """Скачать готовый бинарник agg, если его ещё нет."""
+    """Скачать готовый бинарник agg, если его нет или он не годен.
+
+    `dest.exists()` доверять нельзя: обрыв скачивания оставляет 0-байтовый
+    или неисполняемый файл, и прежняя проверка отдавала его рендеру —
+    следующий `npm run demo` падал на subprocess вместо перекачки.
+    Негодный файл удаляется и скачивается заново.
+    """
 
     dest = Path(dest)
-    if not dest.exists():
+    if not agg_binary_ok(dest):
+        dest.unlink(missing_ok=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(AGG_URL, dest)
         dest.chmod(0o755)
