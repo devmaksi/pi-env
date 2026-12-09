@@ -43,7 +43,13 @@
   журнал вызовов подставки `pi`);
 * узкий кадр 40×10: правая колонка с подсказками не рисуется, таб-бар и футер переходят на
   короткие формы — отдельный набор маркеров одноколоночной раскладки (фаза `narrow`,
-  `narrow_layout_checks`).
+  `narrow_layout_checks`);
+* закрытие терминала (карточка «PTY-фаза hangup»): `scripts/mutate.mjs` под PTY с
+  detached-деревом `--run`, master-сторона закрыта — SIGHUP уходит в fg-группу
+  терминала, и handler обязан поймать его сам и снять дерево (detached-дерево fg-сигнал
+  ядра не получает): маркер в stderr процесса, код выхода 130, pgid-разделение,
+  мёртвое дерево, восстановленный fixture (фаза `hangup`, `hangup_checks`,
+  `ptycast.record_hangup`).
 
 Внешние бинарники подменяются подставными из песочницы (`home/bin/pi`, `home/bin/npm`,
 первый в `PATH` прогона): подставка `pi` журналирует вызовы и правит настоящий
@@ -63,14 +69,18 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import stat
 import sys
+import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
-from demo.ptycast import (ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB, UP, Step,
-                          record, write_cast)
+from demo.ptycast import (ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB, UP, HangupRun,
+                          Step, record, record_hangup, write_cast)
 
 REPO = Path(__file__).resolve().parent.parent
 SANDBOX = REPO / "demo" / "out" / "ptycheck"
@@ -102,6 +112,22 @@ EXIT_MARK = "PIENV_EXIT=0"
 # выйдет с кодом 0 — ложная уверенность того же класса, что регистр буквенных клавиш;
 # ниже порога прогон обязан упасть (код 1).
 MIN_CHECKS = 40
+
+# Фаза «hangup» (закрытие терминала): mutate гоняется под PTY с detached-деревом
+# `--run`; закрытие master-стороны доставляет SIGHUP в fg-группу терминала (mutate),
+# а handler обязан убить дерево сам (`killRunGroup`) — detached-дерево fg-сигнал ядра
+# не получает. Маркер — строка handler'а в stderr процесса (ФАЙЛ, не PTY: после
+# закрытия master slave-сторона мертва, вывод после hangup потоком не снимается);
+# связь с источником `scripts/mutate.mjs` держит тест.
+HANGUP_DIR = "hangup"
+HANGUP_MARKER = "mutate: получен SIGHUP"
+HANGUP_SLEEP = 30            # время жизни внука `--run`; на сорванном пути живёт до cleanup
+HANGUP_READY_TIMEOUT = 15.0  # ожидание pidfile: старт node + mutate + sh
+HANGUP_EXIT_GRACE = 10.0     # waitpid после закрытия master: handler обязан завершиться
+HANGUP_FIXTURE_NAME = "fixture.txt"
+HANGUP_FIXTURE_TEXT = "line-one\nhangup-block\nline-three\n"
+HANGUP_OLD = "hangup-block"
+HANGUP_NEW = "MUTATED"
 
 # Маркеры кадра: русские строки из src/locales/ru.json (язык песочницы закреплен в
 # `<root>/.pi-env.json`, как это делает съёмка демо). Язык кадра здесь не проверяется.
@@ -464,7 +490,8 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     make_pgform_agent(pgform_agent)
     return {"root": root, "agent": agent, "env": env, "home": home,
             "store": root / ".store", "page_root": page_root, "pgsub_root": pgsub_root,
-            "pgform_root": pgform_root, "pgform_agent": pgform_agent}
+            "pgform_root": pgform_root, "pgform_agent": pgform_agent,
+            "hangup": sandbox / HANGUP_DIR}
 
 
 def child_env(fx: dict[str, Path], root: Path, agent: Path | None = None) -> dict[str, str]:
@@ -586,6 +613,8 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         conflict_setup(fx)
     elif name == "gap":
         gap_setup(fx)
+    elif name == HANGUP_DIR:
+        hangup_setup(fx)
     else:
         setup = PHASE_SETUPS.get(name)
         if setup is not None:
@@ -1442,6 +1471,157 @@ def store_off_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> Non
            "артефакты окружения вернулись своей копией, общий каталог хранилища цел")
 
 
+def proc_stat_state(raw: str) -> str | None:
+    """Состояние процесса из строки /proc/<pid>/stat: символ после ПОСЛЕДНЕЙ ')'.
+
+    comm может содержать пробелы и скобки (имя процесса в скобках), поэтому состояние
+    ищется после последней закрывающей скобки, а не после первой. None — строка
+    без поля состояния.
+    """
+
+    at = raw.rfind(")")
+    if at < 0 or len(raw) <= at + 2:
+        return None
+    return raw[at + 2].strip()
+
+
+def proc_state(pid: int) -> str | None:
+    """Состояние процесса /proc/<pid> ('R', 'S', 'Z', ...) или None — процесса нет."""
+
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return proc_stat_state(raw)
+
+
+def proc_dead(state: str | None) -> bool:
+    """Процесс мёртв: отсутствует в /proc либо зомби (Z — ещё не собран родителем)."""
+
+    return state is None or state in ("Z", "X")
+
+
+def hangup_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой `hangup`: свежий каталог и fixture для mutate.
+
+    Каталог пересоздаётся с нуля: предыдущий прогон (или сорванный путь mutate)
+    мог оставить мутированный fixture, pidfile или errlog — фаза обязана стартовать
+    с известного состояния.
+    """
+
+    hdir = fx[HANGUP_DIR]
+    shutil.rmtree(hdir, ignore_errors=True)
+    hdir.mkdir(parents=True, exist_ok=True)
+    (hdir / HANGUP_FIXTURE_NAME).write_text(HANGUP_FIXTURE_TEXT, encoding="utf-8")
+
+
+@dataclass(frozen=True)
+class HangupPhaseRun:
+    """Всё, что нужно проверкам фазы `hangup`: итог `record_hangup`, наблюдения
+    до hangup (mutate_pid, sleep_pid, sh_pgid — int; tree_alive — bool), fixture,
+    его исходное содержимое и stderr процесса."""
+
+    run: HangupRun
+    obs: dict[str, int | bool]
+    fixture: Path
+    original: bytes
+    errlog: Path
+
+
+def run_hangup_phase(fx: dict[str, Path], args: argparse.Namespace) -> HangupPhaseRun:
+    """Фаза `hangup`: mutate под PTY, наблюдение detached-дерева `--run`, закрытие master.
+
+    Команда `--run` — detached-дерево: sh (лидер группы) + внук sleep
+    (`sleep 30 & echo $! > pidfile; wait`). `before_hangup` ждёт pidfile и записывает
+    структуру ДО hangup: pgid внука (= pid sh) обязан отличаться от pgid mutate —
+    это доказательство, что detached-дерево fg-сигнал терминала не получает и что
+    SIGHUP handler ловит сам.
+    """
+
+    hdir = fx[HANGUP_DIR]
+    fixture = hdir / HANGUP_FIXTURE_NAME
+    pidfile = hdir / "run.pid"
+    errlog = hdir / "mutate.err"
+    obs: dict[str, int | bool] = {}
+
+    def before_hangup(mutate_pid: int) -> None:
+        deadline = time.monotonic() + HANGUP_READY_TIMEOUT
+        while not pidfile.exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError(
+                    f"pidfile не появился за {HANGUP_READY_TIMEOUT} с: {pidfile}")
+            time.sleep(0.05)
+        try:
+            sleep_pid = int(pidfile.read_text(encoding="utf-8").strip())
+            sh_pgid = os.getpgid(sleep_pid)
+        except (ValueError, OSError) as exc:
+            raise RuntimeError(f"дерево --run не наблюдалось: {exc}") from exc
+        obs["mutate_pid"] = mutate_pid
+        obs["sleep_pid"] = sleep_pid
+        obs["sh_pgid"] = sh_pgid
+        obs["tree_alive"] = proc_state(sleep_pid) is not None
+
+    run = record_hangup(
+        ["node", str(REPO / "scripts" / "mutate.mjs"),
+         "--file", str(fixture), "--old", HANGUP_OLD, "--new", HANGUP_NEW,
+         "--run", f"sleep {HANGUP_SLEEP} & echo $! > {shlex.quote(str(pidfile))}; wait"],
+        cwd=REPO, env=dict(os.environ), cols=args.cols, rows=args.rows,
+        stderr_path=errlog, before_hangup=before_hangup, exit_grace=HANGUP_EXIT_GRACE)
+    return HangupPhaseRun(run=run, obs=obs, fixture=fixture,
+                          original=HANGUP_FIXTURE_TEXT.encode("utf-8"), errlog=errlog)
+
+
+def hangup_checks(checks: list[tuple[bool, str]], phase: HangupPhaseRun) -> None:
+    """Фаза `hangup`: терминал закрыт (master-сторона) — handler поймал SIGHUP, снял
+    detached-дерево `--run` и восстановил fixture.
+
+    Маркер читается из stderr процесса (ФАЙЛ, не PTY): после закрытия master
+    slave-сторона мертва (записи дают EIO) — это и есть hangup, и вывод после него
+    потоком не снимается. Проверки «дерево detached» (pgid ≠ pgid mutate) и «дерево
+    живо до hangup» исключают ложную зелень: без detached дерево получило бы fg-сигнал
+    ядра само (маркер и восстановление были бы — а убийство группы handler'ом не
+    проверяется), а дерево, никогда не жившее, делало бы «мертво после» вакуумным.
+    """
+
+    run, obs = phase.run, phase.obs
+    errtext = ""
+    if phase.errlog.is_file():
+        errtext = phase.errlog.read_text(encoding="utf-8", errors="replace")
+    expect(checks, HANGUP_MARKER in errtext,
+           "handler поймал SIGHUP от закрытия терминала: маркер в stderr процесса")
+    expect(checks, run.exit_code == 130 and run.signaled is None,
+           f"mutate завершён handler'ом кодом 130, а не сигналом ядра: "
+           f"exit={run.exit_code} signal={run.signaled}")
+    expect(checks, obs.get("sh_pgid") != obs.get("mutate_pid"),
+           "дерево --run detached: его pgid ≠ pgid mutate — fg-сигнал терминала его "
+           "не берёт, его снял handler (killRunGroup)")
+    expect(checks, obs.get("tree_alive") is True,
+           "дерево --run живо до закрытия master (иначе «мертво после» вакуумно)")
+    sleep_pid = obs.get("sleep_pid")
+    expect(checks, isinstance(sleep_pid, int) and proc_dead(proc_state(sleep_pid)),
+           "внук (sleep) мёртв после hangup: handler снял группу, а не только sh")
+    sh_pgid = obs.get("sh_pgid")
+    expect(checks, isinstance(sh_pgid, int) and proc_dead(proc_state(sh_pgid)),
+           "sh (лидер группы --run) мёртв после hangup")
+    restored = phase.fixture.is_file() and phase.fixture.read_bytes() == phase.original
+    expect(checks, restored, "fixture восстановлен байт в байт handler'ом до выхода")
+
+
+def hangup_cleanup(phase: HangupPhaseRun) -> None:
+    """Best-effort зачистка дерева `--run` после проверок: на сорванном пути handler
+    не сработал, и дерево могло выжить (sleep доживёт свои HANGUP_SLEEP секунд).
+    Проверки уже увидели состояние — убивать сейчас безопасно.
+    """
+
+    for key in ("sleep_pid", "sh_pgid"):
+        pid = phase.obs.get(key)
+        if isinstance(pid, int) and pid > 0:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
     for key in ("root", "page_root", "pgsub_root", "pgform_root"):
         root = fx.get(key)
@@ -1530,6 +1710,7 @@ PHASES = (
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
     ("pgsub", "pageJump суб-экрана", (M_T01,)),
     ("pgform", "pageJump пикера формы", (M_FT01,)),
+    (HANGUP_DIR, "закрытие терминала (SIGHUP)", (HANGUP_MARKER,)),
 )
 
 # Файловое состояние `<store>/settings.json` перед фазой (`apply_registry_state`).
@@ -1680,7 +1861,7 @@ def main(argv: Sequence[str]) -> int:
               "env": sandbox / "root" / ENV_NAME, "home": sandbox / "home",
               "store": sandbox / "root" / ".store", "page_root": sandbox / "page",
               "pgsub_root": sandbox / "pgsub", "pgform_root": sandbox / "pgform",
-              "pgform_agent": sandbox / "pgform-agent"}
+              "pgform_agent": sandbox / "pgform-agent", "hangup": sandbox / HANGUP_DIR}
         make_sandbox_bin(fx)
         make_page_root(sandbox / "page")
         make_pgsub_root(sandbox / "pgsub")
@@ -1706,6 +1887,28 @@ def main(argv: Sequence[str]) -> int:
             continue
         apply_phase_setup(fx, name)
         cols, rows = phase_dims(name, args)
+        if name == HANGUP_DIR:
+            # Фаза не гоняет бинарь: mutate под PTY + закрытие master. Потока кадра
+            # нет (вывод после hangup не снимается), поэтому ни run_phase, ни
+            # stream_checks — только hangup_checks по файлам и наблюдениям.
+            start = len(checks)
+            try:
+                hphase = run_hangup_phase(fx, args)
+            except (TimeoutError, RuntimeError) as exc:
+                broken = Path(args.cast.replace("{phase}", f"{name}-failed"))
+                write_cast(getattr(exc, "chunks", []) or [], broken, width=cols, height=rows,
+                           title=f"pi-env ptycheck — сорванный прогон ({name})")
+                expect(checks, False, f"{label}: прогон сорван — {exc}")
+                casts.append(broken)
+                break
+            cast = Path(args.cast.replace("{phase}", name))
+            write_cast(hphase.run.chunks, cast, width=cols, height=rows,
+                       title=f"pi-env ptycheck · {name} (закрытие master)")
+            casts.append(cast)
+            hangup_checks(checks, hphase)
+            hangup_cleanup(hphase)
+            tag(checks, start, label)
+            continue
         setup = PHASE_SETUPS.get(name)
         try:
             text = run_phase(name, fx, dist, args)

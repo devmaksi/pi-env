@@ -20,7 +20,9 @@ Delete==Backspace), позитивной стороне пагинации (`pag
 страницы, пропавшая прокрутка, круг), стороне pageJump ВНЕ reducerMain (`sub_page_checks`:
 суб-экран «Корзина» — привязка в `trashMachine`, а не в `reducerMain`) и подставным `pi`/`npm`
 песочницы (установка и удаление правят настоящий `<agent>/settings.json` и дерево `npm/`,
-журнал вызовов пишется).
+журнал вызовов пишется) и не-вакуумность фазы «hangup» (маркер связан с источником
+`scripts/mutate.mjs`, каждая мутация пути hangup роняет ровно свой check, обвязка фаз
+и setup-фикстура).
 """
 
 import argparse
@@ -28,16 +30,18 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB
+from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB, HangupRun
 from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_END, CSI_HOME,
                            CSI_LEFT, CSI_PAGE_DOWN, CSI_PAGE_UP, CSI_SHIFT_RIGHT, GAP_NEW,
-                           GAP_OLD, M_ABOUT, M_CLONE, M_CLONE_NAME, M_CONFLICT_BUSY,
+                           GAP_OLD, HANGUP_FIXTURE_TEXT, HANGUP_MARKER, HangupPhaseRun,
+                           M_ABOUT, M_CLONE, M_CLONE_NAME, M_CONFLICT_BUSY,
                            M_CONFLICT_CONFIRM, M_CONFLICT_DONE, M_CONFLICT_IN_STORE,
                            M_CONFLICT_TITLE, M_CONFLICT_WILL_INSTALL, M_CONFLICT_WILL_REMOVE,
                            M_CORZINA, M_DELETE_Z, M_END_CONTIG, M_EXT, M_FORM_ROW,
@@ -53,14 +57,16 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            M_T01, M_TRASH, M_TYPE_ABC, M_UNREADABLE_HINT, NARROW_COLS,
                            NARROW_MIN_CUPS,
                            NARROW_ROWS, PAGE_ENVS, PGSUB_ENVS, PGSUB_TRASH, PHASES, PHASE_DEPS,
-                           PHASE_SETUPS, PI_LOG_NAME, PI_UNPINNED, REGISTRY_MARKERS, TYPED,
-                           ENV_NAME, ENV_PKG, PGFORM_TOOLS, ROOT_SENSITIVE_PHASES, select_phases,
+                           PHASE_SETUPS, PI_LOG_NAME, PI_UNPINNED, REPO, REGISTRY_MARKERS,
+                           TYPED, ENV_NAME, ENV_PKG, PGFORM_TOOLS, ROOT_SENSITIVE_PHASES,
+                           select_phases,
                            ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_phase_setup,
                            apply_registry_state, break_links, caret_checks, conflict_checks,
                            conflict_setup, csi_checks, debug_log_check, expect, fingerprint,
-                           form_page_checks, gap_checks, gap_setup, make_fixture,
+                           form_page_checks, gap_checks, gap_setup, hangup_checks, make_fixture,
                            narrow_layout_checks, page_checks,
-                           phase_dims, phase_skip_reason, read_json, read_pi_log,
+                           phase_dims, phase_skip_reason, proc_dead, proc_state,
+                           proc_stat_state, read_json, read_pi_log,
                            registry_frame_checks,
                            registry_path_marker, repair_checks, restore_registry_mode,
                            steps_conflict, steps_gap,
@@ -93,6 +99,8 @@ GAP_CHECKS = 5      # gap_checks: реестр + объявления не пе�
 NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
 SUB_PAGE_CHECKS = 5  # sub_page_checks: суб-экран открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
 FORM_PAGE_CHECKS = 5  # form_page_checks: пикер открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
+HANGUP_CHECKS = 7    # hangup_checks: маркер, выход 130, pgid-разделение, живость до hangup,
+                     # внук мёртв, sh мёртв, fixture восстановлен
 
 
 def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: int = 1,
@@ -1046,6 +1054,174 @@ class FormPageChecksTest(unittest.TestCase):
                           (ESC,), (ESC,), (ESC,), ()])
 
 
+class HangupChecksTest(unittest.TestCase):
+    """Не-вакуумность `hangup_checks`: каждая мутация пути hangup роняет ровно свой check.
+
+    Синтетический HangupPhaseRun (без PTY): мёртвые pid — реальные завершённые и
+    собранные потомки, «живой» — этот процесс. Мутации повторяют сорванные пути фазы:
+    нет маркера (SIGHUP ушёл бы без handler'а), выход сигналом ядра (handler не
+    сработал), pgid не разделены (нет detached — дерево убил бы fg-сигнал ядра, а не
+    killRunGroup), дерево живо (handler не снял группу), fixture не восстановлен,
+    дерево не жило до hangup (иначе «мертво после» вакуумно).
+    """
+
+    # pid, которого не существует: mutate_pid не опрашивается в /proc, только
+    # сравнивается с pgid — гарантированно «не процесс» (2**30 выше любого pid)
+    NO_PROCESS_PID = 2**30
+
+    def make_phase(self, tmp: Path, *, errtext: str | None = None,
+                   exit_code: int | None = 130, signaled: int | None = None,
+                   sleep_pid: int | None = None, sh_pgid: int | None = None,
+                   mutate_pid: int | None = None, tree_alive: bool = True,
+                   fixture_text: str | None = None) -> HangupPhaseRun:
+        hdir = tmp / "hangup"
+        hdir.mkdir(parents=True, exist_ok=True)
+        fixture = hdir / "fixture.txt"
+        fixture.write_text(
+            HANGUP_FIXTURE_TEXT if fixture_text is None else fixture_text, encoding="utf-8")
+        errlog = hdir / "mutate.err"
+        errlog.write_text(
+            errtext if errtext is not None
+            else f"mutate: мутация применена\n{HANGUP_MARKER}, файл восстановлен из копии\n",
+            encoding="utf-8")
+        # два реально мёртвых pid: завершённые потомки, уже собранные waitpid
+        dead: list[int] = []
+        for _ in range(2):
+            pid = os.fork()
+            if pid == 0:
+                os._exit(0)
+            os.waitpid(pid, 0)
+            dead.append(pid)
+        obs: dict[str, int | bool] = {
+            "mutate_pid": self.NO_PROCESS_PID if mutate_pid is None else mutate_pid,
+            "sleep_pid": dead[0] if sleep_pid is None else sleep_pid,
+            "sh_pgid": dead[1] if sh_pgid is None else sh_pgid,
+            "tree_alive": tree_alive,
+        }
+        run = HangupRun(chunks=[], pid=os.getpid(), exit_code=exit_code, signaled=signaled)
+        return HangupPhaseRun(run=run, obs=obs, fixture=fixture,
+                              original=HANGUP_FIXTURE_TEXT.encode("utf-8"), errlog=errlog)
+
+    def test_healthy_synthetic_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            hangup_checks(checks, self.make_phase(Path(d)))
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), HANGUP_CHECKS)
+
+    def test_marker_missing_fails_own_check(self):
+        # handler не поймал SIGHUP: маркера в stderr нет — падает РОВНО проверка маркера
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), errtext="mutate: мутация применена\n")
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("маркер в stderr", failures(checks)[0])
+
+    def test_kernel_signal_exit_fails_own_check(self):
+        # процесс убит сигналом ядра (handler не сработал), остальное «здорово» —
+        # падает РОВНО проверка кода выхода
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), exit_code=None, signaled=1)
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("кодом 130", failures(checks)[0])
+
+    def test_not_detached_fails_own_check(self):
+        # мутация «убрать detached»: sh остался бы в группе mutate — pgid совпали, и
+        # «дерево мертво» объяснялось бы fg-сигналом ядра, а не killRunGroup handler'а
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d))
+            phase.obs["mutate_pid"] = phase.obs["sh_pgid"]
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("detached", failures(checks)[0])
+
+    def test_sleep_alive_fails_own_check(self):
+        # handler снял только sh: внук жив — падает РОВНО проверка внука
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), sleep_pid=os.getpid())
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("внук", failures(checks)[0])
+
+    def test_sh_alive_fails_own_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), sh_pgid=os.getpid())
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("лидер группы", failures(checks)[0])
+
+    def test_tree_not_alive_before_fails_own_check(self):
+        # дерево никогда не жило: «мертво после» вакуумно — падает РОВНО предпроверка
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), tree_alive=False)
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("живо до закрытия", failures(checks)[0])
+
+    def test_fixture_not_restored_fails_own_check(self):
+        # fixture остался мутированным: handler не восстановил — падает РОВНО проверка
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), fixture_text="line-one\nMUTATED\nline-three\n")
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("fixture восстановлен", failures(checks)[0])
+
+    def test_proc_stat_state_parsing(self):
+        # comm со скобками и пробелами: состояние — после ПОСЛЕДНЕЙ ')' (как /proc)
+        self.assertEqual(proc_stat_state("1234 (node) S 1 1234 0 -1 4194560"), "S")
+        self.assertEqual(proc_stat_state("1234 (my (weird) proc) Z 1"), "Z")
+        self.assertEqual(proc_stat_state("1234 (a b) R"), "R")
+        self.assertIsNone(proc_stat_state("без скобок"))
+        self.assertIsNone(proc_stat_state("1234 (a)"))
+        self.assertIsNotNone(proc_state(os.getpid()))
+        self.assertIsNone(proc_state(self.NO_PROCESS_PID))
+        self.assertTrue(proc_dead(None))
+        self.assertTrue(proc_dead("Z"))
+        self.assertTrue(proc_dead("X"))
+        self.assertFalse(proc_dead("S"))
+        self.assertFalse(proc_dead("R"))
+
+    def test_marker_tied_to_mutate_script(self):
+        # маркер фазы — строка handler'а `scripts/mutate.mjs`: связь с источником,
+        # чтобы правка списка сигналов или шаблона console.error была видна тесту
+        src = (REPO / "scripts" / "mutate.mjs").read_text(encoding="utf-8")
+        signals = re.search(r"for \(const signal of \[([^\]]+)\]\)", src)
+        self.assertIsNotNone(signals, "в mutate.mjs нет списка сигналов handler'а")
+        self.assertIn("mutate: получен ${signal}", src)
+        prefix, _, sig = HANGUP_MARKER.partition("получен ")
+        self.assertEqual(prefix, "mutate: ")
+        self.assertIn(f"'{sig}'", signals.group(1))
+
+    def test_hangup_phase_wired(self):
+        # фаза обязана быть в PHASES (иначе проверка живёт только в тестах); она
+        # независима: свой каталог, без зависимостей (в отличие от фаз реестра)
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("hangup", names)
+        needles = next(ns for name, _, ns in PHASES if name == "hangup")
+        self.assertIn(HANGUP_MARKER, needles)
+        self.assertEqual(select_phases("hangup"),
+                         tuple(p for p in PHASES if p[0] == "hangup"))
+        self.assertNotIn("hangup", PHASE_DEPS)
+        # setup пересоздаёт каталог с fixture: сорванный путь mutate мог оставить
+        # мутированный fixture — фаза обязана стартовать с известного состояния
+        with tempfile.TemporaryDirectory() as d:
+            fx = make_fixture(Path(d) / "sandbox")
+            hdir = fx["hangup"]
+            hdir.mkdir(parents=True, exist_ok=True)
+            (hdir / "fixture.txt").write_text("MUTATED-остаток", encoding="utf-8")
+            apply_phase_setup(fx, "hangup")
+            self.assertEqual((hdir / "fixture.txt").read_text(encoding="utf-8"),
+                             HANGUP_FIXTURE_TEXT)
+
+
 class FingerprintTest(unittest.TestCase):
     def test_symlink_dir_and_content_are_distinguished(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1494,7 +1670,7 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_BUSY, M_GAP_DONE,
                    M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT,
                    M_NARROW_FOOT, M_NO_INFO_PATH, M_NO_SPACE_HINT,
-                   M_T01, M_SP1, M_SP2, M_SP3, M_SPUP)
+                   M_T01, M_SP1, M_SP2, M_SP3, M_SPUP, HANGUP_MARKER)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
 
@@ -1625,6 +1801,28 @@ class ThresholdTest(unittest.TestCase):
             stream_checks(checks, narrow_text, NARROW_COLS, NARROW_ROWS, needles["narrow"],
                           min_cups=NARROW_MIN_CUPS)
             narrow_layout_checks(checks, narrow_text)
+            # фаза «hangup»: закрытие терминала — синтетический прогон (мёртвые pid,
+            # восстановленный fixture); потока кадра у фазы нет, stream_checks не зовётся
+            hdir = fx["hangup"]
+            hdir.mkdir(parents=True, exist_ok=True)
+            hfixture = hdir / "fixture.txt"
+            hfixture.write_text(HANGUP_FIXTURE_TEXT, encoding="utf-8")
+            herrlog = hdir / "mutate.err"
+            herrlog.write_text(f"{HANGUP_MARKER}, файл восстановлен из копии\n",
+                               encoding="utf-8")
+            hdead: list[int] = []
+            for _ in range(2):
+                hpid = os.fork()
+                if hpid == 0:
+                    os._exit(0)
+                os.waitpid(hpid, 0)
+                hdead.append(hpid)
+            hangup_checks(checks, HangupPhaseRun(
+                run=HangupRun(chunks=[], pid=hdead[0], exit_code=130, signaled=None),
+                obs={"mutate_pid": 2**30, "sleep_pid": hdead[0], "sh_pgid": hdead[1],
+                     "tree_alive": True},
+                fixture=hfixture, original=HANGUP_FIXTURE_TEXT.encode("utf-8"),
+                errlog=herrlog))
             debug_log_check(checks, fx)
             expect(checks, True, "живые каталоги не тронуты")
             self.assertEqual(failures(checks), [])

@@ -1,8 +1,9 @@
 """PTY-стенд съёмки: реальная сессия в настоящем PTY → asciinema cast v2.
 
 Модуль не знает ни про pi-env, ни про сценарий дубля: он умеет только
-запустить программу в PTY, отправлять клавиши по маркерам вывода и записать
-поток в формате cast v2 для рендера `agg`.
+запустить программу в PTY, отправлять клавиши по маркерам вывода, записать
+поток в формате cast v2 для рендера `agg` и — режимом `record_hangup` —
+закрыть master-сторону и дождаться сигнала закрытия терминала (hangup).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import fcntl
 import json
 import os
 import pty
+import select
 import signal
 import struct
 import subprocess
@@ -18,6 +20,7 @@ import termios
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +51,22 @@ class Step:
     per_key: float = 0.08
     before: float = 0.0   # пауза между найденным маркером и клавишами: время прочитать кадр
     after: float = 0.0
+
+
+@dataclass(frozen=True)
+class HangupRun:
+    """Итог `record_hangup`: поток до hangup и судьба процесса под PTY.
+
+    `exit_code` — код выхода (None — процесс не завершился за отведённое время и
+    был снят); `signaled` — сигнал, которым процесс убит ядром (None — завершился
+    сам). Процесс, переживший hangup без кода и сигнала, означает, что fg-сигнал
+    ядра его не достал — это отдельная проверка сценария, а не ошибка стенда.
+    """
+
+    chunks: list[Chunk]
+    pid: int
+    exit_code: int | None
+    signaled: int | None
 
 
 def _terminate_process_group(proc: subprocess.Popen) -> None:
@@ -85,6 +104,144 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
         proc.wait(timeout=1)
     except subprocess.TimeoutExpired:
         pass
+
+def _kill_hangup_child(pid: int) -> None:
+    """Снять процесс под PTY и его группу (процесс — лидер сессии и группы)."""
+
+    for target in (pid, -pid):
+        try:
+            os.kill(target, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _reap_hangup_child(pid: int) -> None:
+    """Забрать зомби процесса под PTY (уже снятого или завершившегося)."""
+
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+
+
+def record_hangup(
+    argv: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    cols: int,
+    rows: int,
+    *,
+    stderr_path: Path | None = None,
+    before_hangup: Callable[[int], None] | None = None,
+    drain: float = 0.5,
+    exit_grace: float = 10.0,
+) -> HangupRun:
+    """Запустить argv в PTY с привязкой управляющего терминала, закрыть master (hangup).
+
+    Отличие от `record()`: нет ни reader-потока, ни клавиш. Поток, заблокированный
+    на os.read(master), держит ссылку на файл, и ptmx_release — то, что доставляет
+    SIGHUP при закрытии master, — не срабатывает: сигнал не доходит (проверено
+    экспериментом). Поток сливается синхронно ДО hangup; после закрытия master
+    slave-сторона мертва (записи дают EIO), поэтому вывод после hangup здесь
+    не ловится — сценарий даёт ему отдельное место (`stderr_path`).
+
+    Дочерний процесс становится лидером сессии (setsid + TIOCSCTTY + TIOCSPGRP):
+    fg-группой терминала является его собственная группа, и закрытие master
+    доставляет SIGHUP ей — тот же путь доставки, каким ядро шлёт сигнал при
+    закрытии настоящего терминала.
+
+    `before_hangup(pid)` зовётся после запуска и до закрытия master (сценарий
+    наблюдает там процесс: pidfile, группы, живость). Исключение из него
+    прерывает прогон: процесс снимается, master закрывается, зомби забирается,
+    ошибка (с полем `.chunks`) идёт наружу.
+    """
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    started = time.monotonic()
+    err_fd = None
+    if stderr_path is not None:
+        err_fd = os.open(str(stderr_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        pid = os.fork()
+    except OSError:
+        os.close(master)
+        os.close(slave)
+        if err_fd is not None:
+            os.close(err_fd)
+        raise
+    if pid == 0:
+        try:
+            os.close(master)
+            os.dup2(slave, 0)
+            os.dup2(slave, 1)
+            if err_fd is not None:
+                os.dup2(err_fd, 2)
+            os.setsid()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            # TIOCSPGRP требует упакованный int: голое число даёт EFAULT
+            fcntl.ioctl(slave, termios.TIOCSPGRP, struct.pack("i", os.getpgid(0)))
+            os.chdir(str(cwd))
+            os.execvpe(argv[0], argv, env)
+        except OSError as exc:
+            try:
+                os.write(2, f"record_hangup: не удалось запустить: {exc}\n".encode())
+            except OSError:
+                pass
+        os._exit(127)
+    os.close(slave)
+    if err_fd is not None:
+        os.close(err_fd)
+
+    chunks: list[Chunk] = []
+    try:
+        if before_hangup is not None:
+            before_hangup(pid)
+        deadline = time.monotonic() + drain
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.1)
+            if not ready:
+                continue
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append((time.monotonic() - started,
+                           data.decode("utf-8", errors="replace")))
+        os.close(master)
+    except BaseException as exc:
+        _kill_hangup_child(pid)
+        try:
+            os.close(master)
+        except OSError:
+            pass
+        _reap_hangup_child(pid)
+        if not hasattr(exc, "chunks"):
+            exc.chunks = list(chunks)
+        raise
+
+    deadline = time.monotonic() + exit_grace
+    status = (0, 0)
+    while time.monotonic() < deadline:
+        status = os.waitpid(pid, os.WNOHANG)
+        if status != (0, 0):
+            break
+        time.sleep(0.05)
+    exit_code: int | None = None
+    signaled: int | None = None
+    if status != (0, 0):
+        if os.WIFEXITED(status[1]):
+            exit_code = os.WEXITSTATUS(status[1])
+        elif os.WIFSIGNALED(status[1]):
+            signaled = os.WTERMSIG(status[1])
+    else:
+        # Не завершился за отведённое время: снять процесс с группой и забрать зомби.
+        _kill_hangup_child(pid)
+        _reap_hangup_child(pid)
+    return HangupRun(chunks=chunks, pid=pid, exit_code=exit_code, signaled=signaled)
+
 
 def record(
     argv: list[str],
