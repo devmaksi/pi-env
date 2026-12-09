@@ -22,7 +22,23 @@
 * вкладка «Расширения» честно называет состояние реестра хранилища: пустой реестр — не
   «не подключено», а нечитаемый (висячая ссылка, каталог вместо файла) не обещает
   установку там, где pi по этому состоянию файла ничего не создаст (фазы `registry-*`,
-  `registry_frame_checks`).
+  `registry_frame_checks`);
+* `R` на строке окружения чинит оборванные связи: между фазами симлинки `models.json` и
+  всех семи корней становятся висячими, клавиша обязана восстановить их и сказать об этом
+  (фаза `repair`, `repair_checks`);
+* `S` во вкладке «Расширения» приводит хранилище к объявлениям: конфликт источников
+  (суб-экран выбора победителя с подтверждением и предпросмотром жертв) и разрыв реестра
+  (`view gap`) — `pi remove` проигравшего и `pi install` победителя в `<store>` с
+  перезаписью объявлений окружений (фазы `conflict`/`gap`, `conflict_checks`/`gap_checks`,
+  журнал вызовов подставки `pi`);
+* узкий кадр 40×10: правая колонка с подсказками не рисуется, таб-бар и футер переходят на
+  короткие формы — отдельный набор маркеров одноколоночной раскладки (фаза `narrow`,
+  `narrow_layout_checks`).
+
+Внешние бинарники подменяются подставными из песочницы (`home/bin/pi`, `home/bin/npm`,
+первый в `PATH` прогона): подставка `pi` журналирует вызовы и правит настоящий
+`<agent>/settings.json` и дерево `npm/` так же, как pi (идентичность = имя npm без версии),
+а `npm outdated` получает пустую карту — прогон не ходит в сеть и не требует настоящего pi.
 
 `PI_CODING_AGENT_DIR` всегда указывает на каталог агента внутри песочницы, а
 живой каталог агента и живой корень окружений сравниваются по снимку до и после
@@ -51,10 +67,24 @@ SANDBOX = REPO / "demo" / "out" / "ptycheck"
 CAST = REPO / "demo" / "out" / "ptycheck.cast"
 
 COLS, ROWS = 100, 32
+# Кадр фазы «узкий»: одноколоночная раскладка (порог WIDE_MIN = 62 в `src/layout.ts`),
+# правая колонка не рисуется. Фиксированные размеры — Purpose фазы, а не параметр прогона.
+NARROW_COLS, NARROW_ROWS = 40, 10
+# Дифф-репок узкого кадра меньше (короткие строки, мало вкладок за прогон): порог
+# позиционирующих последовательностей ниже общего.
+NARROW_MIN_CUPS = 8
 UP_CLAMP = 12
 ENV_NAME = "e0"
 MAIN_PKG = "npm:main-pkg@1.0.0"
 ENV_PKG = "npm:demo-pkg@1.0.0"
+# Конфликт источников: та же идентичность `npm:main-pkg`, но объявление без версии —
+# второй источник группы (суб-экран выбора победителя, фаза `conflict`).
+PI_UNPINNED = "npm:main-pkg"
+# Разрыв реестра: пакеты, объявленные окружением, которых в реестре нет (или он стоит
+# на другом источнике той же идентичности) — фаза `gap`.
+GAP_NEW = "npm:gap-pkg@2.0.0"
+GAP_OLD = "npm:gap-pkg@1.0.0"
+PI_LOG_NAME = "pi-invocations.log"
 EXIT_MARK = "PIENV_EXIT=0"
 # Порог непустоты прогона — снизу от фактического числа проверок, с запасом на легитимные
 # правки аппарата. Если хуки проверок перестанут добавляться (рефакторинг stream_checks/
@@ -86,6 +116,39 @@ M_INSTALL_HINT = "＋ Установить — добавить пакет в х
 M_MANUAL_HINT = "Пересоздайте <store>/settings.json вручную"  # ext.store.registry-broken.hint (литерал <store>)
 M_STORE_NOT_CONNECTED = "Хранилище не подключено"  # ext.store.empty
 M_REGISTRY_PATH = "Реестр: "  # префикс ext.store.registry-broken.path: '{v}' — цель ссылки
+# Фаза `repair`: статус починки связей (начало status.store-repaired — полный текст с
+# «(модели, пакеты и артефакты)» в футер влезает, но префикс не зависит от его длины).
+M_STORE_REPAIRED = "Связь с хранилищем восстановлена"
+# Фазы `conflict`/`gap`: кадры суб-экранов выбора и приведения (ext.conflict.*, busy.resolving,
+# ext.gap.*, статусы status.conflict-resolved / status.registry-repaired — по префиксу).
+# Предпросмотр жертв (in-store / will-remove / will-install) — обязанность разрушительной
+# операции показывать, что уйдёт и что встанет; маркеры фиксируют именно их.
+M_CONFLICT_TITLE = f"Конфликт «{PI_UNPINNED}»: источник-победитель"  # ext.conflict.title
+M_CONFLICT_IN_STORE = f"В хранилище сейчас: {MAIN_PKG}"  # ext.conflict.in-store
+M_CONFLICT_WILL_REMOVE = f"Уйдёт из хранилища: {MAIN_PKG}"  # ext.conflict.will-remove
+M_CONFLICT_WILL_INSTALL = f"Будет установлено: {PI_UNPINNED}"  # ext.conflict.will-install
+M_CONFLICT_CONFIRM = f"Применить «{PI_UNPINNED}»?"  # ext.conflict.confirm
+M_CONFLICT_BUSY = f"Приведение хранилища к {PI_UNPINNED}…"  # busy.resolving
+M_CONFLICT_DONE = f"Конфликт «{PI_UNPINNED}»: победитель {PI_UNPINNED}"  # начало status.conflict-resolved
+M_GAP_TITLE = "Приведение реестра хранилища: 1"  # ext.gap.title, n=1
+M_GAP_DECLARED = f"Объявлено: {GAP_NEW}"  # ext.gap.declared
+M_GAP_CONFIRM = f"Применить «{GAP_NEW}»?"  # ext.conflict.confirm на разрыве
+M_GAP_WILL_REMOVE = f"Уйдёт из хранилища: {GAP_OLD}"  # ext.conflict.will-remove
+M_GAP_WILL_INSTALL = f"Будет установлено: {GAP_NEW}"  # ext.conflict.will-install
+M_GAP_BUSY = f"Приведение хранилища к {GAP_NEW}…"  # busy.resolving на приведении
+M_GAP_DONE = f"Реестр хранилища приведён к {GAP_NEW}"  # начало status.registry-repaired
+# Фаза `narrow`: маркеры ОДНОКОЛОНОЧНОЙ раскладки. Таб-бар при внутренней ширине 38
+# (40 - 2) не вмещает полных имён и переключается на короткие (`tabBarPlan`, `src/render.ts`):
+# активная вкладка берётся в квадратные скобки, поэтому «[Окр]» и «[Окружения]» — разные
+# строки. Футер при inner < LEGEND_WIDE_MIN печатает короткую легенду. Отрицательная
+# половина: инфо-панель (правая колонка) не рисуется вовсе — её строки обязаны отсутствовать.
+M_NARROW_ENVS = "[Окр]"  # tab.envs.short в скобках
+M_NARROW_EXT = "[Расш]"  # tab.extensions.short
+M_NARROW_SETTINGS = "[Настр]"  # tab.settings.short
+M_NARROW_ABOUT = "[Справка]"  # tab.about.short
+M_NARROW_FOOT = "↑↓ TAB Enter Space Esc"  # footer.legend1.narrow
+M_NO_INFO_PATH = "Путь:"  # начало envs.path: строка ТОЛЬКО правой колонки списка окружений
+M_NO_SPACE_HINT = "Space — переключить"  # settings.hint.space: строка ТОЛЬКО правой колонки
 # Кириллица, которую прогон набирает в поле имени копии. Со снятой правкой `isPrintable`
 # (ASCII 0x21..0x7e) эти клавиши исчезали молча: имя осталось бы «e0-copy», Enter
 # скопировал бы окружение, и ни `M_CLONE_NAME`, ни `M_NAME_INVALID` в потоке не появились бы.
@@ -181,6 +244,85 @@ def make_page_root(path: Path) -> None:
         (path / f"p{i:02d}").mkdir(exist_ok=True)
 
 
+FAKE_PI_SCRIPT = """#!/usr/bin/env node
+// Подставка `pi` для PTY-регрессии (демо/ptycheck.py): журналирует вызов и правит настоящий
+// <agent>/settings.json и дерево npm/ так же, как pi (идентичность = имя npm без версии).
+// Зачем: pi-env обязан звать именно эти команды в каталог хранилища с этими аргументами —
+// проверка живёт на настоящей файловой системе, но без сети и без настоящего pi (его в CI нет).
+const fs = require('node:fs');
+const path = require('node:path');
+
+const log = process.env.PIENV_PI_LOG;
+if (log) {
+  fs.appendFileSync(log, JSON.stringify({
+    agent: process.env.PI_CODING_AGENT_DIR ?? '', argv: process.argv.slice(2),
+  }) + '\\n');
+}
+
+const [cmd, source] = process.argv.slice(2);
+if (cmd !== 'install' && cmd !== 'remove') process.exit(0);
+const agent = process.env.PI_CODING_AGENT_DIR;
+if (!agent || !source) process.exit(1);
+
+const identity = (s) => {
+  if (!s.startsWith('npm:')) return s;
+  const rest = s.slice(4);
+  const at = rest.startsWith('@') ? rest.indexOf('@', 1) : rest.indexOf('@');
+  return at < 0 ? rest : rest.slice(0, at);
+};
+
+const settingsPath = path.join(agent, 'settings.json');
+let settings = {};
+try { settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch {}
+const own = identity(source);
+const packages = (Array.isArray(settings.packages) ? settings.packages : [])
+  .filter((p) => typeof p === 'string' && identity(p) !== own);
+if (cmd === 'install') packages.push(source);
+settings.packages = packages;
+fs.mkdirSync(agent, { recursive: true });
+fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\\n');
+
+if (source.startsWith('npm:')) {
+  const dir = path.join(agent, 'npm', 'node_modules', own);
+  if (cmd === 'install') {
+    const version = (source.match(/@(\\d[^@]*)$/) ?? [])[1] ?? '0.0.0';
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'),
+      JSON.stringify({ name: own, version }, null, 2) + '\\n');
+  } else {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+console.log('Installed');
+"""
+
+FAKE_NPM_SCRIPT = """#!/bin/sh
+# Подставка `npm` для PTY-регрессии: `npm outdated --json` возвращает пустую карту —
+# прогон не ходит в сеть, маркеры обновлений детерминированы.
+echo '{}'
+"""
+
+
+def make_sandbox_bin(fx: dict[str, Path]) -> None:
+    """Подставные `pi` и `npm` в `<home>/bin`: первый каталог PATH прогона (child_env).
+
+    Без них фазы `conflict`/`gap` звали бы настоящий `pi` (в CI его нет: прогон обязана
+    работать на голом раннере), а `npm outdated` — сеть.
+    """
+
+    bin_dir = fx["home"] / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    # package.json рядом со скриптами: песочница лежит ВНУТРИ репозитория pi-env, а его
+    # package.json объявляет "type": "module" — Node берёт ближайший package.json и без
+    # этого файла объявил бы бесфиксовый скрипт `pi` ESM-модулем, и `require` в нём упал бы
+    # с ReferenceError (раньше так и сорвался прогонConflict-фазы на маркере M_CONFLICT_DONE)
+    (bin_dir / "package.json").write_text('{"type": "commonjs"}\n', encoding="utf-8")
+    (bin_dir / "pi").write_text(FAKE_PI_SCRIPT, encoding="utf-8")
+    (bin_dir / "npm").write_text(FAKE_NPM_SCRIPT, encoding="utf-8")
+    (bin_dir / "pi").chmod(0o755)
+    (bin_dir / "npm").chmod(0o755)
+
+
 def make_fixture(sandbox: Path) -> dict[str, Path]:
     """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`,
     корень фазы «пагинация» `page/` (p01..p27 — список длиннее кадра).
@@ -220,6 +362,7 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     (env / "skills" / "sk" / "SKILL.md").write_text("# sk\n", encoding="utf-8")
 
     home.mkdir(parents=True)
+    make_sandbox_bin(fx={"home": home})
     page_root = sandbox / "page"
     make_page_root(page_root)
     return {"root": root, "agent": agent, "env": env, "home": home,
@@ -227,10 +370,13 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
 
 
 def child_env(fx: dict[str, Path], root: Path) -> dict[str, str]:
-    """Окружение процесса: временные HOME и каталог агента, без сетевого запроса о версии."""
+    """Окружение процесса: временные HOME и каталог агента, подставные `pi`/`npm` в PATH,
+    без сетевого запроса о версии."""
 
+    path = f"{fx['home'] / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}"
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": path,
+        "PIENV_PI_LOG": str(fx["home"] / PI_LOG_NAME),
         "HOME": str(fx["home"]),
         "USER": os.environ.get("USER", "user"),
         "TERM": "xterm-256color",
@@ -248,6 +394,94 @@ def launch(argv_root: Path, dist: Path) -> list[str]:
 
     return ["bash", "--norc", "--noprofile", "-c",
             f"node {dist} --root {argv_root}; printf 'PIENV_EXIT=%s\\n' $?"]
+
+
+def break_links(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой `repair`: связи окружения оборваны — висячие симлинки.
+
+    `modelsLinkState`/`rootLinkState` (`src/store.ts`) считают связь `broken`, когда путь —
+    симлинк, чья цель отсутствует: именно так выглядит переезд `PI_ENV_STORE` или чистка
+    хранилища. Цель — заведомо отсутствующий относительный путь. Прежнее состояние
+    (связанное или своё) снимается: песочница фикстуры, а фаза обязана стартовать
+    с одного и того же разлома независимо от того, что осталось от предыдущих фаз.
+    """
+
+    env = fx["env"]
+    for path in [env / name for name in ALL_ROOTS] + [env / "models.json"]:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+        path.symlink_to(f"gone-{path.name}")
+
+
+def truncate_pi_log(fx: dict[str, Path]) -> None:
+    """Журнал вызовов подставки `pi` обнуляется setup'ом фазы: проверка читает только свои записи."""
+
+    (fx["home"] / PI_LOG_NAME).write_text("", encoding="utf-8")
+
+
+def read_pi_log(fx: dict[str, Path]) -> list[tuple[str, list[str]]]:
+    """Записи журнала подставки `pi`: (каталог агента процесса, аргументы вызова)."""
+
+    path = fx["home"] / PI_LOG_NAME
+    if not path.is_file():
+        return []
+    out: list[tuple[str, list[str]]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.append((str(rec.get("agent", "")), list(rec.get("argv", []))))
+    return out
+
+
+def conflict_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой `conflict`: идентичность `npm:main-pkg` объявлена двумя источниками.
+
+    Основное окружение-агент держит закреплённое `npm:main-pkg@1.0.0` (оно же в реестре),
+    окружение e0 — `npm:main-pkg` без версии: у pi это РАЗНЫЕ источники одной идентичности,
+    то есть конфликт (`packageConflicts`). Реестр сужен до одного объявления, чтобы строка
+    списка вкладки была ровно одна и курсор 0 попадал в конфликтную строку.
+    """
+
+    write_json(fx["env"] / "settings.json",
+               {"defaultProvider": "p1", "defaultModel": "m1", "packages": [PI_UNPINNED]})
+    write_json(fx["store"] / "settings.json", {"packages": [MAIN_PKG]})
+    truncate_pi_log(fx)
+
+
+def gap_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой `gap`: e0 объявляет `npm:gap-pkg@2.0.0`, реестр стоит на
+    `npm:gap-pkg@1.0.0` (другой источник той же идентичности, файлы есть).
+
+    `storeRegistryGaps` даёт разрыв: объявления согласованы у окружений, реестр — нет.
+    Приведение обязано снять проигравшего (`pi remove`) и поставить победителя (`pi install`).
+    """
+
+    write_json(fx["env"] / "settings.json",
+               {"defaultProvider": "p1", "defaultModel": "m1",
+                "packages": [PI_UNPINNED, GAP_NEW]})
+    write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED, GAP_OLD]})
+    add_pkg(fx["store"], "gap-pkg", "1.0.0")
+    truncate_pi_log(fx)
+
+
+def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
+    """Файловое состояние песочницы перед фазой (до запуска бинаря)."""
+
+    if name == "repair":
+        break_links(fx)
+    elif name == "conflict":
+        conflict_setup(fx)
+    elif name == "gap":
+        gap_setup(fx)
+    else:
+        setup = PHASE_SETUPS.get(name)
+        if setup is not None:
+            apply_registry_state(fx, setup)
 
 
 def apply_registry_state(fx: dict[str, Path], kind: str) -> None:
@@ -402,6 +636,93 @@ def steps_registry(marker: str) -> list[Step]:
     ]
 
 
+def steps_repair() -> list[Step]:
+    """Фаза `repair`: `R` на строке окружения чинит оборванные связи (setup `break_links`).
+
+    Курсор — на e0 (строка 0 списка — «Основной», ↓ ставит курсор на окружение фикстуры).
+    `R` синхронно правит симлинки и печатает статус в футер; гейт статуса идёт следующим
+    шагом без клавиш (кадр появляется после нажатия, а не до).
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(DOWN,), wait_for=None, per_key=0.08, after=0.3),
+        Step(keys=("R",), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_STORE_REPAIRED, per_key=0.0, after=0.4),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
+def steps_conflict() -> list[Step]:
+    """Фаза `conflict`: `S` на строке пакета — суб-экран выбора источника-победителя.
+
+    Гейт читается ДО клавиш шага: заголовок конфликта ждёт следующий шаг после «S»,
+    подтверждение — шаг после первого Enter, статус разрешения — шаг после второго.
+    Между первым и вторым Enter суб-экран только спрашивает (операция разрушительная:
+    снимает объявление с общего хранилища), поэтому подтверждение — отдельный гейт.
+    Клавиши на экране процесса (`resolving`) не отправляются: их не обрабатывают.
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_EXT, per_key=0.0, after=0.4),
+        Step(keys=("S",), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_CONFLICT_TITLE, per_key=0.0, after=0.4),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=M_CONFLICT_CONFIRM, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.2),
+        Step(keys=(), wait_for=M_CONFLICT_DONE, per_key=0.0, after=0.5),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
+def steps_gap() -> list[Step]:
+    """Фаза `gap`: `S` без конфликта — суб-экран приведения реестра к объявлениям.
+
+    Цикл тот же, что у разрешения конфликта: первый Enter спрашивает подтверждение,
+    второй запускает процесс (`pi remove` проигравшего + `pi install` победителя в `<store>`),
+    итог — статус `status.registry-repaired` (режим `'store'` не перезаписывает объявления).
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_EXT, per_key=0.0, after=0.4),
+        Step(keys=("S",), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_GAP_TITLE, per_key=0.0, after=0.4),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=M_GAP_CONFIRM, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.2),
+        Step(keys=(), wait_for=M_GAP_DONE, per_key=0.0, after=0.5),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
+def steps_narrow() -> list[Step]:
+    """Фаза `narrow`: TAB по всем вкладкам при 40×10 — одноколоночная раскладка.
+
+    Гейт шага — кадр ПРЕДЫДУЩЕГО TAB (заголовок левой колонки влезает в ширину 38:
+    «Расширения (общее хранилище)», «MCP (основной агент)», «Корневой каталог: …»,
+    центрированный «CLI для управления окружениями pi»). Короткий таб-бар и футер
+    проверяет `narrow_layout_checks` по всему потоку, а не гейты шагов.
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_EXT, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_MCP, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_SETTINGS, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_ABOUT, per_key=0.0, after=0.4),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
 def steps_page() -> list[Step]:
     """Фаза «пагинация»: PgDn/PgUp в списке «Окружения» длиннее кадра — позитивная сторона.
 
@@ -451,7 +772,7 @@ def too_few_checks(checks: list[tuple[bool, str]]) -> bool:
 
 
 def stream_checks(checks: list[tuple[bool, str]], text: str, cols: int, rows: int,
-                  needles: Sequence[str]) -> None:
+                  needles: Sequence[str], min_cups: int = 20) -> None:
     expect(checks, ALT_SCREEN_ON in text, "alt-screen включён (вход в кадре)")
     expect(checks, ALT_SCREEN_OFF in text, "alt-screen выключен по Esc (терминал восстановлен)")
     outside = [(int(r), int(c)) for r, c in CUP_RE.findall(text)
@@ -461,7 +782,7 @@ def stream_checks(checks: list[tuple[bool, str]], text: str, cols: int, rows: in
            + ("" if not outside else f": вне {outside[:5]}"))
     clears = text.count("\x1b[2J")
     cups = len(CUP_RE.findall(text))
-    expect(checks, cups > 20, f"дифф-репок: {cups} позиционирующих последовательностей")
+    expect(checks, cups > min_cups, f"дифф-репок: {cups} позиционирующих последовательностей")
     expect(checks, clears <= 5, f"полная перерисовка не чаще старта: {clears} раз(а) экр. очищен")
     for needle in needles:
         expect(checks, needle in text, f"в потоке кадр/строка «{needle}»")
@@ -544,6 +865,117 @@ def tab_checks(checks: list[tuple[bool, str]], text: str) -> None:
            f"TAB проходит вкладки по порядку «{' → '.join(tabs)}»")
     back = text.find(M_LIST, (order[-1] if order[-1] >= 0 else 0) + 1)
     expect(checks, back != -1, "TAB замкнул цикл: список окружений перерисовался после «О программе»")
+
+
+def repair_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
+    """Состояние после `R`: связи окружения восстановлены на реальной файловой системе.
+
+    Отрицательная сторона фазы — setup `break_links` (висячие симлинки): если `R` ничего
+    не сделал, симлинки остаются битыми (цель отсутствует) и каждая проверка падает;
+    если сработал только статус, а файлы не починены — здесь же. Гейт статуса в потоке
+    (`M_STORE_REPAIRED`) и эти проверки ловят разные половины дефекта.
+    """
+
+    store, env = fx["store"], fx["env"]
+    models = store / "models" / "models.json"
+    expect(checks, (env / "models.json").is_symlink() and models.is_file()
+           and models.resolve() == (env / "models.json").resolve(),
+           f"R восстановил связь models.json: {env / 'models.json'} → {link_target(env / 'models.json')}")
+    for name in ALL_ROOTS:
+        expect(checks, (env / name).is_symlink()
+               and (store / name).is_dir() and not (store / name).is_symlink()
+               and (store / name).resolve() == (env / name).resolve(),
+               f"R восстановил связь корня {name}: {env / name} → {link_target(env / name)}")
+
+
+def _pi_ops(invocations: list[tuple[str, list[str]]]) -> list[tuple[str, str, str]]:
+    """Записи журнала подставки `pi`, свёрнутые в (каталог агента, команда, источник).
+
+    Служебные вызовы (проверка MCP и прочие) отбрасываются: проверка фазы касается только
+    `install`/`remove` — команд, которые меняют хранилище.
+    """
+
+    ops: list[tuple[str, str, str]] = []
+    for agent, argv in invocations:
+        if len(argv) >= 2 and argv[0] in ("install", "remove"):
+            ops.append((agent, argv[0], argv[1]))
+    return ops
+
+
+def conflict_checks(checks: list[tuple[bool, str]], fx: dict[str, Path],
+                    invocations: list[tuple[str, list[str]]]) -> None:
+    """Итог разрешения конфликта (фаза `conflict`): объявления едины, хранилище приведено,
+    команды ушли в каталог хранилища в правильном порядке.
+
+    Порядок в журнале принципиален: `doResolveConflict` сначала снимает проигравшего
+    (`pi remove`), потом ставит победителя (`pi install`) — обратный порядок оставил бы
+    пакет неустановленным ни у кого на середине операции. Каталог агента команды обязаны
+    носить `PI_CODING_AGENT_DIR=<store>`: в каталог окружения `pi remove` стёр бы общие
+    файлы, не тронув реестр.
+    """
+
+    store_dir = str(fx["store"])
+    agent_packages = read_json(fx["agent"] / "settings.json").get("packages")
+    env_packages = read_json(fx["env"] / "settings.json").get("packages")
+    registry = read_json(fx["store"] / "settings.json").get("packages")
+    expect(checks, agent_packages == [PI_UNPINNED],
+           f"основной агент перезаписан на победителя: {agent_packages}")
+    expect(checks, env_packages == [PI_UNPINNED],
+           f"окружение перезаписано на победителя: {env_packages}")
+    expect(checks, read_json(fx["agent"] / "settings.json").get("extensions") == ["-extensions/tool.ts"],
+           "точечная запись сохранила состав артефактов основного агента")
+    expect(checks, registry == [PI_UNPINNED],
+           f"реестр хранилища приведён к победителю: {registry}")
+    ops = _pi_ops(invocations)
+    expect(checks, [(cmd, source) for _, cmd, source in ops]
+           == [("remove", MAIN_PKG), ("install", PI_UNPINNED)],
+           f"порядок команд хранилища: remove проигравшего → install победителя, получено {ops}")
+    expect(checks, bool(ops) and all(agent == store_dir for agent, _, _ in ops),
+           f"обе команды ушли в каталог хранилища {store_dir}: {[a for a, _, _ in ops]}")
+
+
+def gap_checks(checks: list[tuple[bool, str]], fx: dict[str, Path],
+               invocations: list[tuple[str, list[str]]]) -> None:
+    """Итог приведения реестра (фаза `gap`, режим `'store'`): реестр приведён к объявлениям,
+    объявления окружений НЕ перезаписаны (режим `'store'` их не трогает — `sameSources`).
+    """
+
+    store_dir = str(fx["store"])
+    env_packages = read_json(fx["env"] / "settings.json").get("packages")
+    agent_packages = read_json(fx["agent"] / "settings.json").get("packages")
+    registry = read_json(fx["store"] / "settings.json").get("packages")
+    expect(checks, registry == [PI_UNPINNED, GAP_NEW],
+           f"реестр приведён к объявлениям (проигравший снят, победитель поставлен): {registry}")
+    expect(checks, env_packages == [PI_UNPINNED, GAP_NEW],
+           f"объявления окружения не перезаписаны режимом 'store': {env_packages}")
+    expect(checks, agent_packages == [PI_UNPINNED],
+           f"объявления основного агента не тронуты: {agent_packages}")
+    ops = _pi_ops(invocations)
+    expect(checks, [(cmd, source) for _, cmd, source in ops]
+           == [("remove", GAP_OLD), ("install", GAP_NEW)],
+           f"порядок команд хранилища: remove зарегистрированного → install объявленного, получено {ops}")
+    expect(checks, bool(ops) and all(agent == store_dir for agent, _, _ in ops),
+           f"обе команды ушли в каталог хранилища {store_dir}: {[a for a, _, _ in ops]}")
+
+
+def narrow_layout_checks(checks: list[tuple[bool, str]], text: str) -> None:
+    """Одноколоночная раскладка 40×10: позитив — короткие формы таб-бара и футера,
+    отрицание — инфо-панель (правая колонка) не рисуется вовсе.
+
+    Отрицательная половина не декоративная: маркеры «Путь:» и «Space — переключить» —
+    строки ТОЛЬКО правой колонки (`renderEnvList`/`renderSettings` в `src/sections.ts` и
+    `src/render.ts`); при двух колонках (прогон 100×32) они бы были в потоке. Снятая
+    одноколоночность (`WIDE_MIN` ниже 40) обязана ронять обе.
+    """
+
+    for marker in (M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT):
+        expect(checks, marker in text,
+               f"узкий таб-бар: короткое имя активной вкладки «{marker}» в кадре")
+    expect(checks, M_NARROW_FOOT in text,
+           f"узкий футер: короткая легенда «{M_NARROW_FOOT}» (inner < LEGEND_WIDE_MIN)")
+    for marker in (M_NO_INFO_PATH, M_NO_SPACE_HINT):
+        expect(checks, marker not in text,
+               f"одноколоночная раскладка: правая колонка не рисуется — «{marker}» отсутствует")
 
 
 def registry_path_marker(target: str, cols: int) -> str:
@@ -789,12 +1221,20 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 PHASES = (
     ("on", "включение", (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_CLONE, M_CLONE_NAME,
                          M_NAME_INVALID, M_STORE_CONFIRM, M_STORE_ON)),
+    ("repair", "починка связи (R)", (M_STORE_REPAIRED,)),
+    ("conflict", "конфликт источников (S)",
+     (M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE, M_CONFLICT_WILL_INSTALL,
+      M_CONFLICT_CONFIRM, M_CONFLICT_BUSY, M_CONFLICT_DONE)),
+    ("gap", "разрыв реестра (S)",
+     (M_GAP_TITLE, M_GAP_DECLARED, M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_CONFIRM,
+      M_GAP_BUSY, M_GAP_DONE)),
     ("registry-empty", "пустой реестр", (M_REGISTRY_EMPTY,)),
     ("registry-dangling", "нечитаемый реестр: цель на месте", (M_REGISTRY_BROKEN,)),
     ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
     ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
+    ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
 )
 
 # Файловое состояние `<store>/settings.json` перед фазой (`apply_registry_state`).
@@ -824,7 +1264,24 @@ def steps_of(name: str) -> list[Step]:
         return steps_off()
     if name == "page":
         return steps_page()
+    if name == "repair":
+        return steps_repair()
+    if name == "conflict":
+        return steps_conflict()
+    if name == "gap":
+        return steps_gap()
+    if name == "narrow":
+        return steps_narrow()
     return steps_registry(REGISTRY_MARKERS[name])
+
+
+def phase_dims(name: str, args: argparse.Namespace) -> tuple[int, int]:
+    """Размеры кадра фазы: «узкий» зафиксирован на 40×10 (в этом его смысл), остальные
+    берут --cols/--rows прогона."""
+
+    if name == "narrow":
+        return NARROW_COLS, NARROW_ROWS
+    return args.cols, args.rows
 
 
 def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespace) -> str:
@@ -832,11 +1289,12 @@ def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespa
     # прокручивается. На корне фикстуры список короткий (основной + e0), scrollTop
     # всегда 0 — проверки прокрутки были бы вакуумными.
     root = fx["page_root"] if name == "page" else fx["root"]
+    cols, rows = phase_dims(name, args)
     cast = Path(args.cast.replace("{phase}", name))
-    chunks = record(launch(root, dist), cwd=REPO, cols=args.cols, rows=args.rows,
+    chunks = record(launch(root, dist), cwd=REPO, cols=cols, rows=rows,
                     env=child_env(fx, root), steps=steps_of(name),
                     marker_timeout=args.marker_timeout)
-    write_cast(chunks, cast, width=args.cols, height=args.rows, title=f"pi-env ptycheck · {name}")
+    write_cast(chunks, cast, width=cols, height=rows, title=f"pi-env ptycheck · {name}")
     return "".join(chunk for _, chunk in chunks)
 
 
@@ -854,6 +1312,7 @@ def main(argv: Sequence[str]) -> int:
         fx = {"root": sandbox / "root", "agent": sandbox / "agent",
               "env": sandbox / "root" / ENV_NAME, "home": sandbox / "home",
               "store": sandbox / "root" / ".store", "page_root": sandbox / "page"}
+        make_sandbox_bin(fx)
         make_page_root(sandbox / "page")
     else:
         fx = make_fixture(sandbox)
@@ -869,27 +1328,34 @@ def main(argv: Sequence[str]) -> int:
     checks: list[tuple[bool, str]] = []
     casts: list[Path] = []
     for name, label, needles in PHASES:
+        apply_phase_setup(fx, name)
+        cols, rows = phase_dims(name, args)
         setup = PHASE_SETUPS.get(name)
-        if setup is not None:
-            apply_registry_state(fx, setup)
         try:
             text = run_phase(name, fx, dist, args)
         except (TimeoutError, RuntimeError) as exc:
             chunks = getattr(exc, "chunks", []) or []
             broken = Path(args.cast.replace("{phase}", f"{name}-failed"))
-            write_cast(chunks, broken, width=args.cols, height=args.rows,
+            write_cast(chunks, broken, width=cols, height=rows,
                        title=f"pi-env ptycheck — сорванный прогон ({name})")
             expect(checks, False, f"{label}: прогон сорван — {exc}")
             casts.append(broken)
             break
         casts.append(Path(args.cast.replace("{phase}", name)))
         start = len(checks)
-        stream_checks(checks, text, args.cols, args.rows, needles)
+        stream_checks(checks, text, cols, rows, needles,
+                      min_cups=NARROW_MIN_CUPS if name == "narrow" else 20)
         if name == "on":
             tab_checks(checks, text)
             csi_checks(checks, text)
             caret_checks(checks, text)
             store_linked_checks(checks, fx)
+        elif name == "repair":
+            repair_checks(checks, fx)
+        elif name == "conflict":
+            conflict_checks(checks, fx, read_pi_log(fx))
+        elif name == "gap":
+            gap_checks(checks, fx, read_pi_log(fx))
         elif name == "off":
             store_off_checks(checks, fx)
         elif name == "page":
@@ -897,6 +1363,8 @@ def main(argv: Sequence[str]) -> int:
             # Фаза «пагинация» гоняет и store-проверки «выключения»: фаза делит каталог
             # агента фикстуры, и они гарантируют, что прогон страницы её не тронул.
             store_off_checks(checks, fx)
+        elif name == "narrow":
+            narrow_layout_checks(checks, text)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
             # файл, хук проверяет кадр этого же состояния)

@@ -6,40 +6,57 @@
 словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса), непустоту
 кадров состояний реестра вкладки «Расширения» (позитив и отрицание подсказки на каждое
 состояние, мутации `installRepairs` и «каталог = пустой реестр», обвязка фаз и файловые
-состояния `apply_registry_state`), не выходить зелёным при списке проверок ниже порога
+состояния `apply_registry_state`), непустоту фаз `repair`/`conflict`/`gap` (каждая связь
+после `R`, объявления и порядок `pi remove`/`pi install` после `S`, отрицательная
+проверка каталога команд) и узкого кадра (короткий таб-бар и футер, отсутствие правой
+колонки, каждая мутация роняет свой check), не выходить зелёным при списке проверок ниже порога
 `MIN_CHECKS` (порог непустоты прогона), не быть вакуумным passing-тесту группы проверок
 (каждая группа хуков держит свой счётчик `*_CHECKS`: хук, ставший no-op, роняет свой тест,
 а не проходит с пустым списком), не быть вакуумной позитивной проверке привязки клавиш
 (`caret_checks`: каждый маркер ловит свою мутацию — снятая привязка Home/End/Delete и
-Delete==Backspace) и позитивной стороне пагинации (`page_checks`: страница PgDn, прокрутка
+Delete==Backspace), позитивной стороне пагинации (`page_checks`: страница PgDn, прокрутка
 окна, зажим конца и страница PgUp — каждая со своей мутацией: снятая привязка, ±1 вместо
-страницы, пропавшая прокрутка, круг).
+страницы, пропавшая прокрутка, круг) и подставным `pi`/`npm` песочницы (установка и удаление
+правят настоящий `<agent>/settings.json` и дерево `npm/`, журнал вызовов пишется).
 """
 
+import argparse
 import contextlib
 import io
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, ESC, TAB
+from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB
 from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_END, CSI_HOME,
-                           CSI_LEFT, CSI_PAGE_DOWN, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT, M_CLONE,
-                           M_CLONE_NAME, M_CORZINA, M_DELETE_Z, M_END_CONTIG, M_EXT, M_HOME_SPLIT,
-                           M_INSTALL_BTN, M_INSTALL_HINT, M_LEFT_MID, M_MANUAL_HINT, M_LIST,
-                           M_MCP, M_NAME_INVALID, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2,
+                           CSI_LEFT, CSI_PAGE_DOWN, CSI_PAGE_UP, CSI_SHIFT_RIGHT, GAP_NEW,
+                           GAP_OLD, M_ABOUT, M_CLONE, M_CLONE_NAME, M_CONFLICT_BUSY,
+                           M_CONFLICT_CONFIRM, M_CONFLICT_DONE, M_CONFLICT_IN_STORE,
+                           M_CONFLICT_TITLE, M_CONFLICT_WILL_INSTALL, M_CONFLICT_WILL_REMOVE,
+                           M_CORZINA, M_DELETE_Z, M_END_CONTIG, M_EXT, M_GAP_BUSY,
+                           M_GAP_CONFIRM, M_GAP_DECLARED, M_GAP_DONE, M_GAP_TITLE,
+                           M_GAP_WILL_INSTALL, M_GAP_WILL_REMOVE, M_HOME_SPLIT, M_INSTALL_BTN,
+                           M_INSTALL_HINT, M_LEFT_MID, M_LIST, M_MANUAL_HINT, M_MCP, M_NAME_INVALID, M_NARROW_ABOUT, M_NARROW_ENVS,
+                           M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_SETTINGS, M_NO_INFO_PATH,
+                           M_NO_SPACE_HINT, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2,
                            M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_SETTINGS,
                            M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_NOT_CONNECTED, M_STORE_OFF,
-                           M_STORE_ON, M_TRASH, M_TYPE_ABC, PAGE_ENVS, PHASES, PHASE_SETUPS,
-                           REGISTRY_MARKERS, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
-                           MAIN_PKG, MIN_CHECKS, apply_registry_state, caret_checks, csi_checks,
-                           debug_log_check, expect, fingerprint, make_fixture, page_checks,
-                           read_json, registry_frame_checks, registry_path_marker, steps_of,
-                           steps_on, steps_page,
+                           M_STORE_ON, M_STORE_REPAIRED, M_TRASH, M_TYPE_ABC, NARROW_COLS,
+                           NARROW_MIN_CUPS, NARROW_ROWS, PAGE_ENVS, PHASES, PHASE_SETUPS,
+                           PI_LOG_NAME, PI_UNPINNED, REGISTRY_MARKERS, TYPED, ENV_NAME, ENV_PKG,
+                           ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_phase_setup,
+                           apply_registry_state, break_links, caret_checks, conflict_checks,
+                           conflict_setup, csi_checks, debug_log_check, expect, fingerprint,
+                           gap_checks, gap_setup, make_fixture, narrow_layout_checks, page_checks,
+                           phase_dims, read_json, read_pi_log, registry_frame_checks,
+                           registry_path_marker, repair_checks, steps_conflict, steps_gap,
+                           steps_narrow, steps_of, steps_on, steps_page, steps_repair,
                            store_linked_checks, store_off_checks, stream_checks, tab_checks,
-                           too_few_checks, write_json)
+                           too_few_checks, write_json, child_env)
 
 COLS, ROWS = 100, 32
 RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
@@ -59,6 +76,10 @@ OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых 
 # registry_frame_checks: число проверок на состояние реестра (пара «позитив + отрицание»)
 REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5}
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
+REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
+CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
+GAP_CHECKS = 5      # gap_checks: реестр + объявления не перезаписаны + порядок + каталог
+NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
 
 
 def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: int = 1,
@@ -416,6 +437,385 @@ class PageChecksTest(unittest.TestCase):
                           (CSI_PAGE_UP, CSI_PAGE_UP), (ESC,), ()])
 
 
+class RepairChecksTest(unittest.TestCase):
+    """Фаза `repair` не вакуумна: битые связи обязаны ронять все проверки, починенные — проходить."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)
+        return fx
+
+    def test_repaired_state_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks: list[tuple[bool, str]] = []
+            repair_checks(checks, fx)
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REPAIR_CHECKS)
+
+    def test_broken_state_fails_every_check(self):
+        # мутация «R ничего не сделал»: setup фазы оставил висячие симлинки —
+        # каждая связь (models.json и все 7 корней) обязана упасть
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            break_links(fx)
+            checks: list[tuple[bool, str]] = []
+            repair_checks(checks, fx)
+            self.assertEqual(len(failures(checks)), REPAIR_CHECKS)
+
+    def test_partial_repair_fails(self):
+        # мутация «починены только корни, models.json остался битым» — падает одна проверка
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            break_links(fx)
+            store, env = fx["store"], fx["env"]
+            for name in ALL_ROOTS:
+                (env / name).unlink()
+                (env / name).symlink_to(store / name, target_is_directory=True)
+            checks: list[tuple[bool, str]] = []
+            repair_checks(checks, fx)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("models.json", failures(checks)[0])
+
+    def test_break_links_makes_dangling(self):
+        # состояние до R: каждый путь — симлинк в никуда (связь «broken» по `linkStateTo`)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            break_links(fx)
+            for name in (*ALL_ROOTS, "models.json"):
+                path = fx["env"] / name
+                self.assertTrue(path.is_symlink(), f"{name} не симлинк")
+                self.assertFalse(path.exists(), f"{name} не битый")
+
+    def test_repair_steps_send_r_and_down(self):
+        # без клавиш «R» и «↓» фаза была бы вакуумной: гейты и порядок шагов
+        steps = steps_repair()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, None, M_STORE_REPAIRED, None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertIn("R", keys)
+        self.assertIn(DOWN, keys)
+        r_step = next(s for s in steps if "R" in s.keys)
+        down_step = next(s for s in steps if DOWN in s.keys)
+        self.assertLess(steps.index(down_step), steps.index(r_step),
+                        "курсор обязан встать на окружение до R")
+
+
+class ConflictChecksTest(unittest.TestCase):
+    """Фаза `conflict` не вакуумна: каждый итог операции ловит свою мутацию."""
+
+    INVOCATIONS = [(None, ["remove", MAIN_PKG]), (None, ["install", PI_UNPINNED])]
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)
+        conflict_setup(fx)
+        return fx
+
+    @staticmethod
+    def store_invocations(fx: dict[str, Path]):
+        return [(str(fx["store"]), argv) for _, argv in ConflictChecksTest.INVOCATIONS]
+
+    @staticmethod
+    def resolved_fs(fx: dict[str, Path]) -> None:
+        """Итог разрешения: объявления едины (победитель `npm:main-pkg`), реестр приведён,
+        состав артефактов основного агента сохранён точечной записью."""
+
+        write_json(fx["env"] / "settings.json",
+                   {"defaultProvider": "p1", "defaultModel": "m1", "packages": [PI_UNPINNED]})
+        write_json(fx["agent"] / "settings.json",
+                   {**read_json(fx["agent"] / "settings.json"), "packages": [PI_UNPINNED]})
+        write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED]})
+
+    def test_resolved_state_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, fx, self.store_invocations(fx))
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), CONFLICT_CHECKS)
+
+    def test_loser_left_in_registry_fails(self):
+        # мутация «реестр не приведён»: победитель не поставлен, проигравший остался
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            write_json(fx["store"] / "settings.json", {"packages": [MAIN_PKG]})
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("реестр", failures(checks)[0])
+
+    def test_env_not_rewritten_fails(self):
+        # мутация «объявления не перезаписаны»: e0 остался на своём источнике
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            write_json(fx["env"] / "settings.json",
+                       {"defaultProvider": "p1", "defaultModel": "m1", "packages": [ENV_PKG]})
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 1)
+
+    def test_marks_lost_fails(self):
+        # мутация «перезапись стёрла чужие поля»: состав артефактов основного агента пропал
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            write_json(fx["agent"] / "settings.json", {"packages": [PI_UNPINNED]})
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("артефактов", failures(checks)[0])
+
+    def test_wrong_order_fails(self):
+        # мутация «install раньше remove»: обратный порядок оставил бы пакет
+        # неустановленным ни у кого на середине операции
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            invocations = [(str(fx["store"]), ["install", PI_UNPINNED]),
+                           (str(fx["store"]), ["remove", MAIN_PKG])]
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, fx, invocations)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("порядок", failures(checks)[0])
+
+    def test_wrong_agent_dir_fails(self):
+        # мутация «команды ушли не в хранилище»: pi remove в каталог окружения стёр бы
+        # общие файлы, не тронув реестр
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            invocations = [(str(fx["env"]), ["remove", MAIN_PKG]),
+                           (str(fx["store"]), ["install", PI_UNPINNED])]
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, fx, invocations)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("каталог хранилища", failures(checks)[0])
+
+    def test_conflict_steps_gate_and_confirm(self):
+        # два Enter с подтверждением между ними и гейты кадров PREVIOUS-шага
+        steps = steps_conflict()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_EXT, None, M_CONFLICT_TITLE, None,
+                          M_CONFLICT_CONFIRM, None, M_CONFLICT_DONE, None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertEqual(keys.count("S"), 1)
+        self.assertEqual(keys.count(ENTER), 2)
+
+    def test_conflict_setup_state(self):
+        # состояние до фазы: e0 на unpinned-источнике, реестр на закреплённом —
+        # одна и та же идентичность, два источника (иначе конфликта нет и S вакуумно молчит)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.assertEqual(read_json(fx["env"] / "settings.json").get("packages"), [PI_UNPINNED])
+            self.assertEqual(read_json(fx["agent"] / "settings.json").get("packages"), [MAIN_PKG])
+            self.assertEqual(read_json(fx["store"] / "settings.json").get("packages"), [MAIN_PKG])
+            self.assertEqual(read_pi_log(fx), [])
+
+
+class GapChecksTest(unittest.TestCase):
+    """Фаза `gap` не вакуумна: приведение реестра и запрет перезаписи объявлений ловятся."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)
+        # состояние после conflict-фазы: объявления едины на `npm:main-pkg`
+        conflict_setup(fx)
+        write_json(fx["agent"] / "settings.json",
+                   {**read_json(fx["agent"] / "settings.json"), "packages": [PI_UNPINNED]})
+        gap_setup(fx)
+        return fx
+
+    @staticmethod
+    def store_invocations(fx: dict[str, Path]):
+        return [(str(fx["store"]), ["remove", GAP_OLD]), (str(fx["store"]), ["install", GAP_NEW])]
+
+    @staticmethod
+    def repaired_fs(fx: dict[str, Path]) -> None:
+        write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED, GAP_NEW]})
+
+    def test_repaired_state_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            gap_checks(checks, fx, self.store_invocations(fx))
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), GAP_CHECKS)
+
+    def test_registry_not_aligned_fails(self):
+        # мутация «реестр не приведён»: разрыв остался (проигравший на месте)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED, GAP_OLD]})
+            checks: list[tuple[bool, str]] = []
+            gap_checks(checks, fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("реестр", failures(checks)[0])
+
+    def test_env_rewritten_fails(self):
+        # мутация «режим 'store' перезаписал объявления» (он не имеет права):
+        # e0 лишился своего источника
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_fs(fx)
+            write_json(fx["env"] / "settings.json",
+                       {"defaultProvider": "p1", "defaultModel": "m1", "packages": [GAP_NEW]})
+            checks: list[tuple[bool, str]] = []
+            gap_checks(checks, fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("не перезаписаны", failures(checks)[0])
+
+    def test_wrong_order_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_fs(fx)
+            invocations = [(str(fx["store"]), ["install", GAP_NEW]),
+                           (str(fx["store"]), ["remove", GAP_OLD])]
+            checks: list[tuple[bool, str]] = []
+            gap_checks(checks, fx, invocations)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("порядок", failures(checks)[0])
+
+    def test_gap_steps_gate_and_confirm(self):
+        steps = steps_gap()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_EXT, None, M_GAP_TITLE, None,
+                          M_GAP_CONFIRM, None, M_GAP_DONE, None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertEqual(keys.count("S"), 1)
+        self.assertEqual(keys.count(ENTER), 2)
+
+    def test_gap_setup_state(self):
+        # до фазы: e0 объявил победителя, реестр стоит на зарегистрированном источнике
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.assertEqual(read_json(fx["env"] / "settings.json").get("packages"),
+                             [PI_UNPINNED, GAP_NEW])
+            self.assertEqual(read_json(fx["store"] / "settings.json").get("packages"),
+                             [PI_UNPINNED, GAP_OLD])
+            self.assertTrue((fx["store"] / "npm" / "node_modules" / "gap-pkg" / "package.json").is_file())
+
+
+class NarrowLayoutTest(unittest.TestCase):
+    """Узкий кадр: каждый маркер одноколоночной раскладки ловит свою мутацию."""
+
+    POSITIVES = (M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT, M_NARROW_FOOT)
+    NEGATIVES = (M_NO_INFO_PATH, M_NO_SPACE_HINT)
+
+    @staticmethod
+    def stream(*markers: str) -> str:
+        return "│".join(markers)
+
+    def test_healthy_stream_passes(self):
+        checks: list[tuple[bool, str]] = []
+        narrow_layout_checks(checks,
+                             self.stream(M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, *self.POSITIVES))
+        self.assertEqual(failures(checks), [])
+        self.assertGreaterEqual(len(checks), NARROW_CHECKS)
+
+    def test_each_positive_missing_fails_own_check(self):
+        # снятие каждого маркера роняет РОВНО свой check (короткий таб-бар не включился,
+        # короткий футер не включился)
+        for gone in self.POSITIVES:
+            checks: list[tuple[bool, str]] = []
+            narrow_layout_checks(checks,
+                                 self.stream(M_LIST, *[m for m in self.POSITIVES if m != gone]))
+            self.assertEqual(len(failures(checks)), 1,
+                             f"пропажа «{gone}» обязана ронять один check")
+
+    def test_each_negative_present_fails_own_check(self):
+        # мутация «двухколоночность включилась» (WIDE_MIN ниже 40): строки правой колонки
+        # попадают в поток — каждая отрицательная проверка обязана упасть
+        for present in self.NEGATIVES:
+            checks: list[tuple[bool, str]] = []
+            narrow_layout_checks(checks, self.stream(*self.POSITIVES, present))
+            self.assertEqual(len(failures(checks)), 1,
+                             f"наличие «{present}» обязано ронять один check")
+
+    def test_narrow_steps_cycle_tabs(self):
+        # 5 TAB по вкладкам + Esc; гейты — кадры ПРЕДЫДУЩЕГО TAB
+        steps = steps_narrow()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertEqual(keys.count(TAB), 5)
+        self.assertIn(ESC, keys)
+
+    def test_narrow_dims_are_fixed(self):
+        # размеры фазы «узкий» не зависят от --cols/--rows прогона: в этом её смысл
+        args = argparse.Namespace(cols=100, rows=32)
+        self.assertEqual(phase_dims("narrow", args), (NARROW_COLS, NARROW_ROWS))
+        self.assertEqual(phase_dims("on", args), (100, 32))
+
+
+class FakePiTest(unittest.TestCase):
+    """Подставные `pi`/`npm` песочницы: без них фазы conflict/gap звали бы настоящий pi
+    (в CI его нет), а `npm outdated` — сеть."""
+
+    def test_install_and_remove_manipulate_real_fs(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node недоступен")
+        with tempfile.TemporaryDirectory() as d:
+            fx = make_fixture(Path(d) / "sandbox")
+            store = fx["store"]
+            # маркер обвязки: package.json песочницы держит скрипты от ESM-режима репозитория
+            self.assertEqual(json.loads((fx["home"] / "bin" / "package.json").read_text()),
+                             {"type": "commonjs"})
+            (store / "npm").mkdir(parents=True, exist_ok=True)
+            write_json(store / "settings.json",
+                       {"packages": [MAIN_PKG, ENV_PKG, "git:github.com/acme/main-ext"]})
+            log = fx["home"] / PI_LOG_NAME
+            env = {**os.environ, "PI_CODING_AGENT_DIR": str(store), "PIENV_PI_LOG": str(log)}
+            pi = fx["home"] / "bin" / "pi"
+
+            r = subprocess.run([node, str(pi), "remove", MAIN_PKG], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(read_json(store / "settings.json").get("packages"),
+                             [ENV_PKG, "git:github.com/acme/main-ext"])
+            self.assertFalse((store / "npm" / "node_modules" / "main-pkg").exists())
+
+            r = subprocess.run([node, str(pi), "install", PI_UNPINNED], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(read_json(store / "settings.json").get("packages"),
+                             [ENV_PKG, "git:github.com/acme/main-ext", PI_UNPINNED])
+            pkg = read_json(store / "npm" / "node_modules" / "main-pkg" / "package.json")
+            self.assertEqual(pkg.get("name"), "main-pkg")
+
+            # журнал: каталог агента и аргументы каждого вызова — по чем сверяет прогон
+            records = read_pi_log(fx)
+            self.assertEqual([rec for rec in records],
+                             [(str(store), ["remove", MAIN_PKG]),
+                              (str(store), ["install", PI_UNPINNED])])
+
+            # служебный вызов (проверка MCP) не должен ронять процесс
+            r = subprocess.run([node, str(pi), "mcp", "list", "--json"], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0)
+
+    def test_fake_npm_answers_empty_map(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = make_fixture(Path(d) / "sandbox")
+            npm = fx["home"] / "bin" / "npm"
+            r = subprocess.run([str(npm), "outdated", "--json", "--prefix", str(fx["store"])],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout), {})
+
+    def test_child_env_puts_sandbox_bin_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = make_fixture(Path(d) / "sandbox")
+            env = child_env(fx, fx["root"])
+            self.assertTrue(env["PATH"].startswith(str(fx["home"] / "bin")))
+            self.assertEqual(env["PIENV_PI_LOG"], str(fx["home"] / PI_LOG_NAME))
+
+
 class FingerprintTest(unittest.TestCase):
     def test_symlink_dir_and_content_are_distinguished(self):
         with tempfile.TemporaryDirectory() as d:
@@ -623,6 +1023,43 @@ class RegistryChecksTest(unittest.TestCase):
             self.assertIn(REGISTRY_MARKERS[phase], needles)
         self.assertEqual(PHASE_SETUPS["off"], "restore")
 
+    def test_new_phase_order_and_needles(self):
+        # порядок фаз карточки: «включение» → починка связи (R) → конфликт и разрыв (S)
+        # (им нужны связанные корни и живое хранилище) → состояния реестра → «выключение»
+        # → «пагинация» → «узкий кадр». Иглы каждой новой фазы — её ключевые маркеры.
+        names = [name for name, _, _ in PHASES]
+        order = ("on", "repair", "conflict", "gap", "registry-empty", "registry-dir",
+                 "off", "page", "narrow")
+        for a, b in zip(order, order[1:]):
+            self.assertLess(names.index(a), names.index(b), f"{a} обязана идти раньше {b}")
+        needles = {name: ns for name, _, ns in PHASES}
+        self.assertIn(M_STORE_REPAIRED, needles["repair"])
+        for marker in (M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_DONE):
+            self.assertIn(marker, needles["conflict"])
+        for marker in (M_GAP_TITLE, M_GAP_DECLARED, M_GAP_DONE):
+            self.assertIn(marker, needles["gap"])
+        self.assertIn(M_LIST, needles["narrow"])
+
+    def test_phase_setup_dispatch(self):
+        # apply_phase_setup обязан ставить файловое состояние каждой новой фазы:
+        # repair — висячие симлинки, conflict/gap — объявления и реестр с пустым журналом
+        with tempfile.TemporaryDirectory() as d:
+            fx = make_fixture(Path(d) / "sandbox")
+            link_store(fx)
+            apply_phase_setup(fx, "repair")
+            self.assertTrue((fx["env"] / "npm").is_symlink())
+            self.assertFalse((fx["env"] / "npm").exists())
+            apply_phase_setup(fx, "conflict")
+            self.assertEqual(read_json(fx["env"] / "settings.json").get("packages"), [PI_UNPINNED])
+            self.assertEqual(read_pi_log(fx), [])
+            apply_phase_setup(fx, "gap")
+            self.assertEqual(read_json(fx["store"] / "settings.json").get("packages"),
+                             [PI_UNPINNED, GAP_OLD])
+            # фаза без setup (например «on») песочницу не трогает
+            before = read_json(fx["env"] / "settings.json")
+            apply_phase_setup(fx, "on")
+            self.assertEqual(read_json(fx["env"] / "settings.json"), before)
+
 
 class MarkerLocaleTest(unittest.TestCase):
     """Маркеры кадра — строки русского словаря: проверка против его расхождения."""
@@ -655,6 +1092,38 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_INSTALL_BTN, "＋ " + ru["btn.install"])
         self.assertEqual(M_STORE_NOT_CONNECTED, ru["ext.store.empty"])
         self.assertEqual(M_REGISTRY_PATH, ru["ext.store.registry-broken.path"].replace("{v}", ""))
+        # маркеры фаз «починка связи» и «S» — тоже из словаря (статусы — по префиксу:
+        # полный текст в футер влезает, но маркер не обязан нести его всю длину)
+        self.assertTrue(ru["status.store-repaired"].startswith(M_STORE_REPAIRED))
+        self.assertEqual(M_CONFLICT_TITLE, ru["ext.conflict.title"].replace("{name}", PI_UNPINNED))
+        self.assertEqual(M_CONFLICT_IN_STORE, ru["ext.conflict.in-store"].replace("{v}", MAIN_PKG))
+        self.assertEqual(M_CONFLICT_WILL_REMOVE,
+                         ru["ext.conflict.will-remove"].replace("{v}", MAIN_PKG))
+        self.assertEqual(M_CONFLICT_WILL_INSTALL,
+                         ru["ext.conflict.will-install"].replace("{v}", PI_UNPINNED))
+        self.assertEqual(M_CONFLICT_CONFIRM, ru["ext.conflict.confirm"].replace("{v}", PI_UNPINNED))
+        self.assertEqual(M_CONFLICT_BUSY, ru["busy.resolving"].replace("{name}", PI_UNPINNED))
+        self.assertTrue(ru["status.conflict-resolved"]
+                        .replace("{name}", PI_UNPINNED).replace("{winner}", PI_UNPINNED)
+                        .startswith(M_CONFLICT_DONE))
+        self.assertEqual(M_GAP_TITLE, ru["ext.gap.title"].replace("{n}", "1"))
+        self.assertEqual(M_GAP_DECLARED, ru["ext.gap.declared"].replace("{v}", GAP_NEW))
+        self.assertEqual(M_GAP_CONFIRM, ru["ext.conflict.confirm"].replace("{v}", GAP_NEW))
+        self.assertEqual(M_GAP_WILL_REMOVE, ru["ext.conflict.will-remove"].replace("{v}", GAP_OLD))
+        self.assertEqual(M_GAP_WILL_INSTALL, ru["ext.conflict.will-install"].replace("{v}", GAP_NEW))
+        self.assertEqual(M_GAP_BUSY, ru["busy.resolving"].replace("{name}", GAP_NEW))
+        self.assertTrue(ru["status.registry-repaired"]
+                        .replace("{winner}", GAP_NEW).replace("{name}", "npm:gap-pkg")
+                        .startswith(M_GAP_DONE))
+        # маркеры узкого кадра: короткие имена вкладок и футер — из словаря,
+        # отрицательные — строки ТОЛЬКО правой колонки
+        self.assertEqual(M_NARROW_ENVS, "[" + ru["tab.envs.short"] + "]")
+        self.assertEqual(M_NARROW_EXT, "[" + ru["tab.extensions.short"] + "]")
+        self.assertEqual(M_NARROW_SETTINGS, "[" + ru["tab.settings.short"] + "]")
+        self.assertEqual(M_NARROW_ABOUT, "[" + ru["tab.about.short"] + "]")
+        self.assertEqual(M_NARROW_FOOT, ru["footer.legend1.narrow"])
+        self.assertEqual(M_NO_INFO_PATH, ru["envs.path"].split(" {")[0])
+        self.assertEqual(M_NO_SPACE_HINT, ru["settings.hint.space"])
 
     def test_caret_markers_use_locale_default_name(self):
         # маркеры позитивной стороны привязки живут на том же имени из словаря:
@@ -677,7 +1146,13 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
                    M_NAME_INVALID, M_REGISTRY_EMPTY, M_REGISTRY_BROKEN, M_INSTALL_BTN,
                    M_INSTALL_HINT, M_MANUAL_HINT, M_STORE_NOT_CONNECTED, M_REGISTRY_PATH,
-                   M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2)
+                   M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2, M_STORE_REPAIRED,
+                   M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
+                   M_CONFLICT_WILL_INSTALL, M_CONFLICT_CONFIRM, M_CONFLICT_BUSY,
+                   M_CONFLICT_DONE, M_GAP_TITLE, M_GAP_DECLARED, M_GAP_CONFIRM,
+                   M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_BUSY, M_GAP_DONE,
+                   M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT,
+                   M_NARROW_FOOT, M_NO_INFO_PATH, M_NO_SPACE_HINT)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
 
@@ -724,6 +1199,7 @@ class ThresholdTest(unittest.TestCase):
 
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
                    "page_checks", "store_linked_checks", "store_off_checks", "registry_frame_checks",
+                   "repair_checks", "conflict_checks", "gap_checks", "narrow_layout_checks",
                    "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
@@ -741,8 +1217,7 @@ class ThresholdTest(unittest.TestCase):
         self.assertIn("порог непустоты", err.getvalue())
 
     def test_healthy_run_is_above_threshold(self):
-        """Синтетическая сборка фаз «включение», «выключение» и «пагинация» добавляет
-        не меньше MIN_CHECKS.
+        """Синтетическая сборка всех фаз прогона добавляет не меньше MIN_CHECKS.
 
         Ловит обвал аппарата без настоящего PTY: если хуки перестанут добавляться и
         список опустится ниже порога, тест падает здесь, а зелёный CI-прогон стал бы
@@ -765,11 +1240,39 @@ class ThresholdTest(unittest.TestCase):
             tab_checks(checks, text)
             csi_checks(checks, text)
             store_linked_checks(checks, fx)
+            # фаза «починка связи»: состояние после R — связи восстановлены (link_store)
+            stream_checks(checks, fake_stream(markers=(M_STORE_REPAIRED,)), COLS, ROWS,
+                          needles["repair"])
+            repair_checks(checks, fx)
+            # фаза «конфликт»: setup + итог работы подставки pi + журнал вызовов
+            conflict_setup(fx)
+            write_json(fx["env"] / "settings.json",
+                       {"defaultProvider": "p1", "defaultModel": "m1", "packages": [PI_UNPINNED]})
+            write_json(fx["agent"] / "settings.json",
+                       {**read_json(fx["agent"] / "settings.json"), "packages": [PI_UNPINNED]})
+            write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED]})
+            stream_checks(checks, fake_stream(markers=needles["conflict"]), COLS, ROWS,
+                          needles["conflict"])
+            conflict_checks(checks, fx, [(str(fx["store"]), ["remove", MAIN_PKG]),
+                                         (str(fx["store"]), ["install", PI_UNPINNED])])
+            # фаза «разрыв реестра»: тот же цикл, итог — реестр приведён
+            gap_setup(fx)
+            write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED, GAP_NEW]})
+            stream_checks(checks, fake_stream(markers=needles["gap"]), COLS, ROWS, needles["gap"])
+            gap_checks(checks, fx, [(str(fx["store"]), ["remove", GAP_OLD]),
+                                    (str(fx["store"]), ["install", GAP_NEW])])
             unlink_store(fx)
             stream_checks(checks, text, COLS, ROWS, needles["off"])
             store_off_checks(checks, fx)
             stream_checks(checks, text, COLS, ROWS, needles["page"])
             page_checks(checks, text)
+            # фаза «узкий кадр»: свои размеры (40×10), свои маркеры одноколоночной раскладки
+            narrow_text = fake_stream(markers=(M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT,
+                                               M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS,
+                                               M_NARROW_ABOUT, M_NARROW_FOOT))
+            stream_checks(checks, narrow_text, NARROW_COLS, NARROW_ROWS, needles["narrow"],
+                          min_cups=NARROW_MIN_CUPS)
+            narrow_layout_checks(checks, narrow_text)
             debug_log_check(checks, fx)
             expect(checks, True, "живые каталоги не тронуты")
             self.assertEqual(failures(checks), [])
