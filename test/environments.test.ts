@@ -387,6 +387,34 @@ test('scan: rootLinks по всем семи корням и missingPackages п�
   }
 });
 
+// «Нет в реестре» доказывается только читаемым реестром: файл существует, но не читается
+// (EACCES/EPERM) — список объявлений пуст не потому, что реестра нет, а потому, что его не
+// прочесть, и каждый пакет окружения выглядел бы пропавшим (⚠) ложно. Под root права не
+// работают — такой прогон там не выполняется.
+test('scan: нечитаемый реестр не объявляет пакеты окружения пропавшими', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = mkEnvRoot([['dev', ['npm:pi-zentui']]]);
+  try {
+    const store = join(root, '.store');
+    mkdirSync(join(store, 'npm'), { recursive: true });
+    writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+    symlinkSync(join(store, 'npm'), join(root, 'dev', 'npm'), 'dir');
+    const settings = join(store, 'settings.json');
+    chmodSync(settings, 0o000);
+    try {
+      const env = scan(root, store)!.find((e) => e.name === 'dev')!;
+      assert.deepEqual(env.details.missingPackages, [], 'unreadable-реестр не доказывает отсутствие');
+    } finally {
+      chmodSync(settings, 0o644);
+    }
+    // читаемый пустой реестр — утверждение работает как прежде: это настоящий разрыв, его лечит `S`
+    assert.deepEqual(scan(root, store)!.find((e) => e.name === 'dev')!.details.missingPackages, ['npm:pi-zentui']);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
 // Связь цела, но путь хранилища не читается (chmod 000): снимок обязан различать это и
 // «связь оборвана» — от этого зависит, пошлёт ли UI пользователя к `R` (права он не чинит).
 // Под root права не работают — такой прогон там не выполняется.

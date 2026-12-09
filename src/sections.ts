@@ -801,7 +801,10 @@ function extList(ctx: Ctx): Section {
   const gaps = ctx.state.storeGaps ?? [];
   const gapOf = new Map(gaps.map((g) => [g.identity, g]));
   // Объявление реестра без файлов пакета в <store>/npm: строка есть, разобрать пакет нельзя.
+  // Отдельный счёт — «каталог не читается» (EACCES/EPERM): файлы могут быть на месте, и
+  // сводка «пакетов без файлов» скрывала бы права за отсутствием.
   const nofiles = pkgs.filter((p) => p.missing === true);
+  const unreadablePkgs = pkgs.filter((p) => p.unreadable === true);
   left.push(c(ANSI.bold, ctx.useColor) + t(ctx.lang, 'ext.title.store') + c(ANSI.reset, ctx.useColor));
   const empty = storeEmptyState(ctx);
   if (pkgs.length === 0) {
@@ -809,10 +812,13 @@ function extList(ctx: Ctx): Section {
   }
   pkgs.forEach((p, i) => {
     const users = storePackageUsage(ctx.envs, p.source);
-    // «нет файлов» заменяет маркер обновления: сравнивать с latest нечего, пакета нет
-    const marker = p.missing === true
-      ? '⚠ ' + t(ctx.lang, 'ext.store.nofiles.row')
-      : pkgMarker(p, ctx.state.pkgCheck, ctx.state.pkgLatest, ctx.lang);
+    // «нет файлов» заменяет маркер обновления: сравнивать с latest нечего, пакета нет;
+    // «каталог не читается» — своя пометка: absence не доказан, файлы могут быть на месте
+    const marker = p.unreadable === true
+      ? '⚠ ' + t(ctx.lang, 'ext.store.unreadable.row')
+      : p.missing === true
+        ? '⚠ ' + t(ctx.lang, 'ext.store.nofiles.row')
+        : pkgMarker(p, ctx.state.pkgCheck, ctx.state.pkgLatest, ctx.lang);
     const text = truncateName(p.name, PKG_NAME_MAX) + '  ' + (orphans.has(p.source) ? '⚠ ' : '')
       + t(ctx.lang, 'ext.store.usage', { n: users.length }) + (conflicts.has(pkey(p)) || gapOf.has(pkey(p)) ? ' ⚠' : '') + '  '
       + marker;
@@ -834,7 +840,7 @@ function extList(ctx: Ctx): Section {
   const nameOfSource = (src: string): string => nameOfSourceIn(pkgs, src);
   const p = pkgs[ctx.state.selected];
   if (p !== undefined) {
-    if (p.missing === true) {
+    if (p.missing === true || p.unreadable === true) {
       // версий, ресурсов и обновлений у такого пакета нет — только имя и объявление реестра
       right.push(c(ANSI.bold, ctx.useColor) + p.name + c(ANSI.reset, ctx.useColor));
       right.push(t(ctx.lang, 'pkg.source', { v: p.source }));
@@ -881,6 +887,11 @@ function extList(ctx: Ctx): Section {
     if (selectedPkg.missing === true) {
       right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.nofiles') + c(ANSI.reset, ctx.useColor));
       right.push('  ' + t(ctx.lang, 'ext.store.nofiles.path', { v: selectedPkg.path }));
+    } else if (selectedPkg.unreadable === true) {
+      // «нет файлов» было бы неправдой: каталог существует, его просто не прочесть — и
+      // переустановка не починит права, поэтому без обещания Enter-переустановки
+      right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.unreadable') + c(ANSI.reset, ctx.useColor));
+      right.push('  ' + t(ctx.lang, 'ext.store.nofiles.path', { v: selectedPkg.path }));
     }
     for (const u of storePackageUsage(ctx.envs, selectedPkg.source)) right.push('  ' + u);
     if (orphans.has(selectedPkg.source)) {
@@ -896,9 +907,13 @@ function extList(ctx: Ctx): Section {
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, empty.hint) + c(ANSI.reset, ctx.useColor));
   } else {
     // Для строки без файлов Enter — переустановка, а не обновление; для строки чистки —
-    // одна команда на всех осиротевших, а не поштучный `X`.
+    // одна команда на всех осиротевших, а не поштучный `X`; строка «каталог не читается»
+    // переустановки НЕ обещает: Enter на ней молчит (права установка не чинит), и подсказка
+    // говорит правду о причине вместо несуществующего действия.
     const enterKey: StrKey = selectedPkg !== undefined
-      ? (selectedPkg.missing === true ? 'ext.store.nofiles.hint' : 'ext.hint.enter')
+      ? (selectedPkg.unreadable === true
+        ? 'ext.store.unreadable.hint'
+        : selectedPkg.missing === true ? 'ext.store.nofiles.hint' : 'ext.hint.enter')
       : (ctx.state.selected === pkgs.length + 2 && orphans.size > 0 ? 'ext.purge.hint.row' : 'ext.hint.enter');
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, enterKey) + c(ANSI.reset, ctx.useColor));
     // Подсказка X — только там, где X удаляет: на кнопках «Обновить все», «Установить» и
@@ -906,7 +921,7 @@ function extList(ctx: Ctx): Section {
     // (`onX` требует `selected < pkgs.length`).
     // `orphans` держит строки-объявления, поэтому поиск — по `source`, как у строки списка
     if (selectedPkg !== undefined) {
-      const removeKey: StrKey = orphans.has(selectedPkg.source) || selectedPkg.missing === true
+      const removeKey: StrKey = orphans.has(selectedPkg.source) || selectedPkg.missing === true || selectedPkg.unreadable === true
         ? 'ext.store.hint.remove' : 'hint.delete';
       right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, removeKey) + c(ANSI.reset, ctx.useColor));
     }
@@ -931,6 +946,10 @@ function extList(ctx: Ctx): Section {
     if (ctx.state.storeNpmRoot === false) {
       right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'ext.store.noroot.hint') + c(ANSI.reset, ctx.useColor));
     }
+  }
+  if (unreadablePkgs.length > 0) {
+    // Своя сводка: «без файлов» считал бы нечитаемость отсутствием
+    right.push(c(ANSI.dim, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.unreadable.summary', { n: unreadablePkgs.length }) + c(ANSI.reset, ctx.useColor));
   }
   const n = pkgs.length;
   const s = ctx.state.selected;

@@ -422,6 +422,27 @@ test('storeRegistryFileState: absent / present / broken (висячая ссыл
   rmSync(storeSettingsFile(store), { recursive: true, force: true });
 });
 
+// stat на ПОСЛЕДНЕМ компоненте пути не требует прав на цель: chmod 000 на самом файле реестра —
+// нечитаемость (`broken` + `unreadable`), а не `present` («реестр пуст» про нечитаемый файл
+// было бы неправдой). Под root права не работают — такой прогон там не выполняется.
+test('storeRegistryFileState/storeRegistryBrokenInfo: файл реестра без прав на чтение — broken и unreadable', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: ['npm:demo'] }));
+  assert.equal(storeRegistryFileState(store), 'present', 'читаемый реестр — контроль до поломки');
+  chmodSync(storeSettingsFile(store), 0o000);
+  try {
+    assert.equal(storeRegistryFileState(store), 'broken', 'файл есть, но не читается');
+    assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: true });
+  } finally {
+    chmodSync(storeSettingsFile(store), 0o644);
+  }
+  // права восстановлены — прежняя картина (иначе тест не отличает поломку от постоянной величины)
+  assert.equal(storeRegistryFileState(store), 'present');
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
+});
+
 // Подсказка вкладки обязана обещать только то, что pi делает. Проверено на настоящем pi 1.7.0:
 // по оборванной ссылке он пересоздаёт реестр, только когда каталог цели на месте; если каталога
 // цели нет — код выхода 0, «Installed» и ноль созданных файлов.

@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir as osHomedir } from 'node:os';
 import { readMcpServers, readJsonFile, type McpServer } from './mcp.js';
-import { npmNameOfSource, pkgIdentity } from './store.js';
+import { isNoAccess, npmNameOfSource, pkgIdentity } from './store.js';
 import { basename, isAbsolute, join } from 'node:path';
 
 export interface ModelInfo {
@@ -77,13 +77,20 @@ export interface PkgItem {
   extensions: string[];
   skills: string[];
   /**
-   * Объявление реестра хранилища, у которого файлов пакета нет на диске. Строка с такой
-   * пометкой существует только в списке вкладки «Расширения» (`listRegistryPackages`):
-   * разобрать пакет нельзя, но скрыть его — значит оставить реестр мусореть невидимо.
-   * У таких строк `path` — путь ОТНОСИТЕЛЬНО каталога хранилища (`npm/node_modules/<имя>`):
-   * абсолютный путь не влезает в правую колонку кадра, а адрес хранилища один на все строки.
+   * Объявление реестра хранилища, у которого файлов пакета нет на диске (отсутствие ДОКАЗАНО:
+   * ENOENT/ENOTDIR). Строка с такой пометкой существует только в списке вкладки
+   * «Расширения» (`listRegistryPackages`): разобрать пакет нельзя, но скрыть его — значит
+   * оставить реестр мусореть невидимо. У таких строк `path` — путь ОТНОСИТЕЛЬНО каталога
+   * хранилища (`npm/node_modules/<имя>`): абсолютный путь не влезает в правую колонку кадра,
+   * а адрес хранилища один на все строки.
    */
   missing?: boolean;
+  /**
+   * Каталог пакета (или его предок: корень `npm/`, `node_modules/`) СУЩЕСТВУЕТ, но не читается
+   * (EACCES/EPERM): файлы могут быть на месте — «нет файлов» было бы неправдой, а переустановка
+   * прав не чинит. Взаимоисключает `missing`. См. `pkgPresence`.
+   */
+  unreadable?: boolean;
 }
 
 export interface Catalog {
@@ -146,7 +153,11 @@ function packageSourcesOf(agentDir: string): string[] {
  *   `<agent>/git/<host>/<путь>`), поэтому «нет файлов» для установленного git-пакета было бы
  *   неправдой;
  * - локальные `path:` тоже — переустановить их нечем (`pi install` требует существующего пути),
- *   строка без действенного предложения только пугает.
+ *   строка без действенного предложения только пугает;
+ * - «нет файлов» (`missing`) ставится только когда отсутствие ДОКАЗАНО (ENOENT/ENOTDIR):
+ *   обход дерева упёрся в права (EACCES/EPERM на корень `npm/`, `node_modules/` или сам
+ *   каталог пакета) — это `unreadable`: файлы могут быть на месте, просто нечитаемы, и
+ *   переустановка прав не чинит (см. `pkgPresence`).
  */
 export function listRegistryPackages(storeDir: string): PkgItem[] {
   const rows = listPackages(storeDir);
@@ -160,6 +171,10 @@ export function listRegistryPackages(storeDir: string): PkgItem[] {
     const identity = pkgIdentity(source);
     if (seen.has(identity)) continue;
     seen.add(identity);
+    // отсутствие против нечитаемости: stat на последнем компоненте не требует прав на цель,
+    // поэтому chmod 000 на корень/подкаталог пакета — не «нет файлов», а «каталог не читается»
+    const presence = pkgPresence(join(storeDir, NPM_ROOT, 'node_modules', name));
+    const unreadable = presence === 'unreadable';
     rows.push({
       source,
       name,
@@ -169,10 +184,39 @@ export function listRegistryPackages(storeDir: string): PkgItem[] {
       description: null,
       extensions: [],
       skills: [],
-      missing: true,
+      // «каталог есть, манифест читается, но listPackages пакет не разобрал» (битый JSON
+      // манифеста) остаётся прежней пометкой «нет файлов»: presence здесь не unreadable
+      missing: unreadable ? undefined : true,
+      unreadable: unreadable ? true : undefined,
     });
   }
   return rows.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Существование каталога пакета для строки реестра: `missing` — отсутствие доказано
+ * (ENOENT/ENOTDIR), `unreadable` — обход упёрся в права (EACCES/EPERM): существование ни
+ * доказано, ни опровергнуто, `present` — каталог и манифест читаются.
+ *
+ * `statSync` на ПОСЛЕДНЕМ компоненте пути не требует прав на цель, поэтому chmod 000 на
+ * `<store>/npm`, на `node_modules` или на сам каталог пакета не «нет файлов», а
+ * «каталог не читается»: «нет файлов» было бы неправдой, а подсказка переустановки
+ * (`pi install`) прав не чинит. Тот же класс errno-различения, что `isNoAccess` в `store.ts`.
+ */
+function pkgPresence(dir: string): 'present' | 'missing' | 'unreadable' {
+  try {
+    statSync(dir);
+  } catch (err) {
+    return isNoAccess(err) ? 'unreadable' : 'missing';
+  }
+  // манифест: по нему pi (и listPackages) разбирают пакет; нечитаемый манифест при живом
+  // каталоге — та же нечитаемость, а не отсутствие файлов
+  try {
+    accessSync(join(dir, 'package.json'), constants.R_OK);
+    return 'present';
+  } catch (err) {
+    return isNoAccess(err) ? 'unreadable' : 'missing';
+  }
 }
 
 /**

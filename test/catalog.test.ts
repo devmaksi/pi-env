@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listProviders, listCustomTools, listPackages, listRegistryPackages, listSkills, parseOutdated, interpretOutdated, parsePackageCatalog, normalizePkgSource, filterPackages, type PkgItem } from '../src/catalog.js';
@@ -239,6 +239,63 @@ test('listRegistryPackages: git- и локальные объявления ст
     }));
     const rows = listRegistryPackages(dir);
     assert.deepEqual(rows.map((r) => r.source), ['npm:pkg-gone']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Частичные права: stat на ПОСЛЕДНЕМ компоненте не требует прав на цель, поэтому chmod 000 на
+// каталог пакета, на `node_modules` или на корень `npm/` — не «нет файлов»: файлы могут быть на
+// месте, просто нечитаемы, а подсказка переустановки (`pi install`) прав не чинит. Отсутствие
+// (`missing`) обязано быть доказано (ENOENT), иначе строка врёт о причине и предложила бы
+// бессильное средство. Под root права не работают — такой прогон там не выполняется.
+test('listRegistryPackages: нечитаемый каталог — unreadable, а не missing (корень, node_modules, каталог пакета, манифест)', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const dir = makeAgentDir();
+  const nm = join(dir, 'npm', 'node_modules');
+  try {
+    makePkg(nm, 'pkg-a', { name: 'pkg-a', version: '1.0.0' });
+    makePkg(nm, 'pkg-b', { name: 'pkg-b', version: '1.0.0' });
+    makePkg(nm, 'pkg-c', { name: 'pkg-c', version: '1.0.0' });
+    mkdirSync(join(nm, 'pkg-gone'), { recursive: true }); // каталог без манифеста — отсутствие
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      packages: ['npm:pkg-a', 'npm:pkg-b', 'npm:pkg-c', 'npm:pkg-gone', 'npm:pkg-gone2'],
+    }));
+    const marks = (): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const r of listRegistryPackages(dir)) out[r.name] = r.unreadable === true ? 'unreadable' : r.missing === true ? 'missing' : 'ok';
+      return out;
+    };
+    // контроль до поломки: установленный пакет без пометок, «пропавший» — missing
+    assert.deepEqual(marks(), {
+      'pkg-a': 'ok', 'pkg-b': 'ok', 'pkg-c': 'ok', 'pkg-gone': 'missing', 'pkg-gone2': 'missing',
+    });
+    // каталог пакета без прав: файлы могут быть на месте
+    chmodSync(join(nm, 'pkg-b'), 0o000);
+    // манифест без прав при читаемом каталоге — та же нечитаемость, а не отсутствие
+    chmodSync(join(nm, 'pkg-c', 'package.json'), 0o000);
+    assert.deepEqual(marks(), {
+      'pkg-a': 'ok', 'pkg-b': 'unreadable', 'pkg-c': 'unreadable', 'pkg-gone': 'missing', 'pkg-gone2': 'missing',
+    });
+    chmodSync(join(nm, 'pkg-b'), 0o755);
+    chmodSync(join(nm, 'pkg-c', 'package.json'), 0o644);
+    // node_modules без прав: обход дерева закрыт — нечитаемы ВСЕ объявления
+    chmodSync(nm, 0o000);
+    assert.deepEqual(marks(), {
+      'pkg-a': 'unreadable', 'pkg-b': 'unreadable', 'pkg-c': 'unreadable', 'pkg-gone': 'unreadable', 'pkg-gone2': 'unreadable',
+    });
+    chmodSync(nm, 0o755);
+    // корень npm без прав: та же нечитаемость всего дерева
+    chmodSync(join(dir, 'npm'), 0o000);
+    assert.deepEqual(marks(), {
+      'pkg-a': 'unreadable', 'pkg-b': 'unreadable', 'pkg-c': 'unreadable', 'pkg-gone': 'unreadable', 'pkg-gone2': 'unreadable',
+    });
+    chmodSync(join(dir, 'npm'), 0o755);
+    // права восстановлены — прежняя картина
+    assert.deepEqual(marks(), {
+      'pkg-a': 'ok', 'pkg-b': 'ok', 'pkg-c': 'ok', 'pkg-gone': 'missing', 'pkg-gone2': 'missing',
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

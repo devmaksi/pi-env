@@ -262,6 +262,29 @@ test('переустановка снимается результатом; X в
   assert.equal(s.ext!.removing, 'npm:pi-gone@1.2.3');
 });
 
+// ─── объявление реестра с нечитаемым каталогом пакета (EACCES/EPERM) ──────
+
+// Ни обновлять, ни переустанавливать: файлы могут быть на месте, а `pi install` прав не чинит.
+// Enter молчит; X (убрать объявление из реестра) работает — реестр читается.
+const unreadableRow = (source: string, name: string): PkgItem => ({
+  source, name, path: '/store/npm/node_modules/' + name,
+  version: null, description: null, extensions: [], skills: [], unreadable: true,
+});
+
+const tabUnreadable = (): AppState =>
+  ({ ...initialState(undefined, [unreadableRow('npm:demo', 'demo')]), tab: 'extensions' });
+
+test('Enter по строке «каталог не читается» — молчит: переустановка прав не чинит', () => {
+  const s = reducer(tabUnreadable(), 'enter', rc([], []));
+  assert.equal(s.ext, null, 'Enter не открыл ни переустановку, ни обновление');
+});
+
+test('X по строке «каталог не читается» — подтверждение удаления из реестра', () => {
+  const s = reducer(tabUnreadable(), 'x', rc([], []));
+  assert.equal(s.ext!.view, 'confirm-remove');
+  assert.equal(s.ext!.removing, 'npm:demo');
+});
+
 test('экран переустановки — процесс: Esc снимает команду, «⏳ N с» показывается', () => {
   assert.equal(busyProcessView({
     ...tabNoFiles(), ext: freshExt({ view: 'installing', installing: 'npm:pi-gone@1.2.3' }),

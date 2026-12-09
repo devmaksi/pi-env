@@ -447,6 +447,42 @@ test('сквозной: каталог хранилища без прав — в
   }
 });
 
+// Частичные права: `<store>/npm` не читается (chmod 000), реестр читается. Связь цела
+// (stat на последнем компоненте не требует прав на цель), а обход дерева падает в EACCES:
+// «нет файлов» было бы неправдой — файлы могут быть на месте, просто нечитаемы, а
+// переустановка прав не чинит. Строка говорит «каталог не читается», Enter молчит.
+// Под root права не работают — такой прогон там не выполняется.
+test('сквозной: нечитаемый каталог пакета — «каталог не читается» вместо «нет файлов», Enter не переустанавливает', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  const store = join(rt, '.store');
+  mkdirSync(join(store, 'npm', 'node_modules', 'pi-zentui'), { recursive: true });
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  writeFileSync(join(store, 'npm', 'node_modules', 'pi-zentui', 'package.json'),
+    JSON.stringify({ name: 'pi-zentui', version: '1.0.0' }));
+  symlinkSync(join(store, 'npm'), join(rt, 'e0', 'npm'), 'dir');
+  const storeNpm = join(store, 'npm');
+  try {
+    chmodSync(storeNpm, 0o000);
+    // tab → вкладка «Расширения» (строка 0 — пакет), Enter по ней — не должен запустить
+    // ни `pi install`, ни `pi update`: переустановка прав не чинит
+    const { painted, launches } = await driveAt(rt, ['tab', 'enter', 'ctrlc'], agent);
+    const frames = painted.join('\n');
+    assert.ok(frames.includes(t('ru', 'ext.store.unreadable.row')), frames.slice(-2500));
+    assert.ok(!frames.includes(t('ru', 'ext.store.nofiles.row')), frames.slice(-2500));
+    const storeCmds = launches.filter((l) => piLaunch(l) && (l.args[0] === 'install' || l.args[0] === 'update'));
+    assert.deepEqual(storeCmds, [], painted.join('\n').slice(-2000));
+  } finally {
+    // без восстановления прав очистка tmpDir (rmSync) не смогла бы войти в каталог
+    chmodSync(storeNpm, 0o755);
+  }
+});
+
 test('сквозной прогон: обновление пакета с вкладки идёт в каталог хранилища', async () => {
   const agent = agentWithPackage();
   // TAB — вкладка «Расширения», Enter по первой строке пакета → `pi update <source>`

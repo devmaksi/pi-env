@@ -293,6 +293,17 @@
   (`resolvePkgPath` для git всегда null — пометка была бы неправдой; локальный путь переустановить
   нечем) — см. идею про разрешение git-источников. Пустой каталог пакета без `package.json` в
   фикстурах = «нет файлов»: фикстура «установленного» пакета обязана писать `package.json`.
+  **Частичные права — отдельное состояние `PkgItem.unreadable`** (взаимоисключает `missing`):
+  `statSync` на ПОСЛЕДНЕМ компоненте пути не требует прав на цель, поэтому `chmod 000` на корень
+  `<store>/npm`, на `node_modules/`, на сам каталог пакета или на его манифест — не «нет файлов»
+  (файлы могут быть на месте, просто нечитаемы), а «каталог не читается»: отсутствие (`missing`)
+  обязано быть ДОКАЗАНО (ENOENT/ENOTDIR). Решение даёт `pkgPresence` (`src/catalog.ts`: stat каталога
+  + `accessSync(R_OK)` манифеста, errno через `isNoAccess` — экспортируется из `store.ts`). Кадр:
+  маркер `ext.store.unreadable.row`, инфо-панель `ext.store.unreadable` + путь, сводка
+  `ext.store.unreadable.summary` (сводка `nofiles` считает только настоящие `missing`); Enter по
+  такой строке МОЛЧИТ (`enterExtensions` в `src/state.ts`: ни обновления, ни переустановки — `pi
+  install` прав не чинит), вместо подсказки Enter — честная `ext.store.unreadable.hint`; `X` работает
+  (реестр читается, удаление объявления штатное), подсказка `ext.store.hint.remove`.
 - Пустой список вкладки различает причины по фактам хранилища, а НЕ по длине списка (`storeEmptyState`
   в `src/sections.ts`). Файл реестра — закрытое состояние `StoreRegistryFile` (`absent` / `present` /
   `broken`), его даёт `storeRegistryFileState` (`src/store.ts`). Двух значений мало: `statSync` идёт
@@ -303,7 +314,12 @@
   пуст» про него одинаково лгут, запись по такому пути не работает; отказ в доступе на пути хранилища
   (EACCES/EPERM — `chmod 000` на каталог) — `broken`: отсутствие обязано быть доказано, а при EACCES
   каталог может существовать и быть просто нечитаемым (`isNoAccess` различает коды, ENOENT/ENOTDIR
-  остаются как были); битое содержимое (`{ не json`) —
+  остаются как были); файл реестра БЕЗ ПРАВ НА ЧТЕНИЕ (chmod 000 на самом файле: stat на последнем
+  компоненте не требует прав на цель, поэтому existence-проверки мало) — тоже `broken`: `present`
+  означает именно ЧИТАЕМЫЙ файл (`accessSync(R_OK)` в `storeRegistryFileState`), а
+  `storeRegistryBrokenInfo` для такого случая даёт `unreadable: true` (тот же класс, что `pkgPresence`
+  в `catalog.ts`: «реестр пуст» про нечитаемый файл и «нет файлов» про нечитаемый каталог — одна ложь,
+  только в разных слоях); битое содержимое (`{ не json`) —
   `present`, это содержимое, а не отсутствие файла (его диагностика — отдельная задача, см. идею).
   Подключено — если окружение смотрит в общие пакетные корни (`usesPackageStore` — связь `linked`
   `npm`/`git`), ИЛИ связь битая (`hasBrokenRoot` — её чинит `R`), ИЛИ на месте ЧИТАЕМЫЙ реестр
@@ -822,8 +838,10 @@
 - `src/catalog.ts` — `loadCatalog` + `listProviders/listCustomTools/`
   `listPackages/listSkills` (`listSkills` уникализированы `uniqueName`) и
   `listRegistryPackages(storeDir)` (список вкладки «Расширения»: `listPackages` + строки с
-  `PkgItem.missing` для строковых объявлений реестра без файлов, `path` — относительно
-  хранилища; `git:`/`path:` и пустое имя пропускаются), `parseOutdated`, `parsePackageCatalog`/
+  `PkgItem.missing`/`PkgItem.unreadable` для строковых объявлений реестра без файлов — отсутствие
+  против нечитаемости решает errno-aware `pkgPresence` (`accessSync(R_OK)` манифеста + `isNoAccess`;
+  chmod 000 на корень/подкаталог/манифест — `unreadable`, «нет файлов» было бы неправдой), `path` —
+  относительно хранилища; `git:`/`path:` и пустое имя пропускаются), `parseOutdated`, `parsePackageCatalog`/
   `fetchPackageCatalog` (каталог pi.dev/packages: все страницы пагинации
   параллельно, `lastCatalogPage`, прогресс, дедупликация), `normalizePkgSource`,
   `filterPackages` (поиск по имени пакета) и `resolvePkgPath` (npm-объявление ищется в
@@ -890,9 +908,12 @@
   `off`/`linked`/`partial`/`broken`/`unreadable`), `storeRegistrySources`,
   `storeRegistryFileState`/`StoreRegistryFile` (файл реестра: `absent`/`present`/`broken` — висячая
   симлинк-ссылка и запись-не-файл неотличимы от «файла нет» по `statSync`; отказ в доступе EACCES/EPERM —
-  `broken` через `isNoAccess`: отсутствие обязано быть доказано) и `storeRegistryBrokenInfo`/
+  `broken` через `isNoAccess`: отсутствие обязано быть доказано; `present` требует ЧИТАЕМОСТИ —
+  `accessSync(R_OK)`, stat на последнем компоненте прав на файл не требует) и
+  `storeRegistryBrokenInfo`/
   `StoreRegistryBroken` (цель ссылки, можно ли восстановить реестр установкой: pi пишет по оборванной
-  ссылке только когда каталог цели на месте, и `unreadable` — путь не читается из-за прав), `snapshotStoreManifest`,
+  ссылке только когда каталог цели на месте, и `unreadable` — путь (каталог ИЛИ сам файл реестра) не
+  читается из-за прав), `snapshotStoreManifest`,
   `storeAgentKey(dir)` (ключ владельца снимка — каталог агента: `<basename>.h<хеш6 от пути>`;
   им оперируют `storeRootSnapshotName`, `storeRootConflicts`, `pruneRootSnapshots`,
   `prunePackageSnapshots`, `pruneAgentSnapshots`, `mergeRootContents`, скан и `pruneTrashSnapshots`),
@@ -1176,7 +1197,9 @@
   состояние файла реестра (`storeRegistryFileState`: нет файла — `absent`; пустой `packages`, битый
   JSON и рабочая ссылка — `present`; висячая ссылка, ссылка на каталог и каталог вместо файла —
   `broken`; chmod 000 на каталог хранилища — тоже `broken`, со скипом под root: права под root не
-  работают) и его деталей (`storeRegistryBrokenInfo`: ссылка в существующий каталог — `installRepairs`,
+  работают; chmod 000 на самом файле реестра — `broken` + `unreadable: true` в деталях, потому что
+  stat на последнем компоненте прав на файл не требует) и его деталей (`storeRegistryBrokenInfo`:
+  ссылка в существующий каталог — `installRepairs`,
   относительная цель развёрнута, ссылка в отсутствующий каталог, ссылка на каталог и путь, где
   родитель цели — обычный файл, — нет; каталог цели-сам-по-себе-симлинк — да, `stat` проходит цепочку;
   каталог без прав — `unreadable: true`),
@@ -1379,11 +1402,16 @@
   package.json `demo/` не входит и в npm-тарбелл не попадает. Пересъёмка меняет
   `docs/demo*.gif` — это артефакты, их коммитят.
 - Сбой fs ≠ отсутствие: любой предикат, превращающий сбой stat/lstat/existsSync в состояние, обязан
-  различать коды errno (`isNoAccess` в `src/store.ts`: EACCES/EPERM — путь не читается, ENOENT/ENOTDIR —
-  записи нет). `existsSync` гасит ЛЮБУЮ ошибку в «нет»: из-за этого chmod 000 на хранилище читался как
-  «отсутствует» (реестр — исправлено: `storeRegistryFileState`/`unreadable`) и как «битая связь»
-  (корни — исправлено: `unreadable` в `linkStateTo`, `R` права не чинит и не рапортует восстановление).
-  Тесты таких отказов — через chmod 000 со скипом под root (права под root не работают).
+  различать коды errno (`isNoAccess` в `src/store.ts`, экспортируется: EACCES/EPERM — путь не читается,
+  ENOENT/ENOTDIR — записи нет). `existsSync` гасит ЛЮБУЮ ошибку в «нет»: из-за этого chmod 000 на
+  хранилище читался как «отсутствует» (реестр — исправлено: `storeRegistryFileState`/`unreadable`) и как
+  «битая связь» (корни — исправлено: `unreadable` в `linkStateTo`, `R` права не чинит и не рапортует
+  восстановление). Граница: stat на ПОСЛЕДНЕМ компоненте пути не требует прав на цель — chmod 000 на
+  `<store>/npm` связь не ломает (`linked`), а вот обход дерева падает в EACCES, поэтому «нет файлов» и
+  «реестр пуст» про нечитаемое состояние было бы неправдой: отсутствие доказывается только ENOENT
+  (`pkgPresence` в `catalog.ts`, `accessSync(R_OK)` в `storeRegistryFileState`), а EACCES — отдельное
+  состояние нечитаемости. Тесты таких отказов — через chmod 000 со скипом под root (права под root не
+  работают).
 - Хранилище моделей: симлинкуется только `models.json` (`models-store.json` и `auth.json`
   остаются в окружении — pi персонализирует их по auth-данным, общий файл смешал бы каталоги).
   Состояния связи — `off`/`linked`/`broken`: обычный файл, заменивший симлинк, неотличим от
@@ -1869,6 +1897,26 @@
   под root — права под root не работают), кадры в `render-ext.test.ts` (оба края: с связи и без);
   мутации «убрать ветку EACCES», «убрать возврат `unreadable`» и «`isNoAccess` всегда true» роняют
   свои тесты.
+- Готов: частичные права на корни хранилища перестали врать вкладке «Расширения» (follow-up карточки
+  про `linkStateTo`): stat на ПОСЛЕДНЕМ компоненте не требует прав на цель, поэтому `chmod 000` на
+  `<store>/npm`, `node_modules/`, каталог пакета или манифест — не «нет файлов» (файлы могут быть на
+  месте), а отдельное состояние `PkgItem.unreadable` (`pkgPresence` в `src/catalog.ts`: errno через
+  экспортированный `isNoAccess`): маркер `ext.store.unreadable.row`, инфо-панель + путь, сводка
+  `ext.store.unreadable.summary` (сводка `nofiles` — только доказанное отсутствие), Enter молчит
+  (`enterExtensions`: переустановка прав не чинит), вместо подсказки Enter — честная
+  `ext.store.unreadable.hint`; `X` работает (реестр читается). Связь при этом остаётся `linked` — связь
+  цела, права проблема содержимого. Реестр без прав на чтение (`chmod 000` на самом файле) — теперь
+  `broken` + `unreadable: true` (`accessSync(R_OK)` в `storeRegistryFileState`): вкладка говорит
+  «Реестр хранилища не читается», разрывы реестра не публикуются (существующее правило `broken`), а
+  `readMissingPackages` (`src/environments.ts`) не объявляет пакеты окружения пропавшими — отсутствие
+  в реестре доказывается только читаемым реестром (читаемый пустой реестр — по-прежнему настоящий
+  разрыв, его лечит `S`). Тесты: chmod 000 со скипом под root в `catalog.test.ts` (корень,
+  `node_modules`, каталог пакета, манифест + контроль до/после), `store.test.ts` (файл реестра без
+  прав), `environments.test.ts` (unreadable-реестр не доказывает отсутствие), `render-ext.test.ts`
+  (кадр + инвариант ширины), `state-ext.test.ts` (Enter молчит, X работает), сквозной в
+  `app-store.test.ts` (кадр + ноль pi-команд); мутации «pkgPresence всегда missing», «present без
+  проверки читаемости», «убрать guard missingPackages», «Enter по unreadable переустанавливает» и
+  «маркер unreadable = нет файлов» убийственные.
 - Готов: строки «Промпты» и «Темы» формы — для связанных корней; пиккер — предметы общего каталога
   (`artifactItems`), предзаполнение — по записям `settings.prompts/themes` (`itemEnabled`), отметка —
   предмет виден, снятие — `-prompts/<имя>` / `-themes/<имя>` (`compositionOf` + `outsideEntries`),

@@ -830,6 +830,53 @@ test('объявление без файлов: путь в хранилище �
   }
 });
 
+// ─── объявление реестра с нечитаемым каталогом пакета (EACCES/EPERM) ──────
+
+// «Нет файлов» было бы неправдой: каталог существует, его просто не прочесть. Строка, текст,
+// путь и сводка говорят о правах честно; переустановка не предлагается — Enter на такой
+// строке молчит (подсказка объясняет причину вместо несуществующего действия).
+const unreadable = (source: string, name: string): PkgItem => ({
+  source, name, path: '/store/npm/node_modules/' + name,
+  version: null, description: null, extensions: [], skills: [], unreadable: true,
+});
+
+test('объявление с нечитаемым каталогом: «каталог не читается» вместо «нет файлов», без переустановки', () => {
+  const envs = [env('dev-supo', ['npm:demo'])];
+  const state: AppState = { ...st, storePackages: [unreadable('npm:demo', 'demo')] };
+  const s = render({ state, envs, width: 120, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.unreadable.row')), s);
+  // отсутствие не доказано: пометка и сводка «нет файлов» были бы неправдой
+  assert.ok(!s.includes(t('ru', 'ext.store.nofiles.row')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.nofiles.summary', { n: 1 })), s);
+  // счётчик окружений остаётся: объявления окружений настоящие, не читается только каталог
+  assert.ok(s.includes(t('ru', 'ext.store.usage', { n: 1 })), s);
+  assert.ok(s.includes(t('ru', 'ext.store.unreadable')), s);
+  assert.ok(s.includes('/store/npm/node_modules/demo'), s);
+  // переустановка прав не чинит: ни подсказки Enter-переустановки, ни обещания «обновить пакет»
+  assert.ok(!s.includes(t('ru', 'ext.store.nofiles.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.enter')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.unreadable.hint')), s);
+  // X (убрать объявление из реестра) работает и здесь: реестр читается, удаление — штатное
+  assert.ok(s.includes(t('ru', 'ext.store.hint.remove')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.unreadable.summary', { n: 1 })), s);
+});
+
+// Строка с «⚠ каталог не читается» обязана оставаться ровно leftWidth: построчный дифф на этом живёт.
+test('кадр с нечитаемым каталогом: ровно height строк фиксированной ширины', () => {
+  const envs = [env('dev-supo', ['npm:demo'])];
+  const state: AppState = { ...st, storePackages: [unreadable('npm:demo', 'demo'), pkg('pi-zentui')] };
+  for (const width of [40, 62, 90]) {
+    const s = render({ state, envs, width, height: 20, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 20, `width=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+  }
+});
+
 // ─── одна команда «Убрать осиротевшие пакеты (N)» ────────────────────
 
 // Пометка появилась, а чистка осталась ручной: N осиротевших — N циклов `X`. Строка под

@@ -508,6 +508,10 @@ function enterExtensions(state: AppState): AppState {
   const n = pkgs.length;
   if (state.selected < n) {
     const p = pkgs[state.selected];
+    // Каталог пакета не читается (права): ни обновлять, ни переустанавливать нечего — файлы
+    // могут быть на месте, а `pi install` прав не чинит; Enter молчит (подсказка кадра
+    // говорит о причине вместо несуществующего действия)
+    if (p.unreadable === true) return state;
     // Файлов пакета в хранилище нет — «обновлять» нечего: Enter переустанавливает объявление
     // целиком (`pi install <source>`), потому что `pi update` закреплённые версии не трогает.
     if (p.missing === true) return { ...state, ext: freshExt({ view: 'installing', installing: p.source }) };

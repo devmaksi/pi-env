@@ -4,7 +4,7 @@
  * слой эффектов (`run-side.ts`) только вызывает и убирает копии в корзину.
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { t } from './i18n.js';
 import { copyRecursive } from './fscopy.js';
@@ -591,15 +591,21 @@ export function mergeRootContents(
  * (его диагностика — отдельная задача).
  * Каталог (или любая другая запись-не-файл) на этом пути — тоже `broken`, а не `absent`:
  * «реестра нет» про каталог было бы неправдой так же, как «реестр пуст».
- * Отказ в доступе (EACCES/EPERM на пути хранилища) — это тоже не `absent`: каталог может
- * существовать и быть просто нечитаемым, и «отсутствует» скрыло бы настоящую причину.
+ * Отказ в доступе (EACCES/EPERM на пути хранилища ИЛИ на самом файле реестра) — это тоже не
+ * `absent`: запись может существовать и быть просто нечитаемой, и «отсутствует» скрыло бы
+ * настоящую причину. `present` означает именно ЧИТАЕМЫЙ файл: `statSync` на последнем
+ * компоненте пути не требует прав на запись/чтение цели, поэтому existence-проверка сама по
+ * себе читаемость не доказывает (chmod 000 на `<store>/settings.json` — это `broken`, а не
+ * `present`: «реестр пуст» про нечитаемый файл было бы неправдой).
  */
 export type StoreRegistryFile = 'absent' | 'present' | 'broken';
 
 /** Отказ в доступе к пути (EACCES/EPERM): запись может существовать, но не читается.
  * ENOENT/ENOTDIR — отсутствие записи, это — нечитаемость: различать обязано всё, что
- * превращает сбой stat/lstat в состояние (иначе chmod 000 на хранилище выглядело бы как «нет»). */
-function isNoAccess(err: unknown): boolean {
+ * превращает сбой stat/lstat в состояние (иначе chmod 000 на хранилище выглядело бы как «нет»).
+ * Экспортируется: тем же различием обязано пользоваться всё, что обходит дерево хранилища
+ * (`pkgPresence` в `catalog.ts` — «нет файлов» против «каталог не читается»). */
+export function isNoAccess(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   return code === 'EACCES' || code === 'EPERM';
 }
@@ -608,9 +614,14 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
   const file = storeSettingsFile(storeDir);
   try {
     // не-файл на пути реестра: запись по этому пути не работает, то есть реестр не читается
-    return statSync(file).isFile() ? 'present' : 'broken';
+    if (!statSync(file).isFile()) return 'broken';
+    // `present` — файл на месте И читается: stat на последнем компоненте не требует прав на
+    // файл, поэтому existence-проверки мало; chmod 000 на самом реестре — это нечитаемость,
+    // а не «реестр пуст» (тот же класс, что `pkgPresence` в `catalog.ts`)
+    accessSync(file, constants.R_OK);
+    return 'present';
   } catch (err) {
-    // нет прав на путь хранилища: это нечитаемый реестр, а не отсутствующий
+    // нет прав на путь хранилища или на сам файл реестра: это нечитаемый реестр, а не отсутствующий
     if (isNoAccess(err)) return 'broken';
     /* цели нет: либо висячая ссылка, либо записи нет вовсе */
   }
@@ -637,10 +648,11 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * «цели нет» бывает и когда путь негде создать: родителя обязательно проверяет `isDirectory`,
  * иначе обещание установки оказалось бы данным там, где запись невозможна.
  *
- * `unreadable` — путь хранилища не читается (EACCES/EPERM: нет прав на каталог): ни ссылку,
- * ни запись проверить нельзя, и это факт о самом пути, независимый от связи окружений —
- * вкладка обязана показать его и когда хранилище «не подключено» (иначе «не подключено» и
- * совет включить скрыли бы настоящую причину: каталог есть, его просто не прочесть).
+ * `unreadable` — путь хранилища или сам файл реестра не читается (EACCES/EPERM: нет прав на
+ * каталог либо на запись): ни ссылку, ни содержимое проверить нельзя, и это факт о самом пути,
+ * независимый от связи окружений — вкладка обязана показать его и когда хранилище «не
+ * подключено» (иначе «не подключено» и совет включить скрыли бы настоящую причину: каталог
+ * есть, его просто не прочесть).
  */
 export type StoreRegistryBroken = { target: string | null; installRepairs: boolean; unreadable: boolean };
 
@@ -672,7 +684,20 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
     if (isNoAccess(err)) return { target: null, installRepairs: false, unreadable: true };
     /* записи нет */
   }
-  if (link === null) return { target: null, installRepairs: false, unreadable: false };
+  if (link === null) {
+    // записи нет вовсе — нет и цели; файл на месте, но не читается (lstat проходит, чтение —
+    // нет: stat на последнем компоненте не требует прав на цель) — это нечитаемость пути, тот
+    // же класс, что chmod 000 на каталог хранилища: подсказка обязана вести к восстановлению
+    // доступа, а не к «цели нет»
+    try {
+      accessSync(file, constants.R_OK);
+      return { target: null, installRepairs: false, unreadable: false };
+    } catch (err) {
+      if (isNoAccess(err)) return { target: null, installRepairs: false, unreadable: true };
+      /* запись пропала между проверками — самая осторожная ветка */
+    }
+    return { target: null, installRepairs: false, unreadable: false };
+  }
   const target = isAbsolute(link) ? link : resolve(dirname(file), link);
   // цель уже есть (в том числе каталог) → запись по пути не выйдет; каталог цели отсутствует →
   // pi молчит и ничего не пишет; обычный файл на месте каталога цели — то же самое (ENOTDIR)

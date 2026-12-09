@@ -2,8 +2,8 @@ import { existsSync, readdirSync, type Dirent } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { readJsonFileDetailed, readMcpServersDetailed } from './mcp.js';
 import {
-  ARTIFACT_ROOTS, modelsLinkState, pkgIdentity, rootLinkState, storeModelsFile, storeRegistrySources,
-  storeAgentKey, storeRootConflicts, STORE_ROOTS, type ArtifactRoot, type ModelsLink, type StoreRoot,
+  ARTIFACT_ROOTS, modelsLinkState, pkgIdentity, rootLinkState, storeModelsFile, storeRegistryBrokenInfo,
+  storeRegistrySources, storeAgentKey, storeRootConflicts, STORE_ROOTS, type ArtifactRoot, type ModelsLink, type StoreRoot,
 } from './store.js';
 
 export interface EnvDetails {
@@ -157,6 +157,10 @@ function readRootLinks(dir: string, storeDir: string | null): Record<StoreRoot, 
 function readMissingPackages(dir: string, storeDir: string | null, packages: string[]): string[] {
   if (storeDir === null || packages.length === 0) return [];
   if (rootLinkState(dir, storeDir, 'npm') !== 'linked') return [];
+  // «нет в реестре» доказывается только читаемым реестром: файл существует, но не читается
+  // (EACCES/EPERM) — список объявлений пуст не потому, что реестра нет, а потому, что его не
+  // прочесть, и каждый пакет окружения выглядел бы пропавшим (⚠) ложно
+  if (storeRegistryBrokenInfo(storeDir).unreadable === true) return [];
   const registered = new Set(storeRegistrySources(storeDir).map(pkgIdentity));
   return packages.map(pkgIdentity).filter((identity) => !registered.has(identity));
 }
