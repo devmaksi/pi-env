@@ -10,7 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from demo.ptycast import (AGG_URL, TAIL_LIMIT, Step, agg_ready, ensure_agg,
+from demo.ptycast import (AGG_MIN_SIZE, AGG_URL, TAIL_LIMIT, Step,
+                          agg_binary_ok, agg_ready, ensure_agg,
                           record, record_ctrlc, record_hangup, render_agg,
                           write_cast)
 
@@ -28,9 +29,9 @@ AGG = REPO / "demo" / "bin" / "agg"
 FONT_DIR = Path.home() / ".local" / "share" / "fonts" / "NerdFonts"
 FONT_FAMILY = "JetBrainsMono Nerd Font"
 
-# «Годный» agg для предикатных тестов: ELF-магия (agg_binary_ok), сам файл
-# никто не запускает — предикат читает только первые байты.
-FAKE_ELF = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 60
+# «Годный» agg для предикатных тестов: ELF-магия и размер не ниже минимума
+# (agg_binary_ok читает первые байты и размер), сам файл никто не запускает.
+FAKE_ELF = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * (AGG_MIN_SIZE - 8)
 
 
 class CastWriterTest(unittest.TestCase):
@@ -165,6 +166,12 @@ class AggReadyTest(unittest.TestCase):
             agg.chmod(0o755)
             self.assertFalse(agg_ready(agg, fonts))
 
+            # обрыв скачивания: ELF-магия ЦЕЛА (голова), но файл короче
+            # минимума — гард обязан отказать по размеру
+            agg.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * (AGG_MIN_SIZE - 8 - 1))
+            agg.chmod(0o755)
+            self.assertFalse(agg_ready(agg, fonts))
+
             # исполняемый agg, но identify не в PATH
             agg.write_bytes(FAKE_ELF)
             agg.chmod(0o755)
@@ -186,14 +193,33 @@ class AggReadyTest(unittest.TestCase):
             self.assertFalse(agg_ready(agg, tmp / "no-such-fonts"))
 
 
+class AggBinarySizeTest(unittest.TestCase):
+    """Минимальный размер как второй признак целости: частичный файл с целой
+    ELF-магией (голова — не самая длинная часть) гард обязан отбраковать,
+    иначе render_agg падал бы на нём, а ensure_agg не перекачал.
+    """
+
+    def test_truncated_elf_with_intact_magic_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            agg = Path(d) / "agg"
+            # байт ниже минимума: магия цела, хвост оборван
+            agg.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * (AGG_MIN_SIZE - 8 - 1))
+            agg.chmod(0o755)
+            self.assertFalse(agg_binary_ok(agg))
+            # ровно минимум: годен — порог отсекает частичные файлы, а не годный бинарник
+            agg.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * (AGG_MIN_SIZE - 8))
+            self.assertTrue(agg_binary_ok(agg))
+
+
 class EnsureAggTest(unittest.TestCase):
     """ensure_agg перекачивает негодный бинарник, а не доверяет exists().
 
-    Обрыв скачивания оставляет 0-байтовый или неисполняемый файл: прежняя
-    проверка `dest.exists()` отдавала его рендеру, и следующий прогон падал
-    на subprocess вместо перекачки. Результат скачивания не доверям молча:
-    200-ответ с не-ELF содержимым (прокси, зеркало, captive portal) отклоняется
-    RuntimeError'ом с диагностикой, а негодный файл перекачивается заново
+    Обрыв скачивания оставляет 0-байтовый, неисполняемый или частичный файл
+    с целой ELF-магией: прежняя проверка `dest.exists()` отдавала его рендеру,
+    и следующий прогон падал на subprocess вместо перекачки. Результат
+    скачивания не доверям молча: 200-ответ с не-ELF содержимым (прокси,
+    зеркало, captive portal) и оборванное тело отклоняются RuntimeError'ом
+    с честной диагностикой, а негодный файл перекачивается заново
     на следующем прогоне.
     """
 
@@ -236,6 +262,22 @@ class EnsureAggTest(unittest.TestCase):
                     self.assertEqual(calls, [AGG_URL])
                     self.assertEqual(dest.read_bytes(), FAKE_ELF)
 
+    def test_truncated_elf_on_disk_is_removed_and_redownloaded(self):
+        # обрыв скачивания с ЦЕЛОЙ ELF-магией (голова не самая длинная часть):
+        # тот же предикат, что у гарда рендера, поэтому ensure_agg перекачивает
+        # частичный файл, а не отдаёт его render_agg
+        truncated = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * (AGG_MIN_SIZE - 8 - 1)
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "agg"
+            dest.write_bytes(truncated)
+            dest.chmod(0o755)
+            with self._patched_download(calls, payload=FAKE_ELF):
+                got = ensure_agg(dest)
+            self.assertEqual(got, dest)
+            self.assertEqual(calls, [AGG_URL])
+            self.assertEqual(dest.read_bytes(), FAKE_ELF)
+
     def test_non_elf_download_raises_with_diagnostic(self):
         # 200-ответ с HTML-страницей (корпоративный прокси, captive portal,
         # зеркало): urlretrieve бросает исключение только на HTTP-ошибке
@@ -253,6 +295,25 @@ class EnsureAggTest(unittest.TestCase):
             self.assertIn(AGG_URL, message)
             self.assertIn(str(len(html)), message)
             self.assertIn(repr(html[:16]), message)
+
+    def test_truncated_download_raises_with_diagnostic(self):
+        # 200-ответ, оборвавшийся посреди тела (прокси оборвал соединение):
+        # магия цела, файл короче минимума — диагностика обязана говорить
+        # «обрыв скачивания», а не «не-бинарный ответ» (тот был бы ложным
+        # рапортом: ответ как раз бинарный)
+        truncated = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * (AGG_MIN_SIZE - 8 - 1)
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "bin" / "agg"
+            with self._patched_download(calls, payload=truncated):
+                with self.assertRaises(RuntimeError) as ctx:
+                    ensure_agg(dest)
+            self.assertEqual(calls, [AGG_URL])
+            message = str(ctx.exception)
+            self.assertIn(AGG_URL, message)
+            self.assertIn(str(len(truncated)), message)
+            self.assertIn("оборванное", message)
+            self.assertNotIn("не-бинарный ответ", message)
 
     def test_rejected_download_is_retried_on_the_next_run(self):
         # отказ не тупик: негодный файл остаётся на диске, но следующий
