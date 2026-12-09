@@ -8,7 +8,7 @@ import {
   type CreateState, type CreateView,
 } from './state-form.js';
 import { hotkey } from './keys.js';
-import { isResultAction, type Action } from './state.js';
+import { isResultAction, pageJump, type Action } from './state.js';
 
 type ViewHandler = (c: CreateState, action: Action, catalog: Catalog, envNames: string[], language: string) => CreateState | null;
 
@@ -111,6 +111,10 @@ const viewModelList: ViewHandler = (c, action) => {
     const delta = action === 'up' ? -1 : 1;
     return { ...c, cursor: (c.cursor + delta + rows.length) % rows.length };
   }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(c.cursor, rows.length, action);
+    return jump === null ? c : { ...c, cursor: jump };
+  }
   if (action === 'esc') return { ...c, view: 'form', cursor: ROW_MODELS };
   if (action === 'enter' || action === 'space') {
     const row = rows[c.cursor];
@@ -186,6 +190,10 @@ function viewMcp(c: CreateState, action: Action, catalog: Catalog): CreateState 
   const names = c.mode === 'edit' ? mcpListNames(c.envMcp, catalog.mcp) : catalog.mcp.map((s) => s.name);
   const inEnv = (n: string) => c.envMcp.some((s) => s.name === n);
   const total = c.mode === 'edit' ? names.length + 1 : names.length;
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(c.cursor, total, action);
+    return jump === null ? c : { ...c, cursor: jump };
+  }
   if (action === 'up' || action === 'down') {
     if (total === 0) return c;
     const delta = action === 'up' ? -1 : 1;

@@ -454,3 +454,41 @@ test('каталог: байты CSI не попадают в строку по�
   for (const k of junkKeys()) s = reducer(s, k, rc());
   assert.equal(s.ext!.query, 'пак', 'в запрос поиска попали байты escape-последовательности');
 });
+
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: поиск — поле БЕЗ
+// каретки: Backspace стирает «перед кареткой» = конец строки, поэтому Delete/Home/End запрос
+// не меняют (граница закреплена; пятое поле карточки).
+test('каталог: Delete/Home/End не меняют запрос (в поле поиска нет каретки)', () => {
+  let s = reducer({ ...tab(), selected: 2 }, 'enter', rc());
+  s = { ...s, ext: { ...s.ext!, catalogStatus: 'ready', catalog: [{ name: 'пакет', types: [], downloads: 0, description: null, author: null }] } };
+  for (const ch of 'пак') s = reducer(s, ch, rc());
+  for (const k of ['delete', 'home', 'end']) s = reducer(s, k, rc());
+  assert.equal(s.ext!.query, 'пак');
+});
+
+// PgUp/PgDn пикера каталога: страница по пакетам (PAGE_SIZE), зажим по границам, не круг
+// (у стрелок пикера круг — у страницы зажим, как у списков вкладок).
+test('пикер каталога: PgUp/PgDn шагают пакетами страницей с зажимом', () => {
+  const items = Array.from({ length: 12 }, (_, i) => ({ name: `p${i}`, types: [], downloads: 0, description: null, author: null }));
+  let s = reducer({ ...tab(), selected: 2 }, 'enter', rc());
+  s = { ...s, ext: { ...s.ext!, catalogStatus: 'ready', catalog: items } };
+  s = reducer(s, 'pagedown', rc());
+  assert.equal(s.ext!.cursor, 10, 'шаг — PAGE_SIZE строк');
+  s = reducer(s, 'pagedown', rc());
+  assert.equal(s.ext!.cursor, 11, 'низ границы — зажим, не круг');
+  s = reducer(s, 'pageup', rc());
+  assert.equal(s.ext!.cursor, 1, 'верх от 11 — зажим, не 0');
+});
+
+// PgUp/PgDn суб-экрана выбора источника: курсор шагает по уникальным источникам группы
+// (фикстура: 4 объявления — 2 варианта), подтверждение снимается — оно относится к выбору.
+test('суб-экран resolve: PgUp/PgDn ходят по источникам и снимают подтверждение', () => {
+  let s = openResolve(); // курсор 1 из 2 источников
+  s = reducer(s, 'enter', rc());
+  assert.equal(s.ext!.confirm, true, 'первый Enter — подтверждение');
+  s = reducer(s, 'pageup', rc());
+  assert.equal(s.ext!.cursor, 0, 'верх границы — зажим, не круг');
+  assert.equal(s.ext!.confirm, false, 'подтверждение снято выбором другого источника');
+  s = reducer(s, 'pagedown', rc());
+  assert.equal(s.ext!.cursor, 1);
+});

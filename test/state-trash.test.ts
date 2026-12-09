@@ -144,3 +144,13 @@ test('trashMachine: регистр X не значим — x и X дают од�
   assert.equal(up.trash!.confirm, 'e9@3000');
   assert.deepEqual(up, low);
 });
+
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: PgUp/PgDn корзины —
+// шаг страницы с зажимом по границам (записей 3 — страница не помещается, граница — конец списка;
+// у ↑↓ корзины круга нет, у страницы — зажим в обе стороны).
+test('корзина: PgUp/PgDn шагают записями с зажимом по границам', () => {
+  const down = reducer(open(), 'pagedown', ctx());
+  assert.equal(down.trash!.cursor, 2, 'низ границы — зажим, не круг');
+  const up = reducer(open({ trash: { ...freshTrash(), cursor: 2 } }), 'pageup', ctx());
+  assert.equal(up.trash!.cursor, 0, 'верх границы — зажим');
+});

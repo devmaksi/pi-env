@@ -267,6 +267,9 @@ test('суб-экран клонирования: ↑↓ и Tab не созда�
 // Карточка «Unhandled escape sequences inject junk characters into text fields»: после `ESC [`
 // разбирались только стрелки, поэтому Delete вставлял в имя `~`, Shift+Right — `;`, `5`, `C`,
 // а отказ `validateName` на Enter выглядел неправдой (откуда мусор — непонятно).
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: из именованных
+// действий Home/End теперь двигают каретку, Delete стирает символ после неё — значение поля
+// от них не меняется, и это свойство тест ниже закрепляет (значение, а не каретка).
 test('имя копии: байты CSI не попадают в значение (цепочка parseKeys → reducer)', () => {
   let s = open({ name: 'prod', caret: 4 });
   const keys = junkKeys();
@@ -274,4 +277,37 @@ test('имя копии: байты CSI не попадают в значени�
   for (const k of keys) s = reducer(s, k, ctx);
   assert.equal(s.clone!.name, 'prod', 'в имя копии попали байты escape-последовательности');
   assert.equal(s.clone!.caret, 4, 'каретка уехала без клавиши');
+});
+
+// Привязка клавиш той же карточки: Home/End — каретка к краю значения, Delete — стереть
+// кодовую точку после каретки. Мутация «Delete == Backspace» роняет тест: при каретке 0
+// Backspace не стирает ничего, и имя осталось бы 'abc'.
+test('имя копии: Home/End двигают каретку, Delete стирает символ после каретки', () => {
+  let s = open({ name: 'abc', caret: 1 });
+  s = reducer(s, 'home', ctx);
+  assert.equal(s.clone!.caret, 0);
+  s = reducer(s, 'end', ctx);
+  assert.equal(s.clone!.caret, 3);
+  s = reducer(s, 'home', ctx);
+  s = reducer(s, 'delete', ctx);
+  assert.equal(s.clone!.name, 'bc', 'Delete стёр символ до каретки — это Backspace');
+  assert.equal(s.clone!.caret, 0, 'каретка Delete остаётся на месте');
+});
+
+test('имя копии: Delete в конце строки и на пустом значении — ничего', () => {
+  const atEnd = reducer(open({ name: 'abc', caret: 3 }), 'delete', ctx);
+  assert.equal(atEnd.clone!.name, 'abc');
+  const empty = reducer(open({ name: '', caret: 0 }), 'delete', ctx);
+  assert.equal(empty.clone!.name, '');
+  assert.equal(empty.clone!.caret, 0);
+});
+
+test('имя копии: Delete стирает эмодзи после каретки целиком, пара целая', () => {
+  let s = reducer(open({ name: '', caret: 0 }), '😀', ctx); // '😀', каретка 2
+  s = reducer(s, 'a', ctx); // '😀a', каретка 3
+  s = reducer(s, 'home', ctx);
+  s = reducer(s, 'delete', ctx);
+  assert.equal(s.clone!.name, 'a', 'пара суррогатов стёрта не целиком');
+  assert.equal(s.clone!.caret, 0);
+  assert.ok(s.clone!.name.isWellFormed());
 });

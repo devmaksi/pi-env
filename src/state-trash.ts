@@ -1,5 +1,5 @@
 import { hotkey } from './keys.js';
-import type { AppState, Action, ReducerCtx } from './state.js';
+import { pageJump, type AppState, type Action, type ReducerCtx } from './state.js';
 
 /** Невыполненное действие хука: восстановить запись или удалить её совсем. */
 export interface TrashPending {
@@ -41,6 +41,10 @@ export function trashMachine(state: AppState, action: Action, ctx: ReducerCtx): 
   if (action === 'up' || action === 'down') {
     const cursor = clampCursor(trash.cursor + (action === 'up' ? -1 : 1), list.length);
     return cursor === trash.cursor ? state : { ...state, trash: { ...trash, cursor } };
+  }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(trash.cursor, list.length, action);
+    return jump === null || jump === trash.cursor ? state : { ...state, trash: { ...trash, cursor: jump } };
   }
   if (action === 'esc') {
     return trash.confirm === null

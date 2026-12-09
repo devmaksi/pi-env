@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { backspaceBefore, caretNext, caretPrev, charCount, clampCaret } from '../src/text.js';
+import { backspaceBefore, caretNext, caretPrev, charCount, clampCaret, deleteAfter } from '../src/text.js';
 
 // Карточка «Текстовые поля молча игнорируют не-ASCII ввод», находка 1 ревью:
 // каретка и удаление обязаны идти по кодовым точкам, иначе Backspace оставляет
@@ -67,6 +67,32 @@ test('backspaceBefore: после удаления строка и остато�
   const s = 'a' + EMOJI + 'b' + EMOJI;
   for (let c = 0; c <= s.length; c++) {
     const cut = backspaceBefore(s, c);
+    assert.ok(cut.text.isWellFormed(), `каретка ${c}: в остатке одиночный суррогат`);
+    assert.ok(cut.caret >= 0 && cut.caret <= cut.text.length, `каретка ${c} → ${cut.caret} вне строки`);
+    assert.ok(clampCaret(cut.text, cut.caret) === cut.caret, `каретка ${cut.caret} внутри пары`);
+  }
+});
+
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: Delete — симметрия
+// Backspace, но стирает кодовую точку ПОСЛЕ каретки. Мутация «Delete == Backspace» обязана
+// ронять этот тест: `bc` и `ac` при разных каретках — разные результаты.
+test('deleteAfter: стирает кодовую точку после каретки целиком', () => {
+  assert.deepEqual(deleteAfter('', 0), { text: '', caret: 0 });
+  assert.deepEqual(deleteAfter('abc', 3), { text: 'abc', caret: 3 }, 'конец строки — стирать нечего');
+  assert.deepEqual(deleteAfter('abc', 0), { text: 'bc', caret: 0 });
+  assert.deepEqual(deleteAfter('abc', 1), { text: 'ac', caret: 1 },
+    'стирается символ ПОСЛЕ каретки (Backspace стёр бы до неё)');
+  assert.deepEqual(deleteAfter(EMOJI, 0), { text: '', caret: 0 }, 'эмодзи стирается целиком');
+  assert.deepEqual(deleteAfter('a' + EMOJI + 'b', 1), { text: 'ab', caret: 1 }, 'пара справа от каретки — целиком');
+  assert.deepEqual(deleteAfter(EMOJI + 'a', 0), { text: 'a', caret: 0 });
+  // каретка внутри пары: clampCaret садит её к левому краю, дальше стирается пара
+  assert.deepEqual(deleteAfter(EMOJI + 'x', 1), { text: 'x', caret: 0 });
+});
+
+test('deleteAfter: после удаления строка и каретка корректны по суррогатам', () => {
+  const s = 'a' + EMOJI + 'b' + EMOJI;
+  for (let c = 0; c <= s.length; c++) {
+    const cut = deleteAfter(s, c);
     assert.ok(cut.text.isWellFormed(), `каретка ${c}: в остатке одиночный суррогат`);
     assert.ok(cut.caret >= 0 && cut.caret <= cut.text.length, `каретка ${c} → ${cut.caret} вне строки`);
     assert.ok(clampCaret(cut.text, cut.caret) === cut.caret, `каретка ${cut.caret} внутри пары`);

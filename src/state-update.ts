@@ -3,7 +3,7 @@
 import { hotkey } from './keys.js';
 import { updateCommands, type ChangelogRow } from './selfupdate.js';
 import type { SelfUpdate } from './selfupdate-net.js';
-import type { Action, AppState, Tab } from './state.js';
+import { pageJump, type Action, type AppState, type Tab } from './state.js';
 
 export type UpdateCheck = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -59,6 +59,10 @@ export function updateMachine(state: AppState, action: Action): AppState | null 
     const len = updateListLength(state);
     const cursor = Math.min(len - 1, Math.max(0, ui.cursor + (action === 'up' ? -1 : 1)));
     return cursor === ui.cursor ? state : { ...state, updateUi: { ...ui, cursor } };
+  }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(ui.cursor, updateListLength(state), action);
+    return jump === null || jump === ui.cursor ? state : { ...state, updateUi: { ...ui, cursor: jump } };
   }
   if (action === 'enter') return { ...state, updateUi: { ...ui, copyRequest: selectedCommand(state) } };
   if (hotkey(action, 'r')) return onRefreshUpdate(state);

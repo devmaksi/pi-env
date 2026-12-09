@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import {
   initialState, reducer, listLength, makeCtx, realNamesOf, emptyCatalog, freshCreate, freshExt, freshMcpTab, freshClone, busyProcessView,
-  SETTINGS_COUNT, LANGUAGE_ROW, MAX_NAME, type AppState, type ReducerCtx, type Catalog, type CatalogPkg, type ExtState } from '../src/state.js';
+  SETTINGS_COUNT, LANGUAGE_ROW, MAX_NAME, PAGE_SIZE, pageJump,
+  type AppState, type ReducerCtx, type Catalog, type CatalogPkg, type ExtState, type Tab } from '../src/state.js';
 import { t } from '../src/i18n.js';
 import { ROW_ACTION, ROW_DELETE } from '../src/state.js';
 
@@ -577,4 +578,49 @@ test('регистр не значим: R и r на «Окружениях» и 
       assert.deepEqual(reducer(s, k, rc(envs(2))), s, `${tab} ${k}`);
     }
   }
+});
+
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: шаг страницы —
+// чистая pageJump. Высоту кадра слой состояния не знает (окно списка считает `scrollTop`
+// в `src/render.ts` по курсору), поэтому страница фиксирована — та же идея, что у стрелок:
+// одно нажатие — одна строка, одно нажатие — одна страница.
+test('pageJump: шаг страницы с зажимом по границам, не по кругу', () => {
+  assert.equal(pageJump(0, 25, 'pagedown'), 10);
+  assert.equal(pageJump(24, 25, 'pagedown'), 24, 'низ границы — зажим, а не верх');
+  assert.equal(pageJump(12, 25, 'pageup'), 2);
+  assert.equal(pageJump(3, 25, 'pageup'), 0, 'верх границы — зажим');
+  assert.equal(pageJump(5, 0, 'pagedown'), null, 'пустой список — ничего');
+  assert.equal(pageJump(5, 3, 'up'), null, 'не клавиша страницы — ничего');
+});
+
+test('PgUp/PgDn на вкладке — список шагает страницей с зажимом по границам', () => {
+  // envs: 15 envNames → список 17 строк (окружения + «Создать» + «Корзина»)
+  let s: AppState = { ...initialState(emptyCatalog()), selected: 0 };
+  s = reducer(s, 'pagedown', rc(envs(15)));
+  assert.equal(s.selected, PAGE_SIZE);
+  s = reducer(s, 'pagedown', rc(envs(15)));
+  assert.equal(s.selected, 16, 'низ границы — зажим, не круг');
+  s = reducer(s, 'pageup', rc(envs(15)));
+  assert.equal(s.selected, 6);
+});
+
+test('PgUp/PgDn на экранах подтверждения — скрытый курсор списка не двигается', () => {
+  // extMachine/mcpMachine страницу своего подтверждения не обрабатывают (экран понимает
+  // только Enter/Esc) и отдают клавишу в общую машину: без гварда `selected` — курсор
+  // списка за экраном — сдвинулся бы и всплыл после закрытия (Enter сработал бы по другой строке).
+  let s: AppState = {
+    ...initialState(emptyCatalog()), tab: 'extensions' as Tab, selected: 1,
+    ext: { ...freshExt(), view: 'confirm-orphans', purge: ['npm:a'] },
+  };
+  s = reducer(s, 'pagedown', rc(envs(3)));
+  assert.equal(s.selected, 1, 'скрытый курсор сдвинулся на экране подтверждения');
+  s = reducer(s, 'pageup', rc(envs(3)));
+  assert.equal(s.selected, 1);
+
+  let m: AppState = {
+    ...initialState(emptyCatalog()), tab: 'mcp' as Tab, selected: 1,
+    mcp: { ...freshMcpTab(), view: 'confirm-remove', removing: 'docs' },
+  };
+  m = reducer(m, 'pagedown', rc(envs(3)));
+  assert.equal(m.selected, 1, 'скрытый курсор сдвинулся на подтверждении удаления MCP');
 });

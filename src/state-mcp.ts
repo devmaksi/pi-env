@@ -1,6 +1,6 @@
 import { validateMcpForm, type McpFormFields, type McpLiveReport, type McpServer, type McpType } from './mcp.js';
-import { backspaceBefore, caretNext, caretPrev, clampCaret } from './text.js';
-import type { AppState, Action } from './state.js';
+import { backspaceBefore, caretNext, caretPrev, clampCaret, deleteAfter } from './text.js';
+import { pageJump, type AppState, type Action } from './state.js';
 
 /**
  * Печатаемый символ текстового поля: ровно одна клавиша-кодпоинт без управляющих кодов.
@@ -104,6 +104,10 @@ export function mcpFormStep(form: McpFormAdd, action: Action, language: string):
     const delta = action === 'up' ? -1 : 1;
     return { kind: 'form', form: { ...form, cursor: Math.min(rows.length - 1, Math.max(0, form.cursor + delta)) } };
   }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(form.cursor, rows.length, action);
+    return jump === null ? { kind: 'form', form } : { kind: 'form', form: { ...form, cursor: jump } };
+  }
   if (action === 'left' || action === 'right') {
     const delta = action === 'left' ? -1 : 1;
     const vals = enumValues(row);
@@ -133,6 +137,18 @@ export function mcpFormStep(form: McpFormAdd, action: Action, language: string):
     // стирается кодовая точка ПЕРЕД кареткой (не последний символ строки), и целиком:
     // `slice(0, -1)` оставлял одиночный суррогат после эмодзи
     const cut = backspaceBefore(v, form.caret);
+    return { kind: 'form', form: { ...form, [row]: cut.text, caret: cut.caret } as McpFormAdd };
+  }
+  if (action === 'home' || action === 'end') {
+    if (!textRow) return { kind: 'form', form };
+    const v = form[row as TextField];
+    return { kind: 'form', form: { ...form, caret: action === 'home' ? 0 : v.length } };
+  }
+  if (action === 'delete') {
+    if (!textRow) return { kind: 'form', form };
+    const v = form[row as TextField];
+    // симметрия Backspace: стирается кодовая точка ПОСЛЕ каретки; в конце строки — ничего
+    const cut = deleteAfter(v, form.caret);
     return { kind: 'form', form: { ...form, [row]: cut.text, caret: cut.caret } as McpFormAdd };
   }
   if (action === 'esc') {

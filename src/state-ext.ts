@@ -3,7 +3,7 @@ import { conflictSources, type ConflictSource, type PackageConflict } from './en
 import { clampToLen } from './state-form.js';
 import { isPrintable } from './state-mcp.js';
 import { backspaceBefore } from './text.js';
-import type { AppState, Action, ReducerCtx } from './state.js';
+import { pageJump, type AppState, type Action, type ReducerCtx } from './state.js';
 
 /** Подэкраны вкладки «Расширения». */
 export type ExtView =
@@ -91,6 +91,10 @@ function extResolve(state: AppState, ext: ExtState, action: Action, ctx: Reducer
     const delta = action === 'up' ? -1 : 1;
     return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + sources.length) % sources.length, confirm: false } };
   }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(ext.cursor, sources.length, action);
+    return jump === null ? state : { ...state, ext: { ...ext, cursor: jump, confirm: false } };
+  }
   if (action === 'esc') return { ...state, ext: null };
   if (action === 'enter') {
     const chosen = sources[ext.cursor];
@@ -115,6 +119,10 @@ function extGap(state: AppState, ext: ExtState, action: Action, ctx: ReducerCtx)
     if (gaps.length === 0) return state;
     const delta = action === 'up' ? -1 : 1;
     return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + gaps.length) % gaps.length, confirm: false } };
+  }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(ext.cursor, gaps.length, action);
+    return jump === null ? state : { ...state, ext: { ...ext, cursor: jump, confirm: false } };
   }
   if (action === 'esc') return { ...state, ext: null };
   if (action === 'enter') {
@@ -143,6 +151,11 @@ function extCatalog(state: AppState, ext: ExtState, action: Action): AppState | 
     if (n === 0) return state;
     const delta = action === 'up' ? -1 : 1;
     return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + n) % n } };
+  }
+  // PgUp/PgDn — страница по списку пакетов (зажим по границам, не круг: у стрелок круг).
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(ext.cursor, n, action);
+    return jump === null ? state : { ...state, ext: { ...ext, cursor: jump } };
   }
   if (action === 'backspace') {
     // по кодовым точкам: `slice(0, -1)` оставлял в запросе одиночный суррогат

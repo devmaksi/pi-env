@@ -2,9 +2,9 @@ import { validateName, envSkillDirName, type EnvSettings } from './create.js';
 import { t } from './i18n.js';
 import { normalizePkgSource, type Catalog, type CatalogPkg, type Provider } from './catalog.js';
 import { isPrintable, type McpFormAdd } from './state-mcp.js';
-import { backspaceBefore, caretNext, caretPrev, charCount } from './text.js';
+import { backspaceBefore, caretNext, caretPrev, charCount, deleteAfter } from './text.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
-import type { Action, PkgCheck } from './state.js';
+import { pageJump, type Action, type PkgCheck } from './state.js';
 
 export type CreateView = 'form' | 'providers' | 'models' | 'model-list' | 'store-confirm' | 'store-op' | 'tools' | 'packages' | 'skills' | 'submitting' | 'updating' | 'confirm-delete' | 'deleting' | 'confirm-remove' | 'removing' | 'install' | 'installing' | 'mcp' | 'mcp-op' | 'mcp-submitting' | 'mcp-confirm-remove';
 
@@ -191,15 +191,26 @@ export function formReducer(c: CreateState, action: Action, envNames: string[], 
     const delta = action === 'up' ? -1 : 1;
     return { ...c, cursor: (c.cursor + delta + formRows(c.mode, c.main)) % formRows(c.mode, c.main) };
   }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(c.cursor, formRows(c.mode, c.main), action);
+    return jump === null ? c : { ...c, cursor: jump };
+  }
   if (c.cursor === ROW_NAME) {
     // ←/→ и Backspace — по кодовым точкам (src/text.ts): символ вне BMP занимает два
     // кодовых блока, и шаг/удаление на один блок резали бы пару суррогатов.
     if (action === 'left') return { ...c, caret: caretPrev(c.name, c.caret) };
     if (action === 'right') return { ...c, caret: caretNext(c.name, c.caret) };
+    if (action === 'home') return { ...c, caret: 0 };
+    if (action === 'end') return { ...c, caret: c.name.length };
     // Имя основного агента — имя его каталога: оно не редактируется (каретка ходит).
     if (c.main) return c;
     if (action === 'backspace') {
       const cut = backspaceBefore(c.name, c.caret);
+      if (cut.text === c.name) return c;
+      return { ...c, name: cut.text, caret: cut.caret, error: null };
+    }
+    if (action === 'delete') {
+      const cut = deleteAfter(c.name, c.caret);
       if (cut.text === c.name) return c;
       return { ...c, name: cut.text, caret: cut.caret, error: null };
     }
@@ -254,6 +265,10 @@ export function listViewReducer(
     if (items.length === 0) return c;
     const delta = action === 'up' ? -1 : 1;
     return { ...c, cursor: (c.cursor + delta + items.length) % items.length };
+  }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(c.cursor, items.length, action);
+    return jump === null ? c : { ...c, cursor: jump };
   }
   if (action === 'esc') return { ...c, view: backView, cursor: backCursor };
   if ((action === 'enter' || action === 'space') && items.length > 0) {

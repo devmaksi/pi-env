@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { freshUpdateUi, initialState, makeCtx, reducer, selectedCommand, tabsOf, updateListLength, type SelfUpdate, type Tab } from '../src/state.js';
+import { freshUpdateUi, initialState, makeCtx, reducer, selectedCommand, tabsOf, updateListLength, PAGE_SIZE, type AppState, type SelfUpdate, type Tab } from '../src/state.js';
 
 const INFO: SelfUpdate = { latest: '0.2.4', installed: '0.2.3', kind: 'npm-global', checkedAt: 1_700_000_000_000 };
 const CTX = makeCtx(['Test'], true);
@@ -67,4 +67,16 @@ test('регистр не значим: R и r на «Обновлении» —
   const up = reducer(tab, 'R', CTX);
   assert.equal(up.selfCheck, 'loading');
   assert.deepEqual(up, low);
+});
+
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: PgUp/PgDn вкладки
+// «Обновление» шагают курсором updateUi.cursor с зажимом (список вкладки короче страницы —
+// граница — его конец; сам шаг PAGE_SIZE закреплён юнит-тестом pageJump в state.test.ts).
+test('вкладка «Обновление»: PgUp/PgDn шагают списком с зажимом по границам', () => {
+  const base: AppState = { ...initialState(), tab: 'update' as Tab, selfUpdate: INFO, updateUi: freshUpdateUi({ check: 'ready' }) };
+  const len = updateListLength(base);
+  const down = reducer(base, 'pagedown', CTX);
+  assert.equal(down.updateUi!.cursor, Math.min(PAGE_SIZE, len - 1), 'граница — конец списка');
+  const up = reducer({ ...base, updateUi: { ...base.updateUi!, cursor: len - 1 } }, 'pageup', CTX);
+  assert.equal(up.updateUi!.cursor, 0, 'верх границы — зажим');
 });

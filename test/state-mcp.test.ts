@@ -298,6 +298,37 @@ test('Форма MCP: Backspace стирает символ перед каре�
   assert.equal(s.mcp?.form?.caret, 1);
 });
 
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: поля формы MCP —
+// третье поле с кареткой. Мутация «Delete == Backspace» роняет Delete-assert: при каретке 2
+// после 'left' Backspace стёр бы 'b' (результат 'ac'), а Delete стирает 'c' (результат 'ab').
+test('Форма MCP: Home/End двигают каретку, Delete стирает символ после каретки', () => {
+  let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  for (const ch of 'abc') s = reducer(s, ch, rc(envs(1)));
+  s = reducer(s, 'left', rc(envs(1))); // каретка 2
+  s = reducer(s, 'delete', rc(envs(1)));
+  assert.equal(s.mcp?.form?.name, 'ab', 'Delete стёр символ до каретки — это Backspace');
+  assert.equal(s.mcp?.form?.caret, 2, 'каретка Delete остаётся на месте');
+  s = reducer(s, 'home', rc(envs(1)));
+  assert.equal(s.mcp?.form?.caret, 0);
+  s = reducer(s, 'end', rc(envs(1)));
+  assert.equal(s.mcp?.form?.caret, 2);
+  const atEnd = reducer(s, 'delete', rc(envs(1)));
+  assert.equal(atEnd.mcp?.form?.name, 'ab', 'Delete в конце строки — ничего');
+  assert.equal(atEnd.mcp?.form?.caret, 2);
+});
+
+// PgUp/PgDn формы MCP: шаг по строкам с зажимом (stdio-формы 9 строк — страница не помещается,
+// граница — конец списка; у стрелок формы круг, у страницы — зажим).
+test('Форма MCP: PgUp/PgDn шагают строками с зажимом по границам', () => {
+  let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
+  s = reducer(s, 'pagedown', rc(envs(1)));
+  assert.equal(s.mcp?.form?.cursor, 8, 'низ границы — зажим, не круг');
+  s = reducer(s, 'pagedown', rc(envs(1)));
+  assert.equal(s.mcp?.form?.cursor, 8);
+  s = reducer(s, 'pageup', rc(envs(1)));
+  assert.equal(s.mcp?.form?.cursor, 0, 'верх границы — зажим');
+});
+
 test('mcp-result (main) — закрыть вкладку', () => {
   let s = reducer(tabState({ selected: 2 }), 'enter', rc(envs(1)));
   for (const ch of ['f', 's', '2']) s = reducer(s, ch, rc(envs(1)));

@@ -191,6 +191,24 @@ export function listLength(tab: Tab, envCount: number, pkgCount = 0, state?: App
   return 0;
 }
 
+/**
+ * Шаг PgUp/PgDn — одна «страница» строк списка. Высота кадра слоя состояния не знает
+ * (окно списка считает `scrollTop` в `src/render.ts` по курсору), поэтому страница фиксирована —
+ * та же идея, что и у стрелок: одна строка.
+ */
+export const PAGE_SIZE = 10;
+
+/**
+ * PgUp/PgDn: курсор списка шагает на страницу с зажимом по границам (не по кругу —
+ * переход с конца на начало при шаге страницы дезориентирует; у стрелок круг сохраняется).
+ * null — действие не клавиша страницы либо список пуст.
+ */
+export function pageJump(cursor: number, len: number, action: Action): number | null {
+  if (action !== 'pageup' && action !== 'pagedown') return null;
+  if (len <= 0) return null;
+  return Math.max(0, Math.min(cursor + (action === 'pageup' ? -PAGE_SIZE : PAGE_SIZE), len - 1));
+}
+
 /** Пакеты, которые видит текущая вкладка: «Расширения» — реестр хранилища, форма — каталог агента. */
 export function packagesOf(state: AppState, tab: Tab): PkgItem[] {
   return tab === 'extensions' ? state.storePackages : state.catalog.packages;
@@ -410,6 +428,13 @@ function reducerMain(state: AppState, action: Action, ctx: ReducerCtx): AppState
   if (action === 'esc') return onEsc(state);
   if (action === 'tab') return onTab(state);
   if (action === 'up' || action === 'down') return onUpDown(state, action === 'up' ? -1 : 1, ctx);
+  if (action === 'pageup' || action === 'pagedown') {
+    // Суб-экраны со своим курсором (ext/mcp/trash/clone/update) страницу обрабатывают сами;
+    // падение сюда при открытом суб-экране сдвинуло бы скрытый курсор списка (`selected`),
+    // и он всплыл бы после закрытия экрана (Enter обновил бы другой пакет).
+    if (state.ext !== null || state.mcp !== null || state.trash !== null || state.clone !== null) return state;
+    return onUpDown(state, action === 'pageup' ? -PAGE_SIZE : PAGE_SIZE, ctx);
+  }
   if (action === 'left' || action === 'right') return onLeftRight(state, action === 'left' ? -1 : 1, ctx);
   if (action === 'enter') return onEnter(state, ctx);
   if (action === 'space') return onSpace(state);

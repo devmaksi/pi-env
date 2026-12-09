@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_MCP, ROW_ACTION, ROW_DELETE, FORM_ROWS, modelRows } from '../src/state.js';
+import { ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_MCP, ROW_ACTION, ROW_DELETE, FORM_ROWS, modelRows, PAGE_SIZE } from '../src/state.js';
 import assert from 'node:assert';
 import { emptyCatalog, initialState, reducer, freshCreate, freshEdit, type AppState, type ReducerCtx, type Catalog } from '../src/state.js';
 import type { CatalogPkg } from '../src/catalog.js';
@@ -652,4 +652,97 @@ test('install: байты CSI не попадают в поиск каталог
   for (const ch of 'пакет') s = reducer(s, ch, rc([]));
   for (const k of junkKeys()) s = reducer(s, k, rc([]));
   assert.equal(s.create!.query, 'пакет', 'в поиск попали байты escape-последовательности');
+});
+
+// Карточка «Привязать delete/home/end/pageup/pagedown в текстовых полях»: имя формы — второе
+// поле с кареткой. Мутация «Delete == Backspace» роняет Delete-assert: при каретке 1 после
+// 'left' Backspace стёр бы 'b', а Delete — 'c'.
+test('имя формы: Home/End двигают каретку, Delete стирает символ после каретки', () => {
+  let s = withCreate();
+  for (const ch of 'abc') s = reducer(s, ch, rc([]));
+  s = reducer(s, 'left', rc([]));
+  s = reducer(s, 'left', rc([]));
+  s = reducer(s, 'delete', rc([]));
+  assert.equal(s.create!.name, 'ac', 'Delete стёр символ до каретки — это Backspace');
+  assert.equal(s.create!.caret, 1, 'каретка Delete остаётся на месте');
+  s = reducer(s, 'home', rc([]));
+  assert.equal(s.create!.caret, 0);
+  s = reducer(s, 'end', rc([]));
+  assert.equal(s.create!.caret, 2);
+  const atEnd = reducer(s, 'delete', rc([]));
+  assert.equal(atEnd.create!.name, 'ac', 'в конце строки Delete — ничего');
+});
+
+test('имя основного агента: Home/End каретку двигают, Delete имя не стирает', () => {
+  const s0: AppState = {
+    ...initialState(catalog), sub: 'create',
+    create: freshEdit('agent', {}, catalog, [], true, false, false, false, [], catalog.providers),
+  };
+  const h = reducer(s0, 'home', rc([]));
+  assert.equal(h.create!.caret, 0, 'каретка основного имени ходит, как у ←/→');
+  const e = reducer(h, 'end', rc([]));
+  assert.equal(e.create!.caret, 'agent'.length);
+  const d = reducer(e, 'delete', rc([]));
+  assert.equal(d.create!.name, 'agent', 'Delete отредактировал нередактируемое имя основного агента');
+});
+
+// Пятое поле — поиск каталога в окне установки: каретки в нём нет (Backspace стирает перед
+// «кареткой» — концом строки), поэтому Delete/Home/End значение не меняют.
+test('install: Delete/Home/End не меняют запрос каталога (каретки в поле поиска нет)', () => {
+  const items: CatalogPkg[] = [{ name: 'пакет-а', types: [], downloads: 0, description: null, author: null }];
+  let s: AppState = {
+    ...initialState(catalog),
+    sub: 'create',
+    create: { ...freshEdit('dev', {}, catalog), view: 'install' as const, installCatalog: items, installStatus: 'ready' as const },
+  };
+  for (const ch of 'пак') s = reducer(s, ch, rc([]));
+  for (const k of ['delete', 'home', 'end']) s = reducer(s, k, rc([]));
+  assert.equal(s.create!.query, 'пак');
+});
+
+test('форма: PgUp/PgDn шагают строками формы (зажим по границам)', () => {
+  const n = FORM_ROWS;
+  let s = withCreate();
+  s = reducer(s, 'pagedown', rc([]));
+  assert.equal(s.create!.cursor, Math.min(PAGE_SIZE, n - 1));
+  s = reducer(s, 'pageup', rc([]));
+  assert.equal(s.create!.cursor, 0);
+});
+
+test('пикер инструментов: PgUp/PgDn шагают на PAGE_SIZE, граница — зажим, не круг', () => {
+  const many: Catalog = {
+    ...catalog,
+    tools: Array.from({ length: 12 }, (_, i) => ({ name: `t${i}.ts`, path: `/x/t${i}.ts` })),
+  };
+  let s: AppState = { ...initialState(many), sub: 'create', create: { ...freshCreate(), view: 'tools', cursor: 0 } };
+  s = reducer(s, 'pagedown', rc([]));
+  assert.equal(s.create!.cursor, PAGE_SIZE);
+  s = reducer(s, 'pagedown', rc([]));
+  assert.equal(s.create!.cursor, 11);
+  s = reducer(s, 'pageup', rc([]));
+  assert.equal(s.create!.cursor, 1);
+  s = reducer(s, 'pageup', rc([]));
+  assert.equal(s.create!.cursor, 0);
+  s = reducer(s, 'pageup', rc([]));
+  assert.equal(s.create!.cursor, 0, 'граница удерживается');
+});
+
+test('пикер моделей: PgDn зажимает курсор границей списка', () => {
+  const rows = modelRows({ ...freshCreate({ modelCatalog: catalog.providers }) });
+  assert.ok(rows.length >= 3, 'фикстура обязана давать список, где виден зажим');
+  let s: AppState = { ...initialState(catalog), sub: 'create', create: { ...freshCreate({ modelCatalog: catalog.providers }), view: 'model-list', cursor: 0 } };
+  s = reducer(s, 'pagedown', rc([]));
+  assert.equal(s.create!.cursor, Math.min(PAGE_SIZE, rows.length - 1));
+});
+
+test('список MCP формы: PgUp/PgDn шагают серверами на страницу', () => {
+  const many: Catalog = {
+    ...catalog,
+    mcp: Array.from({ length: 12 }, (_, i) => ({ name: `s${i}`, type: 'stdio' as const, command: 'x', args: [], env: {} })),
+  };
+  let s: AppState = { ...initialState(many), sub: 'create', create: { ...freshCreate(), view: 'mcp', cursor: 0 } };
+  s = reducer(s, 'pagedown', rc([]));
+  assert.equal(s.create!.cursor, PAGE_SIZE);
+  s = reducer(s, 'pageup', rc([]));
+  assert.equal(s.create!.cursor, 0);
 });

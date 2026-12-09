@@ -443,6 +443,29 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   and fails the PTY run (the clone screen closes and Enter launches pi), while «do not arm the
   timer» drops the timeout test.
 
+### Bound keys: Delete, Home, End, PgUp, PgDn
+
+- **Named escape actions now do something.** `parseKeys` already emitted `delete`/`home`/`end`/
+  `pageup`/`pagedown` (the «junk in fields» card made sure they never become printable), but no
+  screen handled them. Now: `deleteAfter` (`src/text.ts`) — the mirror of Backspace that erases the
+  codepoint AFTER the caret (surrogate pairs whole, no-op at end of line and on empty value); in
+  the three caret fields (clone name, environment form name, MCP form fields) Delete erases the
+  character after the caret and Home/End moves the caret to the start/end of the value (in the main
+  agent's name the caret moves, but Delete does not erase the non-editable name). In fields without
+  a caret (catalog search — the extensions tab and the install window) Backspace already erased
+  «before the caret» = end of string, so Delete/Home/End leave the query untouched — the boundary is
+  pinned by a test in each of the five fields.
+- **PgUp/PgDn walks a list by a page.** `pageJump` (`src/state.ts`, `PAGE_SIZE` = 10) clamps at the
+  edges (no wrap-around, unlike the arrows): tab lists, the environment form rows and its pickers
+  (tools, models, the MCP list, the pi.dev catalog), the MCP add form, the trash sub-screen, the
+  resolve/gap sub-screens and the «Update» tab. On confirmation screens (`confirm-orphans`, MCP
+  `confirm-remove`) the machine hands the page to the common machine, and a `reducerMain` guard
+  keeps the hidden list cursor (`selected`) from moving — it would resurface after the screen closes
+  and Enter would act on another row.
+- **The mutations are not vacuous.** «Delete == Backspace» drops 5 tests across four files (`text`,
+  `state-clone`, `state-create`, `state-mcp`); removing the guard drops its test (`state.test.ts`).
+  `insert` stays unbound.
+
 ## [0.2.6] — 2026-11-19
 
 ### Responsiveness of long operations

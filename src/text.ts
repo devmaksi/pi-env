@@ -72,3 +72,18 @@ export function backspaceBefore(s: string, caret: number): { text: string; caret
   const from = isLow(s.charCodeAt(c - 1)) ? Math.max(0, c - 2) : c - 1;
   return { text: s.slice(0, from) + s.slice(c), caret: from };
 }
+
+/**
+ * Delete: стереть кодовую точку ПОСЛЕ каретки — симметрия `backspaceBefore`.
+ * Каретка остаётся на месте (содержимое справа сдвигается влево); в конце строки
+ * и на пустом значении — ничего (`text === s`, вызывающий код сравнивает и не
+ * перерисовывает кадр). Пара суррогатов стирается целиком: граница удаления —
+ * `caretNext`, а не `caret + 1`. Каретка возвращается на границу кодовой точки
+ * (`clampCaret` садит её из середины пары к её левому краю).
+ */
+export function deleteAfter(s: string, caret: number): { text: string; caret: number } {
+  const c = clampCaret(s, caret);
+  if (c >= s.length) return { text: s, caret: c };
+  const to = caretNext(s, c); // to > c: одиночная кодовая точка или пара справа от каретки
+  return { text: s.slice(0, c) + s.slice(to), caret: c };
+}
