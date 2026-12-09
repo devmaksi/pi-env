@@ -1465,3 +1465,65 @@ test('сквозной: сохранение формы при broken-корне
     assert.deepEqual(after[r], composition[r], `состав ${r} не стёрт: ${JSON.stringify(after)}`);
   assert.ok(paintedHas(painted, t('ru', 'form.updated', { v: env })), painted.join('\n').slice(-700));
 });
+
+// Обещание фикса 0664e19: «запись settings.<root> остаётся как есть — R починит связь,
+// и запись снова будет валидна». Ноги покрыты по отдельности (тесты repair на починку
+// связи, тесты linked-сохранения на состав), однако склейка «broken → сохранение формы
+// (запись цела) → R → сохранение формы (состав пишется из marks)» могла расходиться:
+// сохранение после R обязано переписать сохранённые -записи актуальным составом общего
+// каталога, а не оставить старые записи из устаревшего снимка rootLinks (без
+// cache.invalidate() после R edit-start и doSubmit взяли бы снимок до починки — корни
+// остались бы «broken», marks не предзаполнились бы, а сохранение прошло бы по
+// файловой семантике с brokenRoots и оставило '-skills/a').
+test('сквозной: путь broken → сохранение формы (запись цела) → R → сохранение формы (состав из marks)', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  const env = join(rt, 'e0');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['extensions', 'skills']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  file(join(store, 'extensions', 'pkg', 'index.ts'), 'p');
+  file(join(store, 'skills', 'a', 'SKILL.md'), 'a');
+  const composition = { extensions: ['-extensions/pkg/index.ts'], skills: ['-skills/a'] };
+  writeFileSync(join(env, 'settings.json'), JSON.stringify(composition));
+  // Каталог хранилища ЖИВ (R чинит на существующие цели), а ссылки висят на
+  // отсутствующих целях: rootLinkState отвечает 'broken' (stat цели — ENOENT).
+  unlinkSync(join(env, 'extensions'));
+  unlinkSync(join(env, 'skills'));
+  symlinkSync(join(rt, '.store', 'gone-extensions'), join(env, 'extensions'), 'dir');
+  symlinkSync(join(rt, '.store', 'gone-skills'), join(env, 'skills'), 'dir');
+
+  // Нога 1: сохранение при broken-корне — записи состава целы (фикс 0664e19).
+  // down → e0 (строка 0 — основной агент), e — правка; linked-корней нет, marks
+  // undefined, поэтому строк «Промпты»/«Темы» нет: «Сохранить» — строка 8.
+  await driveAt(rt, ['down', 'e', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  const afterBroken = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.deepEqual(afterBroken.extensions, composition.extensions,
+    `broken-сохранение: запись extensions цела: ${JSON.stringify(afterBroken)}`);
+  assert.deepEqual(afterBroken.skills, composition.skills,
+    `broken-сохранение: запись skills цела: ${JSON.stringify(afterBroken)}`);
+
+  // Ноги 2+3 в ОДНОМ прогоне — склейка: R чинит связь (снимок инвалидируется),
+  // а следующее «e» в том же run() уже видит linked-корни и предзаполняет marks.
+  // down → e0, r — починка; e — правка (marks из записей: «Скиллы» — строка 6),
+  // down×6 → «Скиллы», enter — пикер, space — отметка скилла 'a' (видимый),
+  // esc — назад в форму (курсор на строке), down×2 → «Сохранить» (строка 8:
+  // «Промпты»/«Темы» не связаны), enter — submit.
+  const { painted } = await driveAt(rt, ['down', 'r', 'e', ...Array(6).fill('down'), 'enter', 'space', 'esc', ...Array(2).fill('down'), 'enter', 'ctrlc'], agent);
+  assert.equal(readlinkSync(join(env, 'extensions')), join(store, 'extensions'),
+    `R починил extensions: ${painted.join('\n').slice(-700)}`);
+  assert.equal(readlinkSync(join(env, 'skills')), join(store, 'skills'), 'R починил skills');
+  assert.ok(paintedHas(painted, t('ru', 'status.store-repaired')), painted.join('\n').slice(-700));
+  // Состав записан ЗАНОВО из marks: отмеченный скилл 'a' теряет '-skills/a',
+  // неотмеченный pkg его '-extensions/pkg/index.ts' сохраняет.
+  const afterLinked = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.ok(!(afterLinked.skills ?? []).includes('-skills/a'),
+    `сохранение после R переписало состав из marks: ${JSON.stringify(afterLinked)}`);
+  assert.deepEqual(afterLinked.extensions, composition.extensions,
+    `неотмеченный pkg сохранил запись: ${JSON.stringify(afterLinked)}`);
+  assert.ok(paintedHas(painted, t('ru', 'form.updated', { v: env })), painted.join('\n').slice(-700));
+});
