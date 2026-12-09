@@ -471,17 +471,24 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
 
   async function doInstall(installDir: string, source: string, envName: string | null): Promise<void> {
     const lang = state.language;
-    // Установка в хранилище: реестр, который pi не прочтёт (права) или не разберёт
-    // (содержимое — trailing commas, битый JSON), даёт `pi install` коду 0 «Installed» и
-    // файл НЕ перезаписывает (ложный успех, эмпирика pi 1.7.0/1.8.0): объявление не
-    // записано в реестр. Команды не запускаем, причину говорим: объявление остаётся
-    // видимым (строка «нет файлов»/каталог), повтор операции идемпотентен после починки
-    // файла или восстановления доступа (тот же класс, что guard докачки реестра).
-    // Установка в каталог окружения реестр хранилища не трогает — guard не тот.
+    // Установка в хранилище: реестр, который pi не прочтёт (права), не разберёт
+    // (содержимое — trailing commas, битый JSON) или по которому pi не запишет (путь
+    // повреждён: висячая ссылка в отсутствующий каталог цели, каталог на пути, ссылка на
+    // каталог), даёт `pi install` коду 0 «Installed» и файл НЕ перезаписывает (ложный
+    // успех, эмпирика pi 1.7.0/1.8.0): объявление не записано в реестр. Команды не
+    // запускаем, причину говорим: объявление остаётся видимым (строка «нет файлов»/каталог),
+    // повтор операции идемпотентен после починки файла или восстановления доступа
+    // (тот же класс, что guard докачки реестра). Граница: `broken` с installRepairs true
+    // (родитель цели существует — запись по ссылке выйдет) проходит, guard не отказывает
+    // битым реестром как таковым. Установка в каталог окружения реестр хранилища не
+    // трогает — guard не тот.
     if (installDir === storeDir) {
+      const pathBroken = storeRegistryFileState(installDir) === 'broken' && !storeRegistryBrokenInfo(installDir).installRepairs;
       const reason = storeRegistryUnreadable(installDir)
         ? t(lang, 'err.store-registry-unreadable')
-        : storeRegistryUnparsable(installDir) ? t(lang, 'err.store-registry-unparsable') : null;
+        : storeRegistryUnparsable(installDir) ? t(lang, 'err.store-registry-unparsable')
+        : pathBroken ? t(lang, 'err.store-registry-path-broken')
+        : null;
       if (reason !== null) {
         statusMsg = t(lang, 'status.install-refused', { name: source, reason });
         state = reducer(state, { type: 'install-result', ok: false, message: statusMsg }, rctx());

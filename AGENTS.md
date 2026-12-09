@@ -1219,9 +1219,10 @@
   файле, который pi не разберёт, очередь не запускается — `pi remove` вышел бы кодом 1 «No matching
   package found»: честный провал, но в статус попал бы stack из stderr pi; guard даёт чистую причину),
   `doInstall` (при установке в `<store>` прежде всего спрашивает `storeRegistryUnreadable`/
-  `storeRegistryUnparsable` — `pi install` на таком реестре выходит кодом 0 «Installed» и файл не
-  перезаписывает, при отказе ноль pi-команд и причина в статусе `status.install-refused`; установка
-  в каталог окружения не под guard'ом — реестр хранилища не её файл),
+  `storeRegistryUnparsable` и `broken` с `installRepairs === false` — `pi install` на таком реестре
+  выходит кодом 0 «Installed» и файл не перезаписывает, при отказе ноль pi-команд и причина в
+  статусе `status.install-refused`; `broken` с `installRepairs` проходит — запись по ссылке выйдет;
+  установка в каталог окружения не под guard'ом — реестр хранилища не её файл),
   `doResolveConflict(name, winner, mode)` — mode
   `'conflict'`/`'store'`; при нечитаемом реестре (`storeRegistryUnreadable`) И при файле, который
   pi не разберёт (`storeRegistryUnparsable` — `pi install` выходит кодом 0 «Installed» и ничего
@@ -2298,17 +2299,24 @@
   файл — guard (pi был проверен сим-прогоном на SettingsManager, не только кодом выхода install),
   `pi remove` — exit 1, а не 0.
 - Готов: установка из каталога в хранилище защищена тем же guard'ом (follow-up карточки 756b9d2f,
-  найдено при ревью 77c8776): `doInstall` (`src/run.ts`) при `installDir === storeDir` прежде всего
-  спрашивает `storeRegistryUnreadable`/`storeRegistryUnparsable` — `pi install` на реестре, который pi
-  не прочтёт (права) или не разберёт (содержимое), выходит кодом 0 «Installed» и файл НЕ
-  перезаписывает (ложный успех): при отказе ноль pi-команд, статус `status.install-refused` с
-  причиной (`err.store-registry-unreadable`/`err.store-registry-unparsable`), объявление остаётся
-  видимым (строка «нет файлов»/каталог), повтор идемпотентен. Установка в каталог окружения guard'а
-  не имеет — реестр хранилища не её файл. Тесты: два сквозных в `app-store.test.ts` (переустановка
-  «нет файлов»: trailing commas и chmod 000 со скипом под root — внешний chmod между «tab» и Enter,
-  то же окно, что у guard'а конфликта: ноль pi install, причина в статусе, файл не тронут);
-  мутации «unreadable-ветка guard'а всегда false» и «unparsable-ветка всегда false» роняют каждый
-  свой тест.
+  найдено при ревью 77c8776; расширен после ревью этой же карточки — находка про висячую ссылку):
+  `doInstall` (`src/run.ts`) при `installDir === storeDir` прежде всего спрашивает три способа,
+  которыми `pi install` заканчивается кодом 0 «Installed» и файл НЕ перезаписывает (ложный успех):
+  нечитаемый реестр (`storeRegistryUnreadable` — права), неразбираемый (`storeRegistryUnparsable` —
+  содержимое) и `broken` с `installRepairs === false` (путь повреждён: висячая ссылка в
+  отсутствующий каталог цели, каталог на пути, ссылка на каталог — запись по ссылке выходит
+  только когда каталог цели на месте, эмпирика pi 1.7.0). При отказе ноль pi-команд, статус
+  `status.install-refused` с причиной (`err.store-registry-unreadable`/
+  `err.store-registry-unparsable`/`err.store-registry-path-broken`), объявление остаётся видимым
+  (строка «нет файлов»/каталог), повтор идемпотентен. Граница: `broken` с `installRepairs === true`
+  (родитель цели существует — запись по ссылке выйдет) проходит, guard не отказывает битым
+  реестром как таковым; установка в каталог окружения guard'а не имеет — реестр хранилища не её
+  файл. Тесты: четыре сквозных в `app-store.test.ts` (переустановка «нет файлов»: trailing commas,
+  chmod 000 со скипом под root и висячая ссылка в отсутствующий каталог — внешняя подмена между
+  «tab» и Enter, то же окно, что у guard'а конфликта: ноль pi install, причина в статусе; и
+  контроль — ссылка в существующий каталог: установка запускается, `status.installed`);
+  четыре мутации веток guard'а («unreadable/unparsable/pathBroken-ветка всегда false» и «broken
+  всегда отказ») роняют каждый свой тест.
 - Готов: строки «Промпты» и «Темы» формы — для связанных корней; пиккер — предметы общего каталога
   (`artifactItems`), предзаполнение — по записям `settings.prompts/themes` (`itemEnabled`), отметка —
   предмет виден, снятие — `-prompts/<имя>` / `-themes/<имя>` (`compositionOf` + `outsideEntries`),

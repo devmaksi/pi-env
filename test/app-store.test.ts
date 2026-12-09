@@ -1229,6 +1229,71 @@ test('сквозной: переустановка строки без файл�
   }
 });
 
+// Реестр — висячая ссылка в ОТСУТСТВУЮЩИЙ каталог цели: `broken` с installRepairs === false —
+// `pi install` выходит кодом 0 «Installed» и ничего не пишет (эмпирика pi 1.7.0: запись по
+// ссылке выходит только когда каталог цели на месте), status.installed был бы ложным рапортом
+// того же класса. Строка берётся из снимка: ссылка становится висячей ПОСЛЕ загрузки списка
+// ('tab' → reloadCatalog) и до нажатия Enter — та же внешняя подмена между нажатиями, что у
+// chmod-окна guard'а конфликта.
+test('сквозной: переустановка строки без файлов при висячей ссылке реестра в отсутствующий каталог — ноль pi install, причина в статусе', async () => {
+  const { rt, store } = noFilesRoot();
+  const regFile = join(store, 'settings.json');
+  const launches: Launch[] = [];
+  let swapDone = false;
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    // Внешняя подмена в окне между загрузкой списка и нажатием Enter: первый вызов —
+    // `npm outdated` нажатия 'tab' (список уже перечитан, реестр ещё цел).
+    if (!swapDone) {
+      swapDone = true;
+      unlinkSync(regFile);
+      symlinkSync(join(store, 'gone-dir', 'settings.json'), regFile);
+    }
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  const { painted } = await driveAt(rt, ['tab', 'enter', 'ctrlc'], agentWithPackage(), cmd);
+  assert.ok(swapDone, 'внешняя подмена ссылки обязан состояться в ходе прогона');
+  const inst = launches.filter((l) => piLaunch(l) && l.args[0] === 'install');
+  assert.deepEqual(inst, [], 'pi install в хранилище с висячей ссылкой не запускается: ' + JSON.stringify(launches));
+  const frames = painted.join('\n');
+  const reasonHead = t('ru', 'err.store-registry-path-broken').split(' — ')[0];
+  assert.ok(frames.includes(t('ru', 'status.install-refused', { name: 'npm:pi-gone', reason: reasonHead })), frames.slice(-3000));
+  assert.ok(!frames.includes(t('ru', 'status.installed', { name: 'npm:pi-gone' })), 'ложный рапорт установки: ' + frames.slice(-3000));
+});
+
+// Контроль к предыдущему тесту: `broken` с installRepairs === true (ссылка в существующий
+// каталог цели — запись по ссылке выйдет) guard НЕ отказывает: установка запускается штатно.
+// Иначе мутация «broken всегда отказ» (отказ битым реестром как таковым) проходила бы зелёной.
+test('сквозной: переустановка при ссылке реестра в существующий каталог — установка запускается (guard не отказывает зря)', async () => {
+  const { rt, store } = noFilesRoot();
+  const regFile = join(store, 'settings.json');
+  mkdirSync(join(store, 'real'), { recursive: true });
+  const launches: Launch[] = [];
+  let swapDone = false;
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    if (!swapDone) {
+      swapDone = true;
+      unlinkSync(regFile);
+      symlinkSync(join(store, 'real', 'settings.json'), regFile);
+    }
+    if (args[0] === 'install') {
+      // Фейковый pi пишет по ссылке: файл-цель появляется — реестр снова цел.
+      writeFileSync(join(store, 'real', 'settings.json'), JSON.stringify({ packages: ['npm:pi-gone'] }));
+    }
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  const { painted } = await driveAt(rt, ['tab', 'enter', 'ctrlc'], agentWithPackage(), cmd);
+  assert.ok(swapDone, 'внешняя подмена ссылки обязан состояться в ходе прогона');
+  const inst = launches.filter((l) => piLaunch(l) && l.args[0] === 'install');
+  assert.deepEqual(inst.map((l) => l.args), [['install', 'npm:pi-gone']], JSON.stringify(launches));
+  assert.equal(inst[0]!.agentDir, store, 'pi install идёт в каталог хранилища');
+  const frames = painted.join('\n');
+  assert.ok(frames.includes(t('ru', 'status.installed', { name: 'npm:pi-gone' })), frames.slice(-3000));
+});
+
 test('сквозной: X по строке без файлов убирает объявление из реестра хранилища', async () => {
   const { rt, store } = noFilesRoot();
   const { launches, painted } = await driveAt(rt, ['tab', 'x', 'enter', 'ctrlc'], agentWithPackage());

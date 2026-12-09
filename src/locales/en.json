@@ -237,6 +237,7 @@
   "err.store-registry": "the store registry is unreadable and was not overwritten",
   "err.store-registry-unreadable": "the store registry cannot be read — restore access to the store",
   "err.store-registry-unparsable": "the store registry cannot be parsed — fix the registry file manually",
+  "err.store-registry-path-broken": "the store registry path is broken — installing cannot fix it, repair it manually",
   "err.store-registry-unlink": "Could not remove the store registry link — the registry was not touched",
   "err.conflict-no-source": "no winning source selected",
   "err.store-root-missing": "The store's shared directory is missing — there is nothing to copy from",
