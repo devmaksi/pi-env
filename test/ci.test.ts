@@ -150,6 +150,36 @@ test('tests.yml: PTY-регрессия собранного бинаря — ш
   }
 });
 
+/**
+ * Замер кадра — часть гейта качества кадра, а не «ручная команда»: `bench/paint-bench.ts`
+ * утверждает пороги байт/репок, «репок идентичного состояния = 1 репок» и инвариант кадра
+ * (ровно height строк фиксированной видимой ширины), а шаг стоит в реюз-воркфлоу, поэтому
+ * его получают и `ci.yml`, и гейт публикации. Замер детерминирован (`render()` чиста,
+ * язык закреплён в `initialState`), поэтому пороги безопасны на раннере; `dist/` ему не
+ * нужен (tsx идёт из `src/`), но по порядку он стоит после сборки и тестов.
+ */
+test('tests.yml: замер кадра — шаг проверки после сборки', () => {
+  const y = repo('.github/workflows/tests.yml');
+  assert.match(y, /run:\s*npm run bench/, 'tests.yml: нет шага замера кадра — регрессия байт/репок и кадра снова молчит');
+  const at = y.indexOf('npm run bench');
+  for (const before of ['npm run build', 'npm test']) {
+    assert.ok(y.indexOf(before) < at, `tests.yml: прогон замера обязан идти после «${before}»`);
+  }
+  // Единственный источник правды: ни один из вызывающих воркфлоу не гоняет его заново.
+  for (const f of WORKFLOWS) {
+    assert.doesNotMatch(repo(f), /npm run bench/, `${f}: свой замер кадра — источник правды снова два`);
+  }
+});
+
+test('bench: скрипт на месте, а замер утверждает (без assert шаг декоративный)', () => {
+  const pkg = JSON.parse(repo('package.json')) as { scripts?: Record<string, string> };
+  assert.equal(pkg.scripts?.bench, 'tsx bench/paint-bench.ts');
+  const bench = repo('bench/paint-bench.ts');
+  // Замер без assert'ов — числа снова уезжают молча: шаг в CI становится декоративным.
+  assert.match(bench, /from 'node:assert\/strict'/);
+  assert.match(bench, /assertFrameInvariant/);
+});
+
 test('матрица tests.yml покрывает engines', () => {
   const floor = enginesMajor();
   const nodes = matrixNodes();

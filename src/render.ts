@@ -82,8 +82,11 @@ function center(s: string, w: number): string {
   return ' '.repeat(left) + s + ' '.repeat(w - v - left);
 }
 
-/** Клетки символа: «неопределённые» символы считаем за две (консервативно). */
-function charWidth(ch: string): number {
+/** Клетки символа: «неопределённые» символы считаем за две (консервативно).
+ * Экспортируется: модель клеток нужна замеру кадра (`bench/paint-bench.ts`) для инварианта
+ * «правая граница на колонке width» в 1- и 2-клеточном терминале — список широких символов
+ * (`WIDE_CHARS`) обязан жить в одном месте — копия разойдётся с ним. */
+export function charWidth(ch: string): number {
   return WIDE_CHARS.has(ch) ? 2 : 1;
 }
 
