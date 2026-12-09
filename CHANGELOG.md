@@ -109,6 +109,15 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   conflict stays visible, the operation is repeatable once access is restored), and say the reason.
   A `broken` registry without permission problems (a dangling link) is not guarded — there `pi install`
   can restore the registry legitimately.
+  Another follow-up (the same false-success class): pi-env's lenient reader parses files that pi
+  itself cannot — trailing commas, broken JSON, or a primitive instead of an object — so the
+  registry looked populated while `pi install`/`pi remove` on it exit 0 («Installed»/«No matching
+  package») without writing anything (empirically verified with pi 1.8.0). The top-up after
+  enabling, conflict resolution, and orphan cleanup now ask `storeRegistryUnparsable` first: on a
+  file pi cannot parse they launch no pi commands, rewrite no declarations, and say the reason
+  («fix the registry file manually» — a message of its own, unlike the permissions one).
+  Files pi does write (empty, whitespace-only, an array it normalizes into an object) are not
+  guarded.
 - **The chooser asks before it destroys, and says what will be removed.** That single Enter was the
   only destructive path in the feature without a confirmation — even plain `X` (removing one package)
   asks — and it was invisible which declaration would leave the shared store. Enter on the `resolve`

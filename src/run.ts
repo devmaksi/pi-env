@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache, type ScanCacheDeps } from './env-cache.js';
-import { repairModelsLink, repairStoreRegistry, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryDanglingLink, storeRegistryFileState, storeRegistrySources, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRegistry, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryDanglingLink, storeRegistryFileState, storeRegistrySources, storeRegistryUnparsable, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -431,6 +431,17 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
    */
   async function doRemoveOrphans(sources: string[]): Promise<void> {
     const lang = state.language;
+    // Файл, который pi не разберёт (trailing commas, битый JSON): терпимый парсер видит
+    // объявления, а pi считает файл пустым — `pi remove` отвечает «No matching package found»,
+    // код 0, и очередь рапортовала бы ложный успех (тот же класс, что guard докачки
+    // нечитаемого реестра). Команды не запускаем, причину говорим: осиротевшие остаются
+    // видимыми (`⚠`, строка с новым N), повтор операции идемпотентен после починки файла.
+    if (storeRegistryUnparsable(storeDir)) {
+      statusMsg = t(lang, 'status.orphans-partial', { done: 0, n: sources.length }) + ': ' + t(lang, 'err.store-registry-unparsable');
+      state = reducer(state, { type: 'remove-result', ok: false, message: statusMsg }, rctx());
+      repaint();
+      return;
+    }
     let done = 0;
     let failed: string | null = null;
     let reason = '';
@@ -514,6 +525,15 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     // невидимый след до починки прав.
     if (storeRegistryUnreadable(storeDir)) {
       finish(false, failText(t(lang, 'err.store-registry-unreadable')));
+      return;
+    }
+    // Файл, который pi не разберёт (trailing commas, битый JSON — терпимый парсер видит
+    // объявления, а pi считает файл пустым): pi remove/install выходит кодом 0 («No matching
+    // package»/«Installed») и ничего не пишет (эмпирика pi 1.8.0) — тот же ложный рапорт,
+    // что и у нечитаемого реестра. Объявления не переписываем: конфликт остаётся видимым
+    // (⚠ и вход S на месте), после починки файла операция повторяема.
+    if (storeRegistryUnparsable(storeDir)) {
+      finish(false, failText(t(lang, 'err.store-registry-unparsable')));
       return;
     }
     const envs = load().envs;

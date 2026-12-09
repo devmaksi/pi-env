@@ -9,7 +9,7 @@ import {
   enableModelsStorage, restoreFromStoreSnapshot,
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryFileState,
-  storeRegistryBrokenInfo, storeRegistryUnreadable, storeRegistryCorruptInfo,
+  storeRegistryBrokenInfo, storeRegistryUnparsable, storeRegistryUnreadable, storeRegistryCorruptInfo,
   storeRegistryDanglingLink, repairStoreRegistry,
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
@@ -549,6 +549,74 @@ test('storeRegistryUnreadable: true только при нечитаемости
     assert.equal(storeRegistryUnreadable(store2), true, 'каталог хранилища не читается — реестр не читается');
   } finally {
     chmodSync(store2, 0o755);
+  }
+});
+
+// Класс «файл, который pi не разберёт»: файл на месте и читается (`present`), но строгий
+// JSON.parse его не берёт (trailing commas, битый JSON) либо результат — примитив. Терпимый
+// парсер pi-env такой файл РАЗБИРАЕТ, и `storeRegistrySources` отдаёт объявления: операции,
+// доверяющие списку, слепы к расхождению. Эмпирика pi 1.8.0: pi install на таком файле выходит
+// кодом 0 с «Installed» и НЕ перезаписывает его, pi remove — «No matching package found", тоже
+// код 0: без guard'а операция рапортовала бы успех, оставив хранилище неприведённым.
+// Границы (тоже эмпирика pi 1.8.0): пустой/пробельный файл и массив pi ПИШЕТ штатно — не guard;
+// не `present` (absent/broken) — не класс разбора (права покрывает storeRegistryUnreadable).
+test('storeRegistryUnparsable: true для trailing commas и битого JSON — pi файл не перезаписывает', () => {
+  const store = tmpDir();
+  writeFileSync(storeSettingsFile(store), '{\n  "packages": ["npm:pi-zentui"],\n}\n');
+  assert.equal(storeRegistryUnparsable(store), true, 'trailing comma: pi-env разбирает терпимо, pi строг');
+  writeFileSync(storeSettingsFile(store), '{oops');
+  assert.equal(storeRegistryUnparsable(store), true, 'битый JSON — не разбирается вовсе');
+  writeFileSync(storeSettingsFile(store), '{\n  "packages": tru\n}');
+  assert.equal(storeRegistryUnparsable(store), true, 'оборванное значение — строгий разбор падает');
+  // контроль расхождения слоёв: тот же файл терпимый парсер разбирает — объявления видны
+  writeFileSync(storeSettingsFile(store), '{\n  "packages": ["npm:pi-zentui"],\n}\n');
+  assert.deepEqual(storeRegistrySources(store), ['npm:pi-zentui'], 'терпимый парсер видит объявления — guard обязателен');
+});
+
+test('storeRegistryUnparsable: примитивы (null, число, строка, логическое) — pi падает с TypeError и не пишет', () => {
+  const store = tmpDir();
+  for (const content of ['null', '42', '"hello"', 'true']) {
+    writeFileSync(storeSettingsFile(store), content);
+    assert.equal(storeRegistryUnparsable(store), true, `содержимое ${content}: pi не запишет реестр`);
+  }
+});
+
+test('storeRegistryUnparsable: разборчивое и записываемое pi — false (объект, массив, пустой, пробелы)', () => {
+  const store = tmpDir();
+  writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  assert.equal(storeRegistryUnparsable(store), false, 'читаемый объект — guard не нужен');
+  writeFileSync(storeSettingsFile(store), '[]');
+  assert.equal(storeRegistryUnparsable(store), false, 'массив: pi нормализует в объект и пишет (эмпирика 1.8.0)');
+  writeFileSync(storeSettingsFile(store), '');
+  assert.equal(storeRegistryUnparsable(store), false, 'пустой файл: pi трактует как пустые настройки и пишет');
+  writeFileSync(storeSettingsFile(store), '   \n');
+  assert.equal(storeRegistryUnparsable(store), false, 'только пробелы — тот же случай, что пустой');
+});
+
+test('storeRegistryUnparsable: не present — false (не класс разбора; права — дело storeRegistryUnreadable)', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  assert.equal(storeRegistryUnparsable(join(store, 'nostore')), false, 'каталога хранилища нет — absent');
+  assert.equal(storeRegistryUnparsable(store), false, 'файла реестра нет — pi создаст его сам');
+  // висячая ссылка: содержимое не разбиралось вовсе; восстановление установкой решает installRepairs
+  symlinkSync(join(store, 'gone.json'), storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryUnparsable(store), false, 'висячая ссылка — broken, а не класс разбора');
+  unlinkSync(storeSettingsFile(store));
+  // каталог на пути реестра: тот же broken, не разбор
+  mkdirSync(join(store, 'dir'), { recursive: true });
+  symlinkSync(join(store, 'dir'), storeSettingsFile(store), 'dir');
+  assert.equal(storeRegistryUnparsable(store), false, 'ссылка на каталог — не класс разбора');
+  unlinkSync(storeSettingsFile(store));
+  rmSync(join(store, 'dir'), { recursive: true, force: true });
+  // файл без прав: нечитаемость (права) — другой класс, его покрывает storeRegistryUnreadable
+  writeFileSync(storeSettingsFile(store), '{oops');
+  chmodSync(storeSettingsFile(store), 0o000);
+  try {
+    assert.equal(storeRegistryUnparsable(store), false, 'нечитаемый файл — не present, guard разбора не при чём');
+    assert.equal(storeRegistryUnreadable(store), true, 'контроль: этот случай покрывает unreadable');
+  } finally {
+    chmodSync(storeSettingsFile(store), 0o644);
   }
 });
 

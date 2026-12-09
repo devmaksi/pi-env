@@ -806,6 +806,28 @@ test('включение хранилища: всё уже в реестре —
   assert.deepEqual(h.log.filter((l) => l.startsWith('storeInstallSources')), []);
 });
 
+// Файл, который pi не разберёт (trailing commas): терпимый парсер pi-env видит объявления,
+// а pi строг — `pi install` вышел бы кодом 0 с «Installed» и НЕ перезаписал файл (эмпирика
+// 1.8.0). Доноска обязана отказать и сказать причину: без guard'а включение рапортовало бы
+// успех, а объявления окружения остались бы без докачки молча.
+test('включение хранилища: реестр, который pi не разберёт — докачка не запускается, причина в статусе', async () => {
+  const { root, agent, env } = rootWithOwnRoots();
+  const store = join(root, '.store');
+  // Общий корень уже наполнен: включение не «первое», реестр сам не дозаполняется —
+  // объявление окружения ушло бы в фоновую очередь `pi install`.
+  mkdirSync(join(store, 'npm', 'node_modules', 'pi-zentui'), { recursive: true });
+  writeFileSync(join(store, 'npm', 'node_modules', 'pi-zentui', 'package.json'),
+    JSON.stringify({ name: 'pi-zentui', version: '1.0.0' }));
+  // Терпимый парсер видит npm:pi-other (и не видит pi-zentui), pi — не разбирает файл вовсе:
+  // без guard'а доноска отправила бы pi install для npm:pi-zentui с ложным рапортом.
+  writeFileSync(join(store, 'settings.json'), '{\n  "packages": ["npm:pi-other"],\n}\n');
+  const h = await storeRun(storeCr({ view: 'store-op' }), root, agent);
+  assert.deepEqual(h.log.filter((l) => l.startsWith('storeInstallSources')), [],
+    'докачка в реестр, который pi не разберёт, не запускается: ' + h.log.join('|'));
+  assert.ok(h.log.includes('status:' + t('ru', 'status.store-registry-unparsable')), h.log.join('|'));
+  assert.equal(lstatSync(join(env, 'npm')).isSymbolicLink(), true, 'включение состоялось');
+});
+
 test('включение хранилища: своё содержимое main переезжает раньше содержимого окружения', async () => {
   const { root, agent } = rootWithOwnRoots();
   mkdirSync(join(agent, 'npm', 'node_modules', 'pi-ssh-remote'), { recursive: true });

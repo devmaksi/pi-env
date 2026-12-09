@@ -751,6 +751,53 @@ export function storeRegistryUnreadable(storeDir: string): boolean {
 }
 
 /**
+ * Реестр хранилища НЕ РАЗБИРАЕТСЯ PI (в отличие от `storeRegistryUnreadable` — про права,
+ * и от `storeRegistryCorruptInfo` — про терпимый парсер самого pi-env): файл на месте и
+ * читается (`present`), но строгий `JSON.parse` его не берёт — trailing commas, битый JSON —
+ * либо разбор проходит, но результат не объект (примитивы: pi падает с TypeError). Терпимый
+ * парсер pi-env (`readJsonFileDetailed`, trailing commas — политика читателя) такой файл
+ * РАЗБИРАЕТ, и `storeRegistrySources` отдаёт из него объявления: слои операций слепы к
+ * расхождению — пустой (или полный) список не доказывает, что pi запишет реестр.
+ * Эмпирика pi 1.8.0: `pi install` на таком settings.json выходит кодом 0 с «Installed», но
+ * файл НЕ перезаписан (объявление не записано; в stderr — Warning и stack JSON.parse),
+ * `pi remove` — «No matching package found», тоже код 0: операция рапортовала бы успех,
+ * оставив хранилище неприведённым. Поэтому перед pi-командами в хранилище спрашивают этот
+ * предикат наряду с `storeRegistryUnreadable`: при `true` команды не запускают — говорят
+ * причину (текст — про содержимое файла, а не про доступ).
+ *
+ * Границы (тоже эмпирика pi 1.8.0, НЕ этот класс):
+ * - пустой или состоящий из пробелов файл — pi трактует его как пустые настройки и ПИШЕТ
+ *   в него штатно (даже с Warning «Unexpected end of JSON input»), поэтому `false`;
+ * - массив — pi нормализует его в объект и пишет, поэтому `false`;
+ * - не `present` (отсутствие, висячая ссылка, каталог, отсутствие прав) — не класс разбора:
+ *   отсутствие pi создаёт сам, права покрывает `storeRegistryUnreadable`, а висячая ссылка
+ *   или каталог на пути — дела `storeRegistryFileState`/`storeRegistryBrokenInfo`
+ *   (восстановление установкой там решает `installRepairs`).
+ */
+export function storeRegistryUnparsable(storeDir: string): boolean {
+  if (storeRegistryFileState(storeDir) !== 'present') return false;
+  const file = storeSettingsFile(storeDir);
+  let content: string;
+  try {
+    content = readFileSync(file, 'utf8');
+  } catch {
+    // файл был present (читался секундой ранее), но чтение не удалось: непроведимость разбора
+    // не доказана — страхуемся guard'ом (тот же принцип, что у `isNoAccess`: сбой fs ≠ «разбирается»)
+    return true;
+  }
+  if (content.trim() === '') return false; // pi пишет в пустой файл как в пустые настройки
+  let value: unknown;
+  try {
+    value = JSON.parse(content);
+  } catch {
+    return true; // trailing commas, битый JSON: pi предупреждает и файл не перезаписывает
+  }
+  // Примитивы (null, число, строка, логическое) — pi падает с TypeError и не пишет;
+  // массивы он нормализует в объект — пишет, поэтому не guard.
+  return !(typeof value === 'object' && value !== null);
+}
+
+/**
  * Реестр — висячая симлинк-ссылка: по пути `<store>/settings.json` стоит ссылка, а её цель
  * доказано отсутствует (ENOENT/ENOTDIR — цели нигде нет). Единственное состояние `broken`
  * реестра, которое чинится автоматически безопасно: у ссылки нет содержимого (цель отсутствует),

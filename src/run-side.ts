@@ -12,7 +12,7 @@ import {
   disableStoreRoots, enableStoreRoots, envRootDir, snapshotStoreManifest, STORE_ROOTS,
   ARTIFACT_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot, mergeStoreRegistry, mergeRootContents, rootLinkState,
   pruneAgentSnapshots, prunePackageSnapshots, storeAgentKey, storePackagesRoot,
-  storeRegistrySources, storeRegistryUnreadable, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
+  storeRegistrySources, storeRegistryUnparsable, storeRegistryUnreadable, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
 import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
 import { t } from './i18n.js';
@@ -472,10 +472,16 @@ function storeOperation(loop: Loop, names: string[]): void {
     // Доноска: объявления окружения, которых нет в реестре хранилища, ставятся в хранилище.
     // Нечитаемый реестр — не «пустой реестр»: `storeRegistrySources` отдаёт [] без признака
     // ошибки, и все объявления ушли бы в pi install, который на недоступный путь не запишет
-    // (код 0 и «Installed» — ложный успех). Команды не запускаем, причину говорим: без неё
-    // включение рапортовало бы успех, а пакеты окружения остались бы без докачки молча.
+    // (код 0 и «Installed» — ложный успех). Файл, который pi не разберёт (trailing commas,
+    // битый JSON — терпимый парсер pi-env его видит, а pi строг), — тот же класс: pi install
+    // выходит кодом 0 и файл НЕ перезаписывает (эмпирика pi 1.8.0). Команды не запускаем в
+    // обоих случаях, причину говорим: без неё включение рапортовало бы успех, а пакеты
+    // окружения остались бы без докачки молча. Тексты разные: нечитаемость — про доступ,
+    // неразборчивость — про содержимое файла (`storeRegistryUnparsable`).
     if (cr.packages.length > 0 && storeRegistryUnreadable(store)) {
       loop.status(t(lang, 'status.store-registry-unreadable'));
+    } else if (cr.packages.length > 0 && storeRegistryUnparsable(store)) {
+      loop.status(t(lang, 'status.store-registry-unparsable'));
     } else {
       const registry = new Set(storeRegistrySources(store));
       const missing = cr.packages.filter((src) => !registry.has(src));

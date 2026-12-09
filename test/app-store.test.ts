@@ -690,6 +690,41 @@ test('сквозной: провал pi remove останавливает чис
   assert.ok(painted.join('\n').includes(t('ru', 'status.orphans-partial', { done: 1, n: 3 })), painted.join('\n').slice(-3000));
 });
 
+// Файл, который pi не разберёт (trailing commas): терпимый парсер видит объявления (осиротевшие
+// видны, строка чистки существует), а pi считает файл пустым — `pi remove` отвечает
+// «No matching package found», код 0, и очередь рапортовала бы ложный успех (тот же класс,
+// что guard нечитаемого реестра). Команды не запускаются, причина звучит: осиротевшие
+// остаются видимыми, повтор операции идемпотентен после починки файла.
+test('сквозной: чистка осиротевших при реестре, который pi не разберёт — ноль pi remove, причина в статусе', async () => {
+  const agent = agentWithPackage(); // main объявляет pi-zentui — он осиротевшим не считается
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  for (const name of ['pi-orphan-a', 'pi-orphan-b']) {
+    const dir = join(store, 'npm', 'node_modules', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
+  }
+  // Терпимый парсер видит оба объявления (осиротевшие видны, строка чистки есть), pi — не разбирает файл вовсе.
+  const raw = '{\n  "packages": ["npm:pi-orphan-a", "npm:pi-orphan-b"],\n}\n';
+  writeFileSync(join(store, 'settings.json'), raw);
+  // ↓×4 — строка чистки (пакеты 0-1, «Обновить все» 2, «Установить» 3).
+  const { painted, launches } = await driveAt(rt, ['tab', 'down', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  await new Promise((r) => setTimeout(r, 20));
+  const frames = painted.join('\n');
+  const rem = launches.filter((l) => piLaunch(l) && l.args[0] === 'remove');
+  assert.deepEqual(rem, [], 'чистка при реестре, который pi не разберёт, pi remove не запускает: ' + JSON.stringify(launches));
+  assert.ok(frames.includes(t('ru', 'status.orphans-partial', { done: 0, n: 2 })), frames.slice(-3000));
+  // Кадр режет статус-строку по ширине, а полный текст с причиной длиннее (~99 символов
+  // против видимых ~96): проверяется видимое начало — утверждение причины (до «—»).
+  const reasonHead = t('ru', 'err.store-registry-unparsable').split(' — ')[0];
+  assert.ok(frames.includes(reasonHead), 'причина отказа видна: ' + frames.slice(-3000));
+  assert.ok(!frames.includes(t('ru', 'status.orphans-removed', { n: 2 })), 'ложный рапорт чистки: ' + frames.slice(-3000));
+  assert.equal(readFileSync(join(store, 'settings.json'), 'utf8'), raw, 'файл реестра не тронут');
+});
+
 // ─── разрешение конфликта источников пакета одним действием ──────────
 
 interface ResolveFixture { rt: string; store: string; agent: string }
@@ -897,6 +932,29 @@ test('сквозной: S на конфликте при нечитаемом р
   }
 });
 
+// Файл, который pi не разберёт (trailing commas): терпимый парсер видит объявления реестра,
+// вход S доступен, а pi remove/install выходит кодом 0 и ничего не пишет (эмпирика pi 1.8.0:
+// «No matching package»/«Installed», файл не перезаписан) — ложный рапорт разрешения оставил
+// бы хранилище неприведённым. Команды не запускаются, объявления не переписываются: конфликт
+// остаётся видимым (⚠ и вход S на месте), повтор операции идемпотентен после починки файла.
+test('сквозной: S на конфликте при реестре, который pi не разберёт — операций в хранилище нет, причина в статусе', async () => {
+  const fx = conflictRoot();
+  writeFileSync(join(fx.store, 'settings.json'), '{\n  "packages": ["npm:pi-open-tui@0.4.6"],\n}\n');
+  const { painted, launches } = await driveAt(fx.rt, KEYS_RESOLVE, fx.agent);
+  const ops = launches.filter((l) => piLaunch(l) && (l.args[0] === 'remove' || l.args[0] === 'install'));
+  assert.deepEqual(ops, [], 'pi-команды в хранилище, которое pi не разберёт, не запускаются: ' + JSON.stringify(launches));
+  // Объявления не переписаны: конфликт остаётся видимым, после починки файла операция повторяема
+  assert.deepEqual(settingsOf(join(fx.rt, 'dev-vtb')).packages, ['npm:pi-open-tui@0.4.6', 'npm:pi-zentui']);
+  assert.deepEqual(settingsOf(join(fx.rt, 'dev-supo')).packages, ['npm:pi-open-tui', 'npm:pi-zentui']);
+  assert.deepEqual(settingsOf(fx.agent).packages, ['npm:pi-open-tui'], 'основной агент не тронут');
+  const all = painted.join('\n');
+  // Кадр режет статус-строку по ширине, а полный текст с причиной длиннее: проверяется видимое
+  // начало — шаблон отказа + утверждение причины (до «исправьте файл реестра вручную»).
+  const reasonHead = t('ru', 'err.store-registry-unparsable').split(' — ')[0];
+  assert.ok(all.includes(t('ru', 'status.conflict-error', { name: 'npm:pi-open-tui', v: reasonHead })), all.slice(-1500));
+  assert.ok(!all.includes(t('ru', 'status.conflict-resolved', { name: 'npm:pi-open-tui', winner: 'npm:pi-open-tui', envs: 3 })), 'ложный рапорт разрешения');
+});
+
 // Доноска реестра после включения хранилища: нечитаемый `<store>/settings.json` — не «пустой
 // реестр», и все объявления формы ушли бы в фоновую очередь `pi install`, который туда не
 // запишет (код 0 и «Installed» — ложный успех). Команды не запускаются, причина звучит в статусе.
@@ -929,6 +987,38 @@ test('сквозной: включение хранилища при нечит�
   } finally {
     chmodSync(join(store, 'settings.json'), 0o644);
   }
+});
+
+// Файл, который pi не разберёт (trailing commas): терпимый парсер видит реестр (объявления
+// видны), объявление окружения ушло бы в фоновую очередь `pi install`, а pi на таком файле
+// выходит кодом 0 с «Installed» и НЕ перезаписывает его (эмпирика pi 1.8.0) — ложный успех
+// докачки. Команды не запускаются, причина звучит в статусе; включение при этом состоялось.
+test('сквозной: включение хранилища при реестре, который pi не разберёт — докачка объявлений не запускается, причина в статусе', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  const store = join(rt, '.store');
+  // Общий корень уже наполнен: включение не «первое», реестр сам не дозаполняется —
+  // объявление окружения ушло бы в фоновую очередь `pi install`.
+  mkdirSync(join(store, 'npm', 'node_modules', 'pi-zentui'), { recursive: true });
+  writeFileSync(join(store, 'npm', 'node_modules', 'pi-zentui', 'package.json'),
+    JSON.stringify({ name: 'pi-zentui', version: '1.0.0' }));
+  // Терпимый парсер видит только pi-other (не pi-zentui) — без guard'а докачка отправила бы
+  // pi install для pi-zentui с ложным рапортом.
+  writeFileSync(join(store, 'settings.json'), '{\n  "packages": ["npm:pi-other"],\n}\n');
+  const { painted, launches } = await driveAt(rt, ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.equal(launches.filter((l) => piLaunch(l) && l.args[0] === 'install').length, 0,
+    'докачка не должна запускать pi install в реестр, который pi не разберёт: ' + JSON.stringify(launches));
+  // Кадр режет статус-строку по ширине, а полный текст длиннее: проверяется видимое
+  // начало — утверждение причины (до «—»). Общий текст не включён: он не влезает в кадр.
+  const reasonHead = t('ru', 'status.store-registry-unparsable').split(' — ')[0];
+  assert.ok(frames.includes(reasonHead), frames.slice(-2500));
+  assert.ok(!frames.includes(t('ru', 'status.store-enabled')), 'общий факт включения неважнее причины: ' + frames.slice(-2500));
+  // включение состоялось: связь окружения с общим корнем на месте
+  assert.equal(readlinkSync(join(rt, 'e0', 'npm')), join(store, 'npm'));
 });
 
 // Победитель не доехал до реестра (шаг в хранилище отменён или упал): конфликта в снимке
