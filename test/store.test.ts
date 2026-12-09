@@ -467,7 +467,11 @@ test('storeRegistryBrokenInfo: симлинк на нечитаемую запи
     assert.equal(storeRegistryFileState(store), 'broken', 'fileState видит файл сквозь ссылку');
     // путь к цели закрыт правами (каталог в середине пути без execute): тот же класс
     chmodSync(join(store, 'sub'), 0o000);
-    assert.equal(storeRegistryBrokenInfo(store).unreadable, true, 'цель недоступна из-за прав — отсутствие не доказано');
+    const trav = storeRegistryBrokenInfo(store);
+    assert.equal(trav.unreadable, true, 'цель недоступна из-за прав — отсутствие не доказано');
+    // Находка перепроверки: pi install сквозь закрытый traversal не напишет — обещать установку
+    // нельзя, installRepairs всегда false при unreadable
+    assert.equal(trav.installRepairs, false, 'запись по недоступному пути невозможна');
     chmodSync(join(store, 'sub'), 0o755);
     // права восстановлены — прежняя картина
     chmodSync(target, 0o644);

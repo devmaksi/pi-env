@@ -654,7 +654,9 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * независимый от связи окружений — вкладка обязана показать его и когда хранилище «не
  * подключено» (иначе «не подключено» и совет включить скрыли бы настоящую причину: каталог
  * есть, его просто не прочесть). Симлинк на недостающую цель и на нечитаемый КАТАЛОГ-цель —
- * не этот случай: реестра как читаемого файла нет, и «нет в реестре» правда.
+ * не этот случай: реестра как читаемого файла нет, и «нет в реестре» правда. При `unreadable: true`
+ * `installRepairs` всегда false: запись по недоступному пути невозможна (traversal закрыт),
+ * и обещание установки там было бы неправдой.
  */
 export type StoreRegistryBroken = { target: string | null; installRepairs: boolean; unreadable: boolean };
 
@@ -723,7 +725,10 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
       unreadable = isNoAccess(err);
     }
   }
-  return { target, installRepairs: st === undefined && isDirectory(dirname(target)), unreadable };
+  // Находка перепроверки: при unreadable installRepairs всегда false — запись по недоступному
+  // пути невозможна (traversal закрыт: pi install сквозь него не напишет), и обещание установки
+  // там было бы неправдой. При unreadable:false формула прежняя
+  return { target, installRepairs: st === undefined && isDirectory(dirname(target)) && !unreadable, unreadable };
 }
 
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */
