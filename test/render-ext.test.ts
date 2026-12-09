@@ -135,7 +135,7 @@ test('реестр не читается и установка его восст
   const target = '/root/.store/real/settings.json';
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target, installRepairs: true, unreadable: false },
+    storeRegistryBroken: { target, installRepairs: true, unreadable: false, dangling: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
@@ -148,20 +148,41 @@ test('реестр не читается и установка его восст
 });
 
 // Каталог цели удалён (переезд `PI_ENV_STORE`): pi install завершается кодом 0 и не пишет ни
-// реестра, ни файлов пакета — подсказка «Установить» здесь была бы ложью, поэтому подсказка
-// про ручную починку, а цель ссылки по-прежнему показана.
-test('реестр не читается и установка не поможет: подсказка про ручную починку, не про установку', () => {
+// реестра, ни файлов пакета — подсказка «Установить» здесь была бы ложью. Это состояние
+// (`dangling`) чинит клавиша `R` на вкладке «Окружения» (storeRegistryDanglingLink →
+// repairStoreRegistry), поэтому подсказка ведёт к ней, а не к ручной работе: конвенция проекта —
+// подсказка печатается только там, где клавиша что-то делает. Цель ссылки по-прежнему показана.
+test('реестр не читается и установка не поможет, зато R: подсказка про R, не про ручную починку', () => {
   const target = '/old/place/settings.json';
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target, installRepairs: false, unreadable: false },
+    storeRegistryBroken: { target, installRepairs: false, unreadable: false, dangling: true },
   };
-  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  const s = render({ state, envs: [env('dev-supo', [])], width: 120, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.path', { v: target })), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint-repair')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Ссылка на каталог-цель: состояние broken, но `R` его не чинит (storeRegistryDanglingLink —
+// false: stat по ссылке проходит, замена каталога файлом уничтожила бы данные), и установка
+// не обещается — остаётся ручная починка. Тот же кадр, что у висячей ссылки, минус совет R:
+// подсказка обязана различать два состояния, иначе она советовала бы клавишу, которая молчит.
+test('ссылка на каталог-цель: R не чинит, подсказка остаётся ручной', () => {
+  const target = '/store/linkdir/settings.json';
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target, installRepairs: false, unreadable: false, dangling: false },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 120, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-broken.path', { v: target })), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint-repair')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
-  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
 });
 
 // Каталог (иная запись-не-файл) на пути `<store>/settings.json`: ни ссылки, ни установки —
@@ -169,11 +190,12 @@ test('реестр не читается и установка не поможе
 test('на пути реестра каталог: «не читается», без пути ссылки и без обещания установки', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target: null, installRepairs: false, unreadable: false },
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: false, dangling: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint-repair')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.path').split('{')[0]), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
@@ -186,6 +208,7 @@ test('без деталей поломки подсказка осторожна
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint-repair')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
 });
 
@@ -194,7 +217,7 @@ test('нечитаемый реестр с длинной целью ссылк�
   const target = '/store/' + 'a-b-c/'.repeat(30) + 'settings.json';
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target, installRepairs: true, unreadable: false },
+    storeRegistryBroken: { target, installRepairs: true, unreadable: false, dangling: false },
   };
   for (const lang of ['ru', 'en']) {
     for (const width of [40, 62, 90]) {
@@ -295,7 +318,7 @@ test('битый реестр и нет общего корня: сначала 
 test('реестр не читается, а хранилище не включено: «не подключено», а не совет жать R', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
-    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false },
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false, dangling: false },
   };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
@@ -338,7 +361,7 @@ test('связи окружения биты, файла реестра нет �
 test('нечитаемый реестр и несвязанное окружение: говорит про включение, а не про корень', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false },
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false, dangling: false },
   };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
@@ -354,7 +377,7 @@ test('нечитаемый реестр и несвязанное окружен
 test('нечитаемый реестр и связанное окружение: строка про реестр, а не про включение', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false },
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false, dangling: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
@@ -373,7 +396,7 @@ test('нечитаемый реестр и связанное окружение
 test('реестр не читается из-за прав и окружение не связано: строка про реестр, подсказка про права', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
-    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true, dangling: false },
   };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
@@ -391,7 +414,7 @@ test('реестр не читается из-за прав и окружени�
 test('реестр не читается из-за прав и связанное окружение: строка про реестр, подсказка про права', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
-    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true, dangling: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
@@ -410,7 +433,7 @@ test('реестр не читается из-за прав и связанно�
 test('unreadable-реестр с известной целью: путь цели и подсказка про права, без обещания установки', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
-    storeRegistryBroken: { target: '/store/sub/settings.json', installRepairs: true, unreadable: true },
+    storeRegistryBroken: { target: '/store/sub/settings.json', installRepairs: true, unreadable: true, dangling: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
@@ -426,7 +449,7 @@ test('unreadable-реестр с известной целью: путь цел�
 test('unreadable-подсказка про права: ru и en, узкий кадр держит инвариант рамки', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true, dangling: false },
   };
   for (const lang of ['ru', 'en']) {
     const s = render({ state: { ...state, language: lang }, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });

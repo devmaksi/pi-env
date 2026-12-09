@@ -377,8 +377,10 @@ test('сквозной: реестр хранилища — висячая сс�
 
 // Тот же оборванный реестр, но каталога цели нет: проверено на настоящем pi 1.7.0 — `pi install`
 // завершается кодом 0 с «Installed» и не создаёт ни реестра, ни файлов пакета. Значит подсказка
-// «＋ Установить» здесь была бы ложью: вкладка советует починить путь вручную и показывает цель.
-test('сквозной: реестр — ссылка в отсутствующий каталог: подсказка про ручную починку', async () => {
+// «＋ Установить» здесь была бы ложью. Это состояние (`dangling`) чинит `R` на вкладке
+// «Окружения» (storeRegistryDanglingLink → repairStoreRegistry), поэтому вкладка советует R,
+// а не ручную работу, и показывает цель.
+test('сквозной: реестр — ссылка в отсутствующий каталог: подсказка про R, а не про ручную починку', async () => {
   const agent = tmpDir();
   writeFileSync(join(agent, 'settings.json'), JSON.stringify({}));
   writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { p: { models: { m: {} } } } }));
@@ -392,8 +394,9 @@ test('сквозной: реестр — ссылка в отсутствующ�
   const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
   const frames = painted.join('\n');
   assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken'))), frames.slice(-2500));
-  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.hint'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.hint-repair'))), frames.slice(-2500));
   assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.path', { v: '' })) && f.includes('/.store/gone/settings')), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.hint'))), frames.slice(-2500));
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty.hint'))), frames.slice(-2500));
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
 });

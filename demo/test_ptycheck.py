@@ -59,7 +59,7 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            M_INSTALL_HINT, M_LEFT_MID, M_LIST, M_MANUAL_HINT, M_MCP, M_MODELS_UNREADABLE, M_NAME_INVALID, M_NARROW_ABOUT, M_NARROW_ENVS,
                            M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_SETTINGS, M_NO_ACCESS_STORE, M_NO_INFO_PATH,
                            M_NO_SPACE_HINT, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2,
-                           M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_SETTINGS,
+                           M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_REPAIR_HINT, M_SETTINGS,
                            M_SP1, M_SP2, M_SP3, M_SPUP, M_STORE_CONFIRM, M_STORE_LINKED,
                            M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_STORE_REPAIRED,
                            M_STORE_UNREADABLE,
@@ -103,7 +103,7 @@ CARET_CHECKS = 3    # caret_checks: Home, End, Delete
 LINKED_CHECKS = 30  # store_linked_checks: 7 корней × 3 связи + состав + модели + корзина + снимки + реестр
 OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых + деревья пакетов + models.json + артефакты
 # registry_frame_checks: число проверок на состояние реестра (пара «позитив + отрицание»)
-REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5, "unreadable": 6,
+REGISTRY_CHECKS = {"empty": 3, "dangling": 6, "dangling-gone": 6, "dir": 5, "unreadable": 6,
                    "corrupt": 8}
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
@@ -2065,9 +2065,23 @@ class RegistryChecksTest(unittest.TestCase):
             target = str(fx["store"] / "gone" / "settings.json")
             checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN,
                                                  registry_path_marker(target, COLS),
-                                                 M_MANUAL_HINT)), "dangling-gone")
+                                                 M_REPAIR_HINT)), "dangling-gone")
             self.assertEqual(failures(checks), [])
             self.assertGreaterEqual(len(checks), REGISTRY_CHECKS["dangling-gone"])
+
+    def test_dangling_gone_manual_instead_of_repair_fails(self):
+        # мутация: вернуть ручную подсказку в ветку висячей ссылки — совет R исчезает из кадра,
+        # хотя клавиша чинит именно это состояние (прежний дефект карточки)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dangling-gone")
+            target = str(fx["store"] / "gone" / "settings.json")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN,
+                                                 registry_path_marker(target, COLS),
+                                                 M_MANUAL_HINT)), "dangling-gone")
+            self.assertEqual(len(failures(checks)), 2)
+            self.assertIn(M_REPAIR_HINT, failures(checks)[0])
+            self.assertIn(M_MANUAL_HINT, failures(checks)[1])
 
     def test_dangling_gone_install_promise_fails(self):
         # мутация: installRepairs всегда true — установка обещана там, где pi ничего не создаст
@@ -2325,6 +2339,9 @@ class RegistryChecksTest(unittest.TestCase):
             self.assertIn(marker, needles["enable-unreadable"])
         self.assertIn(M_LIST, needles["narrow"])
         self.assertIn(M_UNREADABLE_HINT, needles["registry-unreadable"])
+        # фаза «цели нет»: игла — подсказка про R (работающее средство кадра, а не только
+        # строка состояния): её исчезновение из PHASES роняет и гейт шага (REGISTRY_MARKERS)
+        self.assertIn(M_REPAIR_HINT, needles["registry-dangling-gone"])
         # фаза «битое содержимое»: иглы — строка состояния, причина разбора и ручная подсказка
         for marker in (M_REGISTRY_BROKEN, M_CORRUPT_REASON, M_MANUAL_HINT):
             self.assertIn(marker, needles["registry-corrupt"])
@@ -2403,6 +2420,7 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_REGISTRY_BROKEN, ru["ext.store.registry-broken"])
         self.assertEqual(M_INSTALL_HINT, ru["ext.store.registry-empty.hint"])
         self.assertEqual(M_MANUAL_HINT, ru["ext.store.registry-broken.hint"])
+        self.assertEqual(M_REPAIR_HINT, ru["ext.store.registry-broken.hint-repair"])
         self.assertEqual(M_UNREADABLE_HINT, ru["ext.store.registry-broken.hint-unreadable"])
         self.assertEqual(M_INSTALL_BTN, "＋ " + ru["btn.install"])
         self.assertEqual(M_STORE_NOT_CONNECTED, ru["ext.store.empty"])
@@ -2485,7 +2503,7 @@ class MarkerLocaleTest(unittest.TestCase):
         markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
                    M_NAME_INVALID, M_REGISTRY_EMPTY, M_REGISTRY_BROKEN, M_INSTALL_BTN,
-                   M_INSTALL_HINT, M_MANUAL_HINT, M_UNREADABLE_HINT, M_STORE_NOT_CONNECTED,
+                   M_INSTALL_HINT, M_MANUAL_HINT, M_REPAIR_HINT, M_UNREADABLE_HINT, M_STORE_NOT_CONNECTED,
                    M_REGISTRY_PATH, M_CORRUPT_REASON,
                    M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2, M_STORE_REPAIRED,
                    M_STORE_UNREADABLE, M_MODELS_UNREADABLE, M_NO_ACCESS_STORE,

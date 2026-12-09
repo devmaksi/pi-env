@@ -171,6 +171,7 @@
   "ext.store.registry-empty.hint": "＋ Install — add a package to the store",
   "ext.store.registry-broken": "The store registry cannot be read",
   "ext.store.registry-broken.hint": "Recreate <store>/settings.json by hand",
+  "ext.store.registry-broken.hint-repair": "R on the Environments tab — restore the registry",
   "ext.store.registry-broken.hint-unreadable": "Restore access to <store>/settings.json",
   "ext.store.registry-broken.path": "Registry: {v}",
   "ext.conflict.title": "Conflict “{name}”: winning source",

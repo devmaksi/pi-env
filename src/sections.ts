@@ -780,12 +780,18 @@ function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean;
   // на пути `<store>/settings.json`. «Реестр пуст» было бы неправдой: объявлений нет не потому,
   // что реестр пуст, а потому, что его не прочесть.
   if (reg === 'broken') {
-    // Обещать установку можно только когда pi действительно пересоздаст файл по ссылке: по
-    // проверенному на pi 1.7.0 поведению он пишет реестр по оборванной ссылке, лишь когда каталог
-    // цели на месте (иначе — код 0, «Installed» и ноль созданных файлов). Каталог вместо файла
-    // установкой не лечится. Нет деталей (`null`) — тоже самая осторожная ветка: ручная починка.
+    // Подсказка обязана вести к работающему средству (конвенция: подсказка печатается только
+    // там, где клавиша что-то делает). Порядок: установка — когда pi действительно пересоздаст
+    // файл по ссылке (проверено на pi 1.7.0: он пишет реестр по оборванной ссылке, лишь когда
+    // каталог цели на месте и записываем; иначе код 0, «Installed» и ноль созданных файлов);
+    // `R` на вкладке «Окружения» — когда состояние чинит именно он (висячая ссылка: цель
+    // доказано отсутствует, `storeRegistryDanglingLink` → `repairStoreRegistry`); остальное
+    // (каталог на пути, ссылка на каталог-цель, нет деталей) — ручная починка: `R` там
+    // no-op, а установка ничего не создаст. Нет деталей (`null`) — тоже самая осторожная ветка.
     const info = ctx.state.storeRegistryBroken;
-    const hint: StrKey = info?.installRepairs === true ? 'ext.store.registry-empty.hint' : 'ext.store.registry-broken.hint';
+    const hint: StrKey = info?.installRepairs === true ? 'ext.store.registry-empty.hint'
+      : info?.dangling === true ? 'ext.store.registry-broken.hint-repair'
+        : 'ext.store.registry-broken.hint';
     return { line: 'ext.store.registry-broken', hint, warn: true, path: info?.target ?? null, reason: null };
   }
   // Реестр на месте и читается, но содержимое не разбирается: «реестр пуст» было бы неправдой —

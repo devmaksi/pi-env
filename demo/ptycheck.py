@@ -198,6 +198,7 @@ M_REGISTRY_BROKEN = "Реестр хранилища не читается"  # e
 M_INSTALL_BTN = "＋ Установить"  # строка кнопки: '＋ ' + btn.install
 M_INSTALL_HINT = "＋ Установить — добавить пакет в хранилище"  # ext.store.registry-empty.hint
 M_MANUAL_HINT = "Пересоздайте <store>/settings.json вручную"  # ext.store.registry-broken.hint (литерал <store>)
+M_REPAIR_HINT = "R на вкладке «Окружения» — восстановить реестр"  # ext.store.registry-broken.hint-repair
 M_UNREADABLE_HINT = "Восстановите доступ к <store>/settings.json"  # ext.store.registry-broken.hint-unreadable (литерал <store>)
 M_STORE_NOT_CONNECTED = "Хранилище не подключено"  # ext.store.empty
 M_REGISTRY_PATH = "Реестр: "  # префикс ext.store.registry-broken.path: '{v}' — цель ссылки
@@ -1790,14 +1791,22 @@ def registry_frame_checks(checks: list[tuple[bool, str]], text: str, fx: dict[st
             (M_STORE_NOT_CONNECTED, False, "пустой реестр: «Хранилище не подключено» не появляется"),
         ]
     elif kind in targets:
-        hint = M_INSTALL_HINT if kind == "dangling" else M_MANUAL_HINT
-        other = M_MANUAL_HINT if kind == "dangling" else M_INSTALL_HINT
+        # Подсказка broken-ветки различает состояния: каталог цели на месте — установка (pi
+        # пересоздаст файл по ссылке); цели нет (висячая ссылка) — чинит `R` на вкладке
+        # «Окружения» (storeRegistryDanglingLink → repairStoreRegistry). Пара обязательна:
+        # чужие подсказки обязаны отсутствовать — совет R там, где клавиша молчит (и наоборот),
+        # и ложное обещание установки — оба дефект одного класса.
+        if kind == "dangling":
+            hint, others = M_INSTALL_HINT, (M_MANUAL_HINT, M_REPAIR_HINT)
+        else:
+            hint, others = M_REPAIR_HINT, (M_MANUAL_HINT, M_INSTALL_HINT)
         pairs = [
             (M_REGISTRY_BROKEN, True, "строка «Реестр хранилища не читается»"),
             (registry_path_marker(targets[kind], cols), True,
              f"цель ссылки показана: «{targets[kind]}»"),
             (hint, True, "подсказка под это состояние показана"),
-            (other, False, "чужая подсказка исключена"),
+            (others[0], False, "чужая подсказка исключена"),
+            (others[1], False, "вторая чужая подсказка исключена"),
             (M_STORE_NOT_CONNECTED, False, "«Хранилище не подключено» не появляется"),
         ]
     elif kind == "dir":
@@ -2238,7 +2247,7 @@ PHASES = (
      (M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_UNRESOLVED)),
     ("registry-empty", "пустой реестр", (M_REGISTRY_EMPTY,)),
     ("registry-dangling", "нечитаемый реестр: цель на месте", (M_REGISTRY_BROKEN,)),
-    ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
+    ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN, M_REPAIR_HINT)),
     ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
     ("registry-unreadable", "нечитаемый реестр: нет прав", (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
     ("registry-corrupt", "битое содержимое реестра",
@@ -2274,7 +2283,9 @@ PHASE_SETUPS = {
 REGISTRY_MARKERS = {
     "registry-empty": M_REGISTRY_EMPTY,
     "registry-dangling": M_REGISTRY_BROKEN,
-    "registry-dangling-gone": M_REGISTRY_BROKEN,
+    # гейт фазы «цели нет» — именно подсказка про R: шаг ждёт не просто строку состояния, а
+    # работающее средство кадра (кадр без подсказки фаза не должна считать пройденным)
+    "registry-dangling-gone": M_REPAIR_HINT,
     "registry-dir": M_REGISTRY_BROKEN,
     "registry-unreadable": M_REGISTRY_BROKEN,
     "registry-corrupt": M_REGISTRY_BROKEN,

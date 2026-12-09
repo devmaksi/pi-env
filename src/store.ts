@@ -637,7 +637,8 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
 
 /**
  * Подробности поломки реестра для состояния `broken`: куда ведёт ссылка (`null`, если это не
- * ссылка, а каталог или иная запись-не-файл) и сможет ли `pi install` восстановить файл.
+ * ссылка, а каталог или иная запись-не-файл), сможет ли `pi install` восстановить файл и
+ * починит ли его клавиша `R` (висячая ссылка — `dangling`).
  *
  * `installRepairs` — не предположение, а проверенное на pi 1.7.0 поведение: по оборванной
  * ссылке pi пишет реестр, только когда каталог цели на месте; если каталога цели нет, он
@@ -663,8 +664,15 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * не этот случай: реестра как читаемого файла нет, и «нет в реестре» правда. При `unreadable: true`
  * `installRepairs` всегда false: запись по недоступному пути невозможна (traversal закрыт),
  * и обещание установки там было бы неправдой.
+ *
+ * `dangling` — состояние чинит клавиша `R` на вкладке «Окружения» (`storeRegistryDanglingLink` →
+ * `repairStoreRegistry`): висячая ссылка с доказанно отсутствующей целью. Это НЕ вывод из двух
+ * других полей: broken && !unreadable && target !== null && !installRepairs объединяет висячую
+ * ссылку без записываемого родителя (чинится `R`) и ссылку на каталог-цель (не чинится — замена
+ * каталога файлом уничтожила бы данные), поэтому подсказка обязана опираться на этот факт,
+ * а не на догадку: конвенция проекта — подсказка печатается только там, где клавиша что-то делает.
  */
-export type StoreRegistryBroken = { target: string | null; installRepairs: boolean; unreadable: boolean };
+export type StoreRegistryBroken = { target: string | null; installRepairs: boolean; unreadable: boolean; dangling: boolean };
 
 /** Каталог ли это (любой сбой чтения — «нет»: обещать запись нельзя). */
 function isDirectory(path: string): boolean {
@@ -704,7 +712,7 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
     if (lstatSync(file).isSymbolicLink()) link = readlinkSync(file);
   } catch (err) {
     // путь хранилища не читается: проверить ссылку и запись нельзя — это нечитаемый каталог
-    if (isNoAccess(err)) return { target: null, installRepairs: false, unreadable: true };
+    if (isNoAccess(err)) return { target: null, installRepairs: false, unreadable: true, dangling: false };
     /* записи нет */
   }
   if (link === null) {
@@ -714,12 +722,12 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
     // доступа, а не к «цели нет»
     try {
       accessSync(file, constants.R_OK);
-      return { target: null, installRepairs: false, unreadable: false };
+      return { target: null, installRepairs: false, unreadable: false, dangling: false };
     } catch (err) {
-      if (isNoAccess(err)) return { target: null, installRepairs: false, unreadable: true };
+      if (isNoAccess(err)) return { target: null, installRepairs: false, unreadable: true, dangling: false };
       /* запись пропала между проверками — самая осторожная ветка */
     }
-    return { target: null, installRepairs: false, unreadable: false };
+    return { target: null, installRepairs: false, unreadable: false, dangling: false };
   }
   const target = isAbsolute(link) ? link : resolve(dirname(file), link);
   // цель уже есть (в том числе каталог) → запись по пути не выйдет; каталог цели отсутствует →
@@ -750,7 +758,7 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   // там было бы неправдой. Запись в сам каталог цели обязательна (canWriteDir): существование
   // каталога записи не доказывает — 0555-родитель цели проходил бы guard и получал обещание
   // установки там, где pi ничего не создаст (эмпирика pi 1.7.0)
-  return { target, installRepairs: st === undefined && isDirectory(dirname(target)) && canWriteDir(dirname(target)) && !unreadable, unreadable };
+  return { target, installRepairs: st === undefined && isDirectory(dirname(target)) && canWriteDir(dirname(target)) && !unreadable, unreadable, dangling: storeRegistryDanglingLink(storeDir) };
 }
 
 /**

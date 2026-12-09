@@ -26,7 +26,7 @@ test('initialState', () => {
   // Подробности поломки реестра — вторым обязательным полем: без него подсказка обязана быть
   // самой осторожной, и кадр не имеет права ничего обещать про установку.
   assert.equal(initialState().storeRegistryBroken, null);
-  assert.equal(initialState(emptyCatalog(), [], [], [], [], 'broken', { target: '/s/x.json', installRepairs: true, unreadable: false }).storeRegistryBroken
+  assert.equal(initialState(emptyCatalog(), [], [], [], [], 'broken', { target: '/s/x.json', installRepairs: true, unreadable: false, dangling: false }).storeRegistryBroken
     ?.installRepairs, true);
   // Битое содержимое реестра — третьим обязательным полем: `null` («содержимое разбирается»)
   // без параметра, значение задаётся параметром — иначе фикстура молча выбирала бы ветку

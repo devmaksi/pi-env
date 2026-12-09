@@ -171,6 +171,7 @@
   "ext.store.registry-empty.hint": "＋ Установить — добавить пакет в хранилище",
   "ext.store.registry-broken": "Реестр хранилища не читается",
   "ext.store.registry-broken.hint": "Пересоздайте <store>/settings.json вручную",
+  "ext.store.registry-broken.hint-repair": "R на вкладке «Окружения» — восстановить реестр",
   "ext.store.registry-broken.hint-unreadable": "Восстановите доступ к <store>/settings.json",
   "ext.store.registry-broken.path": "Реестр: {v}",
   "ext.conflict.title": "Конфликт «{name}»: источник-победитель",

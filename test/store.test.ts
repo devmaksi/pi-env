@@ -496,13 +496,13 @@ test('storeRegistryFileState/storeRegistryBrokenInfo: файл реестра б
   chmodSync(storeSettingsFile(store), 0o000);
   try {
     assert.equal(storeRegistryFileState(store), 'broken', 'файл есть, но не читается');
-    assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: true });
+    assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: true, dangling: false });
   } finally {
     chmodSync(storeSettingsFile(store), 0o644);
   }
   // права восстановлены — прежняя картина (иначе тест не отличает поломку от постоянной величины)
   assert.equal(storeRegistryFileState(store), 'present');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false, dangling: false });
 });
 
 // Предикат, который слой операций спрашивает ПЕРЕД pi-командами в хранилище: нечитаемый реестр —
@@ -694,15 +694,15 @@ test('storeRegistryBrokenInfo: цель ссылки и можно ли восс
   // ссылка на отсутствующий файл в существующем каталоге → установка восстановит реестр
   mkdirSync(join(store, 'real'), { recursive: true });
   symlinkSync(join(store, 'real', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'real', 'settings.json'), installRepairs: true, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'real', 'settings.json'), installRepairs: true, unreadable: false, dangling: true });
   // относительная ссылка разворачивается от каталога хранилища
   unlinkSync(storeSettingsFile(store));
   symlinkSync('../outside/settings.json', storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, '..', 'outside', 'settings.json'), installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, '..', 'outside', 'settings.json'), installRepairs: false, unreadable: false, dangling: true });
   // каталога цели нет → pi не пишет ничего, обещать установку нельзя
   unlinkSync(storeSettingsFile(store));
   symlinkSync(join(store, 'gone', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'gone', 'settings.json'), installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'gone', 'settings.json'), installRepairs: false, unreadable: false, dangling: true });
   // на месте каталога цели — обычный файл: запись по такому пути невозможна (ENOTDIR), и
   // настоящий pi 1.7.0 в этой форме тоже выходит 0 с «Installed» и не создаёт ничего.
   // `statSync(target, { throwIfNoEntry: false })` гасит и ENOENT, и ENOTDIR, поэтому один он
@@ -710,30 +710,53 @@ test('storeRegistryBrokenInfo: цель ссылки и можно ли восс
   unlinkSync(storeSettingsFile(store));
   writeFileSync(join(store, 'foo'), 'x');
   symlinkSync(join(store, 'foo', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'foo', 'settings.json'), installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'foo', 'settings.json'), installRepairs: false, unreadable: false, dangling: true });
   unlinkSync(storeSettingsFile(store));
   rmSync(join(store, 'foo'), { force: true });
   // каталог цели — сам симлинк на существующий каталог: `stat` проходит цепочку, запись выйдет
   mkdirSync(join(store, 'real2'), { recursive: true });
   symlinkSync(join(store, 'real2'), join(store, 'linkdir'), 'dir');
   symlinkSync(join(store, 'linkdir', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'linkdir', 'settings.json'), installRepairs: true, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'linkdir', 'settings.json'), installRepairs: true, unreadable: false, dangling: true });
   unlinkSync(storeSettingsFile(store));
   // ссылка на каталог: цель существует, и запись по такому пути не выйдет
   unlinkSync(join(store, 'linkdir'));
   mkdirSync(join(store, 'adir'), { recursive: true });
   symlinkSync(join(store, 'adir'), storeSettingsFile(store), 'dir');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'adir'), installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'adir'), installRepairs: false, unreadable: false, dangling: false });
   unlinkSync(storeSettingsFile(store));
   // каталог вместо файла — это не ссылка: цели нет, и установка не лечит
   mkdirSync(storeSettingsFile(store), { recursive: true });
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false, dangling: false });
   rmSync(storeSettingsFile(store), { recursive: true, force: true });
   // обычного файла нет вовсе — вопросов к деталям нет
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false, dangling: false });
   // рабочий файл — тоже без деталей
   writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: [] }));
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false, dangling: false });
+});
+
+// Подсказка вкладки обязана вести к работающему средству: `R` на вкладке «Окружения» чинит
+// ИМЕННО висячую ссылку (`storeRegistryDanglingLink` → `repairStoreRegistry`). Поле `dangling`
+// различает два состояния broken, одинаково выглядящих в снимке (цель ненулевая,
+// installRepairs/unreadable false): висячую ссылку (R чинит) и ссылку на каталог-цель (R — no-op:
+// stat по ссылке проходит, замена каталога файлом уничтожила бы данные). Мутации «dangling
+// всегда false» и «dangling всегда true» обязаны ронять этот тест и deepEqual-сверки выше.
+test('storeRegistryBrokenInfo.dangling: R чинит только висячую ссылку', () => {
+  const store = tmpDir();
+  // висячая ссылка (цель доказано отсутствует) — R чинит
+  symlinkSync(join(store, 'gone', 'settings.json'), storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryBrokenInfo(store).dangling, true);
+  // ссылка на каталог-цель: stat по ссылке проходит — это не висячая ссылка, R её не трогает
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(join(store, 'adir'), { recursive: true });
+  symlinkSync(join(store, 'adir'), storeSettingsFile(store), 'dir');
+  assert.equal(storeRegistryBrokenInfo(store).dangling, false);
+  // каталог вместо файла: lstat — не ссылка, R её не трогает
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(storeSettingsFile(store), { recursive: true });
+  assert.equal(storeRegistryBrokenInfo(store).dangling, false);
+  rmSync(storeSettingsFile(store), { recursive: true, force: true });
 });
 
 // Существование каталога цели — не доказательство ЗАПИСИ в него: pi 1.7.0 на симлинк реестра
@@ -778,7 +801,7 @@ test('storeRegistryFileState/storeRegistryBrokenInfo: каталог без пр
   try {
     chmodSync(store, 0o000);
     assert.equal(storeRegistryFileState(store), 'broken', 'путь не читается — это не «отсутствует»');
-    assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: true });
+    assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: true, dangling: false });
   } finally {
     // без восстановления прав очистка tmpDir (rmSync) не смогла бы войти в каталог
     chmodSync(store, 0o755);
