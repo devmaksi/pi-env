@@ -597,6 +597,13 @@ class StoreUnreadableChecksTest(unittest.TestCase):
             checks = self.check(fx, self.healthy_text())
             self.assertEqual(len(failures(checks)), 8)
 
+    # Под root chmod 000 не ограничивает доступ (root прав не слушает — тот же факт, что
+    # гонит фазу store-unreadable в ROOT_SENSITIVE_PHASES): cleanup-проверка проходит,
+    # failures=0, и тест падал бы на своём же ожидании. Образец RegistryChecksTest root-safe
+    # (его root-проверки — чистые функции с инжектируемым euid), поэтому здесь честный
+    # пропуск, а не перестройка теста под обход прав.
+    @unittest.skipIf(os.geteuid() == 0,
+                     "root не слушает права: chmod 000 не ограничивает доступ")
     def test_store_left_unreadable_fails_cleanup_check(self):
         # cleanup не отработал: каталог оставлен без прав — следующая фаза и разборка
         # спотыкались бы о него
