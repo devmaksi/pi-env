@@ -104,14 +104,16 @@ of `npm/` and `git/`, hashes of `settings.json`, `models.json`, `mcp.json`) is c
 and after instead. Two takes: storage turned on and turned off, from the environment edit form —
 the first take types that shortcut as capital `E` (the way the on-screen hint prints it), the
 second as lowercase `e`, so both registers of a letter hotkey are exercised on a real TUI.
-The 86 checks cover the frame (alt-screen in and out, every cursor address inside the frame,
+The checks cover the frame (alt-screen in and out, every cursor address inside the frame,
 one full repaint per take, no `undefined`/`NaN`/crash text), the keys (TAB across every tab and
 back, `Enter` into the Trash sub-screen, `Esc` out, typed non-ASCII reaching a text field —
 cyrillic typed into the clone name must show up in the frame and `Enter` must answer with the
 name-validation error, exit code 0) and the store operation
 (symlinks `npm/`, `git/`, `models.json`, the `npm.from-e0-*` snapshot, the store registry,
-the file trash entry, an empty debug log). Each take is kept as `demo/out/ptycheck-<take>.cast`
-for post-mortems. Markers are strings from `src/locales/ru.json`; `demo/test_ptycheck.py`
+the file trash entry, an empty debug log). The run prints its own counter (`проверок: N,
+падений: M` — the line is Russian in every locale); the docs carry no number, because it goes
+stale with every new check. Each take is kept as `demo/out/ptycheck-<take>.cast` for
+post-mortems. Markers are strings from `src/locales/ru.json`; `demo/test_ptycheck.py`
 fails if they drift apart.
 
 The same command runs in CI: `.github/workflows/tests.yml` has a step after `npm test` —
