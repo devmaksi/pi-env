@@ -2,13 +2,14 @@
 
 import json
 import os
+import shlex
 import subprocess
 import time
 import tempfile
 import unittest
 from pathlib import Path
 
-from demo.ptycast import TAIL_LIMIT, Step, record, render_agg, write_cast
+from demo.ptycast import TAIL_LIMIT, Step, record, record_ctrlc, record_hangup, render_agg, write_cast
 
 SHELL_ENV = {
     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -216,6 +217,62 @@ class MarkerTimeoutTest(unittest.TestCase):
         self.assertEqual(left.stdout.strip(), "", "группа процессов осталась живой после таймаута")
 
 
+class SignalDeliveryTest(unittest.TestCase):
+    """Доставка сигнала fg-группе терминала: `record_ctrlc` (ISIG → SIGINT) и
+    `record_hangup` (закрытие master → SIGHUP). Оба режима гоняют bash с trap'ом,
+    который пишет маркер в файл и выходит своим кодом: маркер — доказательство,
+    что сигнал доставил ЯДРО по пути терминала, а не прямой kill процесса.
+    """
+
+    def _wait_pidfile(self, pidfile: Path) -> None:
+        deadline = time.monotonic() + 10
+        while not pidfile.exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"pidfile не появился за 10 с: {pidfile}")
+            time.sleep(0.05)
+
+    def test_ctrlc_delivers_sigint_to_fg_group(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            marker = base / "signal.err"
+            pidfile = base / "run.pid"
+            # INT-трап пишет «int» и выходит 130; HUP-трап — «hup»: если бы стенд
+            # закрыл master раньше времени, пути доставки смешались бы, и в маркере
+            # появился бы «hup» (дефект режима, а не гипотетика)
+            script = (
+                f"trap 'echo int >> {shlex.quote(str(marker))}; exit 130' INT; "
+                f"trap 'echo hup >> {shlex.quote(str(marker))}' HUP; "
+                f"sleep 30 & echo $! > {shlex.quote(str(pidfile))}; wait")
+            run = record_ctrlc(
+                ["bash", "--norc", "--noprofile", "-c", script],
+                cwd=base, env=SHELL_ENV, cols=80, rows=24,
+                before_signal=lambda pid: self._wait_pidfile(pidfile),
+                exit_grace=5.0)
+            self.assertEqual(run.exit_code, 130, "процесс должен завершиться сам, кодом трапа")
+            self.assertIsNone(run.signaled)
+            self.assertTrue(marker.is_file(), "SIGINT не доставлен: трап не сработал")
+            self.assertEqual(marker.read_text(encoding="utf-8"), "int\n",
+                             "в маркере не только INT: замешан другой путь доставки")
+
+    def test_hangup_mode_still_delivers_sighup_on_master_close(self):
+        # защита от регрессии рефакторинга общего стенда: прежний путь (закрытие
+        # master → ptmx_release → SIGHUP fg-группе) обязан остаться рабочим
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            marker = base / "signal.err"
+            pidfile = base / "run.pid"
+            script = (
+                f"trap 'echo hup >> {shlex.quote(str(marker))}; exit 130' HUP; "
+                f"sleep 30 & echo $! > {shlex.quote(str(pidfile))}; wait")
+            run = record_hangup(
+                ["bash", "--norc", "--noprofile", "-c", script],
+                cwd=base, env=SHELL_ENV, cols=80, rows=24,
+                before_hangup=lambda pid: self._wait_pidfile(pidfile),
+                exit_grace=5.0)
+            self.assertEqual(run.exit_code, 130)
+            self.assertIsNone(run.signaled)
+            self.assertTrue(marker.is_file(), "SIGHUP не доставлен при закрытии master")
+            self.assertEqual(marker.read_text(encoding="utf-8"), "hup\n")
 
 
 if __name__ == "__main__":

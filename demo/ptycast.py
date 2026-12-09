@@ -2,8 +2,10 @@
 
 Модуль не знает ни про pi-env, ни про сценарий дубля: он умеет только
 запустить программу в PTY, отправлять клавиши по маркерам вывода, записать
-поток в формате cast v2 для рендера `agg` и — режимом `record_hangup` —
-закрыть master-сторону и дождаться сигнала закрытия терминала (hangup).
+поток в формате cast v2 для рендера `agg` и — режимами `record_hangup` /
+`record_ctrlc` — привязать управляющий терминал и доставить сигнал fg-группе:
+закрытием master-стороны (hangup → SIGHUP) или записью \x03 в master
+(ctrlc → ISIG → SIGINT).
 """
 
 from __future__ import annotations
@@ -55,7 +57,7 @@ class Step:
 
 @dataclass(frozen=True)
 class HangupRun:
-    """Итог `record_hangup`: поток до hangup и судьба процесса под PTY.
+    """Итог `record_hangup`/`record_ctrlc`: поток до сигнала и судьба процесса под PTY.
 
     `exit_code` — код выхода (None — процесс не завершился за отведённое время и
     был снят); `signaled` — сигнал, которым процесс убит ядром (None — завершился
@@ -124,7 +126,7 @@ def _reap_hangup_child(pid: int) -> None:
         pass
 
 
-def record_hangup(
+def _record_session(
     argv: list[str],
     cwd: Path,
     env: dict[str, str],
@@ -132,25 +134,34 @@ def record_hangup(
     rows: int,
     *,
     stderr_path: Path | None = None,
-    before_hangup: Callable[[int], None] | None = None,
+    before_signal: Callable[[int], None] | None = None,
     drain: float = 0.5,
     exit_grace: float = 10.0,
+    ctrlc: bool = False,
 ) -> HangupRun:
-    """Запустить argv в PTY с привязкой управляющего терминала, закрыть master (hangup).
+    """Общий стенд `record_hangup`/`record_ctrlc`: argv в PTY с привязкой
+    управляющего терминала, наблюдение до сигнала и доставка сигнала ядра в fg-группу.
 
     Отличие от `record()`: нет ни reader-потока, ни клавиш. Поток, заблокированный
     на os.read(master), держит ссылку на файл, и ptmx_release — то, что доставляет
     SIGHUP при закрытии master, — не срабатывает: сигнал не доходит (проверено
-    экспериментом). Поток сливается синхронно ДО hangup; после закрытия master
-    slave-сторона мертва (записи дают EIO), поэтому вывод после hangup здесь
-    не ловится — сценарий даёт ему отдельное место (`stderr_path`).
+    экспериментом). Поток сливается синхронно ДО сигнала; в режиме hangup после
+    закрытия master slave-сторона мертва (записи дают EIO), поэтому вывод после
+    него здесь не ловится — сценарий даёт ему отдельное место (`stderr_path`).
+
+    Путь доставки (`ctrlc`):
+    * `False` (hangup): master закрывается после drain — ptmx_release доставляет
+      SIGHUP fg-группе терминала.
+    * `True` (ctrlc): в master записывается \x03 — линейный дисциплин при ISIG
+      доставляет SIGINT fg-группе. Master остаётся открытым до выхода процесса:
+      преждевременное закрытие добавило бы второй путь (SIGHUP) и смешало бы его
+      с SIGINT — режим обязана проверять именно доставку SIGINT.
 
     Дочерний процесс становится лидером сессии (setsid + TIOCSCTTY + TIOCSPGRP):
-    fg-группой терминала является его собственная группа, и закрытие master
-    доставляет SIGHUP ей — тот же путь доставки, каким ядро шлёт сигнал при
-    закрытии настоящего терминала.
+    fg-группой терминала является его собственная группа, и ядро доставляет
+    сигнал ей — тот же путь доставки, каким сигнал шлётся в настоящем терминале.
 
-    `before_hangup(pid)` зовётся после запуска и до закрытия master (сценарий
+    `before_signal(pid)` зовётся после запуска и до доставки сигнала (сценарий
     наблюдает там процесс: pidfile, группы, живость). Исключение из него
     прерывает прогон: процесс снимается, master закрывается, зомби забирается,
     ошибка (с полем `.chunks`) идёт наружу.
@@ -158,6 +169,13 @@ def record_hangup(
 
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    if ctrlc:
+        # Доставка \x03 — суть режима: ISIG выставляется явно (у нового PTY он и
+        # так включён, но полагаться на дефолт ядра — значит прятать дефект в
+        # «почему-то сработало»).
+        attrs = termios.tcgetattr(slave)
+        attrs[3] |= termios.ISIG
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
     started = time.monotonic()
     err_fd = None
     if stderr_path is not None:
@@ -185,7 +203,7 @@ def record_hangup(
             os.execvpe(argv[0], argv, env)
         except OSError as exc:
             try:
-                os.write(2, f"record_hangup: не удалось запустить: {exc}\n".encode())
+                os.write(2, f"PTY-стенд: не удалось запустить: {exc}\n".encode())
             except OSError:
                 pass
         os._exit(127)
@@ -195,8 +213,10 @@ def record_hangup(
 
     chunks: list[Chunk] = []
     try:
-        if before_hangup is not None:
-            before_hangup(pid)
+        if before_signal is not None:
+            before_signal(pid)
+        if ctrlc:
+            os.write(master, b"\x03")
         deadline = time.monotonic() + drain
         while time.monotonic() < deadline:
             ready, _, _ = select.select([master], [], [], 0.1)
@@ -210,7 +230,9 @@ def record_hangup(
                 break
             chunks.append((time.monotonic() - started,
                            data.decode("utf-8", errors="replace")))
-        os.close(master)
+        if not ctrlc:
+            # hangup: закрытие master и есть доставка SIGHUP (ptmx_release).
+            os.close(master)
     except BaseException as exc:
         _kill_hangup_child(pid)
         try:
@@ -229,6 +251,17 @@ def record_hangup(
         if status != (0, 0):
             break
         time.sleep(0.05)
+    if status == (0, 0):
+        # Не завершился за отведённое время: снять процесс с группой и забрать зомби.
+        _kill_hangup_child(pid)
+        _reap_hangup_child(pid)
+    if ctrlc:
+        # Процесс уже не жив (или снят выше): закрывать master безопасно — раньше
+        # было нельзя, закрытие доставило бы SIGHUP и смешало пути доставки.
+        try:
+            os.close(master)
+        except OSError:
+            pass
     exit_code: int | None = None
     signaled: int | None = None
     if status != (0, 0):
@@ -236,11 +269,59 @@ def record_hangup(
             exit_code = os.WEXITSTATUS(status[1])
         elif os.WIFSIGNALED(status[1]):
             signaled = os.WTERMSIG(status[1])
-    else:
-        # Не завершился за отведённое время: снять процесс с группой и забрать зомби.
-        _kill_hangup_child(pid)
-        _reap_hangup_child(pid)
     return HangupRun(chunks=chunks, pid=pid, exit_code=exit_code, signaled=signaled)
+
+
+def record_hangup(
+    argv: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    cols: int,
+    rows: int,
+    *,
+    stderr_path: Path | None = None,
+    before_hangup: Callable[[int], None] | None = None,
+    drain: float = 0.5,
+    exit_grace: float = 10.0,
+) -> HangupRun:
+    """Запустить argv в PTY с привязкой управляющего терминала, закрыть master (hangup).
+
+    Закрытие master-стороны доставляет SIGHUP fg-группе терминала — тот же путь
+    доставки, каким ядро шлёт сигнал при закрытии настоящего терминала.
+    `before_hangup(pid)` зовётся после запуска и до закрытия master (наблюдение:
+    pidfile, группы, живость).
+    """
+
+    return _record_session(argv, cwd, env, cols, rows, stderr_path=stderr_path,
+                           before_signal=before_hangup, drain=drain,
+                           exit_grace=exit_grace, ctrlc=False)
+
+
+def record_ctrlc(
+    argv: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    cols: int,
+    rows: int,
+    *,
+    stderr_path: Path | None = None,
+    before_signal: Callable[[int], None] | None = None,
+    drain: float = 0.5,
+    exit_grace: float = 10.0,
+) -> HangupRun:
+    """Запустить argv в PTY с привязкой управляющего терминала, доставить SIGINT.
+
+    Сигнал доставляет ядро по ISIG: \x03, записанный в master, превращается в
+    SIGINT fg-группы терминала — тот же путь, каким его доставляет Ctrl+C в
+    настоящем терминале. Master остаётся открытым до выхода процесса: закрытие
+    добавило бы SIGHUP и смешало бы два пути доставки в один.
+    `before_signal(pid)` зовётся после запуска и до сигнала (наблюдение:
+    pidfile, группы, живость).
+    """
+
+    return _record_session(argv, cwd, env, cols, rows, stderr_path=stderr_path,
+                           before_signal=before_signal, drain=drain,
+                           exit_grace=exit_grace, ctrlc=True)
 
 
 def record(
