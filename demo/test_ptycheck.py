@@ -3,12 +3,15 @@
 Настоящий прогон требует собранного `dist/` и настоящего PTY, поэтому в наборе он не
 участвует. Здесь проверяется сам аппарат проверок: он обязан падать на битом кадре,
 видеть разницу «хранилище включено / выключено» в дереве песочницы, не расходиться со
-словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса), не выходить
-зелёным при списке проверок ниже порога `MIN_CHECKS` (порог непустоты прогона), не быть
-вакуумным passing-тесту группы проверок (каждая группа хуков держит свой счётчик
-`*_CHECKS`: хук, ставший no-op, роняет свой тест, а не проходит с пустым списком) и не
-быть вакуумной позитивной проверке привязки клавиш (`caret_checks`: каждый маркер ловит
-свою мутацию — снятая привязка Home/End/Delete и Delete==Backspace).
+словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса), непустоту
+кадров состояний реестра вкладки «Расширения» (позитив и отрицание подсказки на каждое
+состояние, мутации `installRepairs` и «каталог = пустой реестр», обвязка фаз и файловые
+состояния `apply_registry_state`), не выходить зелёным при списке проверок ниже порога
+`MIN_CHECKS` (порог непустоты прогона), не быть вакуумным passing-тесту группы проверок
+(каждая группа хуков держит свой счётчик `*_CHECKS`: хук, ставший no-op, роняет свой тест,
+а не проходит с пустым списком) и не быть вакуумной позитивной проверке привязки клавиш
+(`caret_checks`: каждый маркер ловит свою мутацию — снятая привязка Home/End/Delete и
+Delete==Backspace).
 """
 
 import contextlib
@@ -19,15 +22,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, ESC
+from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, ESC, TAB
 from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_END, CSI_HOME,
                            CSI_LEFT, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT, M_CLONE,
                            M_CLONE_NAME, M_DELETE_Z, M_END_CONTIG, M_EXT, M_HOME_SPLIT,
-                           M_LEFT_MID, M_LIST, M_MCP, M_NAME_INVALID, M_SETTINGS,
-                           M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_OFF, M_STORE_ON, M_TRASH,
-                           M_TYPE_ABC, PHASES, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
-                           MAIN_PKG, MIN_CHECKS, caret_checks, csi_checks, debug_log_check,
-                           expect, fingerprint, make_fixture, read_json, steps_on,
+                           M_INSTALL_BTN, M_INSTALL_HINT, M_LEFT_MID, M_MANUAL_HINT, M_LIST,
+                           M_MCP, M_NAME_INVALID, M_REGISTRY_BROKEN, M_REGISTRY_EMPTY,
+                           M_REGISTRY_PATH, M_SETTINGS, M_STORE_CONFIRM, M_STORE_LINKED,
+                           M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_TRASH, M_TYPE_ABC,
+                           PHASES, PHASE_SETUPS, REGISTRY_MARKERS, TYPED, ENV_NAME, ENV_PKG,
+                           ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_registry_state,
+                           caret_checks, csi_checks, debug_log_check, expect, fingerprint,
+                           make_fixture, read_json, registry_frame_checks, registry_path_marker,
+                           steps_of, steps_on,
                            store_linked_checks, store_off_checks, stream_checks, tab_checks,
                            too_few_checks, write_json)
 
@@ -46,6 +53,8 @@ CSI_CHECKS = 1      # csi_checks: одна отрицательная прове
 CARET_CHECKS = 3    # caret_checks: Home, End, Delete
 LINKED_CHECKS = 30  # store_linked_checks: 7 корней × 3 связи + состав + модели + корзина + снимки + реестр
 OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых + деревья пакетов + models.json + артефакты
+# registry_frame_checks: число проверок на состояние реестра (пара «позитив + отрицание»)
+REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5}
 
 
 def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: int = 1,
@@ -373,6 +382,160 @@ class StoreChecksTest(unittest.TestCase):
             self.assertGreaterEqual(len(checks), OFF_CHECKS)
 
 
+class RegistryChecksTest(unittest.TestCase):
+    """Кадр состояний реестра вкладки «Расширения»: непусты и позитив, и отрицание."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)  # состояние после «включения»: корни связаны с хранилищем
+        return fx
+
+    def check(self, fx: dict[str, Path], text: str, kind: str) -> list[tuple[bool, str]]:
+        checks: list[tuple[bool, str]] = []
+        registry_frame_checks(checks, text, fx, kind, COLS)
+        return checks
+
+    def test_empty_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "empty")
+            checks = self.check(fx, fake_stream((M_REGISTRY_EMPTY, M_INSTALL_BTN,
+                                                 M_INSTALL_HINT)), "empty")
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REGISTRY_CHECKS["empty"])
+
+    def test_empty_says_not_connected_fails(self):
+        # мутация прежнего дефекта: пустой список → «Хранилище не подключено»
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "empty")
+            checks = self.check(fx, fake_stream((M_REGISTRY_EMPTY, M_INSTALL_BTN,
+                                                 M_STORE_NOT_CONNECTED)), "empty")
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("не подключено", failures(checks)[0])
+
+    def test_dangling_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dangling")
+            target = str(fx["store"] / "sub" / "settings.json")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN,
+                                                 registry_path_marker(target, COLS),
+                                                 M_INSTALL_HINT)), "dangling")
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REGISTRY_CHECKS["dangling"])
+
+    def test_dangling_manual_instead_of_install_fails(self):
+        # мутация: installRepairs всегда false — кадр обещает ручную починку вместо установки
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dangling")
+            target = str(fx["store"] / "sub" / "settings.json")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN,
+                                                 registry_path_marker(target, COLS),
+                                                 M_MANUAL_HINT)), "dangling")
+            self.assertEqual(len(failures(checks)), 2)
+
+    def test_dangling_gone_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dangling-gone")
+            target = str(fx["store"] / "gone" / "settings.json")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN,
+                                                 registry_path_marker(target, COLS),
+                                                 M_MANUAL_HINT)), "dangling-gone")
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REGISTRY_CHECKS["dangling-gone"])
+
+    def test_dangling_gone_install_promise_fails(self):
+        # мутация: installRepairs всегда true — установка обещана там, где pi ничего не создаст
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dangling-gone")
+            target = str(fx["store"] / "gone" / "settings.json")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN,
+                                                 registry_path_marker(target, COLS),
+                                                 M_INSTALL_HINT)), "dangling-gone")
+            self.assertEqual(len(failures(checks)), 2)
+
+    def test_dir_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dir")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN, M_MANUAL_HINT)), "dir")
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REGISTRY_CHECKS["dir"])
+
+    def test_dir_path_leak_fails(self):
+        # у каталога нет цели: строка «Реестр: …» обязана отсутствовать
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dir")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN,
+                                                 M_REGISTRY_PATH + "/some/path",
+                                                 M_MANUAL_HINT)), "dir")
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("Реестр:", failures(checks)[0])
+
+    def test_path_marker_is_the_visible_part_of_the_line(self):
+        # раскладка реза — в одном месте с хуком: короткий путь виден целиком, длинный
+        # режется по ширине правой колонки (computeLayout при COLS=100: rightWidth 48,
+        # минус два пробела строки — 46 видимых символов)
+        self.assertEqual(registry_path_marker("/s/settings.json", COLS),
+                         "Реестр: /s/settings.json")
+        cut = registry_path_marker("/" + "d" * 200, COLS)
+        self.assertEqual(len(cut), 46)
+        self.assertTrue(cut.startswith(M_REGISTRY_PATH))
+
+    def test_dir_says_empty_registry_fails(self):
+        # мутация storeRegistryFileState: каталог не «broken» — кадр звал бы «реестр пуст»
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "dir")
+            checks = self.check(fx, fake_stream((M_REGISTRY_EMPTY, M_INSTALL_BTN)), "dir")
+            self.assertTrue(failures(checks))
+
+    def test_apply_registry_state_file_states(self):
+        # каждое состояние снимает прежнее (файл, симлинк или каталог): фазы делят песочницу
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            reg = fx["store"] / "settings.json"
+            apply_registry_state(fx, "empty")
+            self.assertTrue(reg.is_file() and not reg.is_symlink())
+            self.assertEqual(read_json(reg), {"packages": []})
+            apply_registry_state(fx, "dangling")
+            self.assertTrue(reg.is_symlink())
+            self.assertTrue((fx["store"] / "sub").is_dir())
+            self.assertFalse((fx["store"] / "sub" / "settings.json").exists())
+            apply_registry_state(fx, "dangling-gone")
+            self.assertTrue(reg.is_symlink())
+            self.assertFalse((fx["store"] / "gone").exists())
+            apply_registry_state(fx, "dir")
+            self.assertTrue(reg.is_dir() and not reg.is_symlink())
+            apply_registry_state(fx, "restore")
+            self.assertEqual(read_json(reg), {"packages": [ENV_PKG, MAIN_PKG]})
+
+    def test_phases_wired(self):
+        # фазы реестра обязаны быть в PHASES (иначе проверка живёт только в тестах),
+        # между «включением» (нужны связанные корни) и «выключением»
+        names = [name for name, _, _ in PHASES]
+        self.assertLess(names.index("on"), names.index("registry-empty"))
+        self.assertLess(names.index("registry-dir"), names.index("off"))
+        for phase in ("registry-empty", "registry-dangling", "registry-dangling-gone",
+                      "registry-dir"):
+            self.assertIn(phase, PHASE_SETUPS)
+            self.assertIn(phase, REGISTRY_MARKERS)
+            steps = steps_of(phase)
+            self.assertEqual(steps[0].wait_for, M_LIST)
+            self.assertIn(TAB, steps[1].keys)
+            self.assertEqual(steps[2].wait_for, REGISTRY_MARKERS[phase])
+            self.assertIn(ESC, steps[3].keys)
+            self.assertEqual(steps[-1].wait_for, EXIT_MARK)
+            needles = next(ns for name, _, ns in PHASES if name == phase)
+            self.assertIn(REGISTRY_MARKERS[phase], needles)
+        self.assertEqual(PHASE_SETUPS["off"], "restore")
+
+
 class MarkerLocaleTest(unittest.TestCase):
     """Маркеры кадра — строки русского словаря: проверка против его расхождения."""
 
@@ -396,6 +559,14 @@ class MarkerLocaleTest(unittest.TestCase):
         # имя копии строится из словаря: правка `clone.name-default` обязана править и маркер
         self.assertEqual(M_CLONE_NAME,
                          ru["clone.name-default"].replace("{name}", ENV_NAME) + TYPED)
+        # маркеры фаз реестра (кадр вкладки «Расширения») — тоже из словаря
+        self.assertEqual(M_REGISTRY_EMPTY, ru["ext.store.registry-empty"])
+        self.assertEqual(M_REGISTRY_BROKEN, ru["ext.store.registry-broken"])
+        self.assertEqual(M_INSTALL_HINT, ru["ext.store.registry-empty.hint"])
+        self.assertEqual(M_MANUAL_HINT, ru["ext.store.registry-broken.hint"])
+        self.assertEqual(M_INSTALL_BTN, "＋ " + ru["btn.install"])
+        self.assertEqual(M_STORE_NOT_CONNECTED, ru["ext.store.empty"])
+        self.assertEqual(M_REGISTRY_PATH, ru["ext.store.registry-broken.path"].replace("{v}", ""))
 
     def test_caret_markers_use_locale_default_name(self):
         # маркеры позитивной стороны привязки живут на том же имени из словаря:
@@ -409,7 +580,8 @@ class MarkerLocaleTest(unittest.TestCase):
     def test_markers_are_distinct(self):
         markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
-                   M_NAME_INVALID)
+                   M_NAME_INVALID, M_REGISTRY_EMPTY, M_REGISTRY_BROKEN, M_INSTALL_BTN,
+                   M_INSTALL_HINT, M_MANUAL_HINT, M_STORE_NOT_CONNECTED, M_REGISTRY_PATH)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
 
@@ -455,7 +627,8 @@ class ThresholdTest(unittest.TestCase):
         import demo.ptycheck as pc
 
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
-                   "store_linked_checks", "store_off_checks", "debug_log_check")
+                   "store_linked_checks", "store_off_checks", "registry_frame_checks",
+                   "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
         try:

@@ -14,7 +14,11 @@
 * текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
   строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
-  в песочнице и не трогает живой каталог агента.
+  в песочнице и не трогает живой каталог агента;
+* вкладка «Расширения» честно называет состояние реестра хранилища: пустой реестр — не
+  «не подключено», а нечитаемый (висячая ссылка, каталог вместо файла) не обещает
+  установку там, где pi по этому состоянию файла ничего не создаст (фазы `registry-*`,
+  `registry_frame_checks`).
 
 `PI_CODING_AGENT_DIR` всегда указывает на каталог агента внутри песочницы, а
 живой каталог агента и живой корень окружений сравниваются по снимку до и после
@@ -69,6 +73,15 @@ M_STORE_CONFIRM = "Общее: модели, пакеты, артефакты?"
 M_STORE_ON = "Хранилище включено: модели, пакеты и артефакты общие"
 M_CLONE = "Клонирование окружения"
 M_NAME_INVALID = "Имя: только латинские буквы, цифры, «_» и «-»"
+# Фазы реестра (кадр вкладки «Расширения» для состояния `<store>/settings.json`): живые
+# строки из src/locales/ru.json, согласие маркеров со словарём стережёт demo/test_ptycheck.py.
+M_REGISTRY_EMPTY = "Реестр хранилища пуст: пакетов нет"  # ext.store.registry-empty
+M_REGISTRY_BROKEN = "Реестр хранилища не читается"  # ext.store.registry-broken
+M_INSTALL_BTN = "＋ Установить"  # строка кнопки: '＋ ' + btn.install
+M_INSTALL_HINT = "＋ Установить — добавить пакет в хранилище"  # ext.store.registry-empty.hint
+M_MANUAL_HINT = "Пересоздайте <store>/settings.json вручную"  # ext.store.registry-broken.hint (литерал <store>)
+M_STORE_NOT_CONNECTED = "Хранилище не подключено"  # ext.store.empty
+M_REGISTRY_PATH = "Реестр: "  # префикс ext.store.registry-broken.path: '{v}' — цель ссылки
 # Кириллица, которую прогон набирает в поле имени копии. Со снятой правкой `isPrintable`
 # (ASCII 0x21..0x7e) эти клавиши исчезали молча: имя осталось бы «e0-copy», Enter
 # скопировал бы окружение, и ни `M_CLONE_NAME`, ни `M_NAME_INVALID` в потоке не появились бы.
@@ -199,6 +212,37 @@ def launch(argv_root: Path, dist: Path) -> list[str]:
             f"node {dist} --root {argv_root}; printf 'PIENV_EXIT=%s\\n' $?"]
 
 
+def apply_registry_state(fx: dict[str, Path], kind: str) -> None:
+    """Файловое состояние `<store>/settings.json` для фазы реестра (до запуска бинаря).
+
+    Каждое состояние сначала снимает прежнее (файл, симлинк или каталог): фазы делят
+    песочницу, и следующее состояние не имеет права видеть остатки прежнего.
+    «restore» возвращает реестр в состояние после «включения» — фаза «выключение»
+    не имеет права стартовать с «каталога вместо файла».
+    """
+
+    store, reg = fx["store"], fx["store"] / "settings.json"
+    if reg.is_symlink():
+        reg.unlink()
+    elif reg.is_dir():
+        shutil.rmtree(reg)
+    elif reg.exists():
+        reg.unlink()
+    if kind == "empty":
+        write_json(reg, {"packages": []})
+    elif kind == "dangling":
+        (store / "sub").mkdir(parents=True, exist_ok=True)
+        reg.symlink_to("sub/settings.json")
+    elif kind == "dangling-gone":
+        reg.symlink_to("gone/settings.json")
+    elif kind == "dir":
+        reg.mkdir()
+    elif kind == "restore":
+        write_json(reg, {"packages": [ENV_PKG, MAIN_PKG]})
+    else:
+        raise ValueError(f"неизвестное состояние реестра: {kind}")
+
+
 # ---------------------------------------------------------------- шаги клавиш
 
 def steps_on() -> list[Step]:
@@ -304,6 +348,22 @@ def steps_off() -> list[Step]:
     ]
 
 
+def steps_registry(marker: str) -> list[Step]:
+    """Фаза реестра: список → TAB → «Расширения» → кадр состояния → Esc (выход).
+
+    `wait_for` шага читается ДО его клавиш, поэтому маркер состояния ждать обязан
+    следующий шаг без клавиш: TAB уходит из кадра, где список уже отрисован.
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=marker, per_key=0.0, after=0.4),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
 # ---------------------------------------------------------------- проверки
 
 def expect(checks: list[tuple[bool, str]], ok: bool, label: str) -> None:
@@ -398,6 +458,71 @@ def tab_checks(checks: list[tuple[bool, str]], text: str) -> None:
            f"TAB проходит вкладки по порядку «{' → '.join(tabs)}»")
     back = text.find(M_LIST, (order[-1] if order[-1] >= 0 else 0) + 1)
     expect(checks, back != -1, "TAB замкнул цикл: список окружений перерисовался после «О программе»")
+
+
+def registry_path_marker(target: str, cols: int) -> str:
+    """«Реестр: <target>» таким, каким его показывает кадр: правая колонка режет строку
+    по своей ширине (`padRight`/`truncateVisible`, `src/render.ts`), а ширина —
+    `computeLayout` (`src/layout.ts`): inner = cols - 2, leftWidth = inner // 2,
+    rightWidth = inner - leftWidth - 1; перед строкой два пробела, поэтому видимая
+    часть — `rightWidth - 2` символов. Маркер — видимый участок, а не полный путь:
+    при смене --cols расхождение видно прогону сразу (маркер не находится). Путь
+    песочницы — ASCII (иначе ширина клетки считалась бы не по числу символов).
+    """
+
+    inner = cols - 2
+    cut = inner - inner // 2 - 1 - 2
+    return (M_REGISTRY_PATH + target)[:cut]
+
+
+def registry_frame_checks(checks: list[tuple[bool, str]], text: str, fx: dict[str, Path],
+                          kind: str, cols: int) -> None:
+    """Кадр вкладки «Расширения» для состояния реестра `kind` (фаза до запуска бинаря).
+
+    Проверки парные: кроме обязательной строки состояния обязано отсутствовать то, что
+    состояние исключает, — «Хранилище не подключено» при включённом хранилище и обещание
+    установки там, где pi по этому состоянию файла ничего не создаст (`installRepairs`,
+    `src/store.ts`: висячая ссылка чинится установкой лишь когда каталог цели на месте;
+    каталог вместо файла не чинится вовсе). Позитивный маркер один мусор не ловит:
+    отрицательная половина здесь не декоративная.
+    """
+
+    store = fx["store"]
+    targets = {"dangling": str(store / "sub" / "settings.json"),
+               "dangling-gone": str(store / "gone" / "settings.json")}
+    pairs: list[tuple[str, bool, str]]
+    if kind == "empty":
+        pairs = [
+            (M_REGISTRY_EMPTY, True, "пустой реестр: строка «Реестр хранилища пуст: пакетов нет»"),
+            (M_INSTALL_BTN, True, "пустой реестр: кнопка «＋ Установить»"),
+            (M_STORE_NOT_CONNECTED, False, "пустой реестр: «Хранилище не подключено» не появляется"),
+        ]
+    elif kind in targets:
+        hint = M_INSTALL_HINT if kind == "dangling" else M_MANUAL_HINT
+        other = M_MANUAL_HINT if kind == "dangling" else M_INSTALL_HINT
+        pairs = [
+            (M_REGISTRY_BROKEN, True, "строка «Реестр хранилища не читается»"),
+            (registry_path_marker(targets[kind], cols), True,
+             f"цель ссылки показана: «{targets[kind]}»"),
+            (hint, True, "подсказка под это состояние показана"),
+            (other, False, "чужая подсказка исключена"),
+            (M_STORE_NOT_CONNECTED, False, "«Хранилище не подключено» не появляется"),
+        ]
+    elif kind == "dir":
+        pairs = [
+            (M_REGISTRY_BROKEN, True, "каталог вместо файла: строка «Реестр хранилища не читается»"),
+            (M_REGISTRY_PATH, False, "каталог вместо файла: цели ссылки нет — «Реестр: …» не появляется"),
+            (M_MANUAL_HINT, True, "каталог вместо файла: подсказка ручной починки"),
+            (M_INSTALL_HINT, False, "каталог вместо файла: установка не обещается"),
+            (M_STORE_NOT_CONNECTED, False, "каталог вместо файла: «Хранилище не подключено» не появляется"),
+        ]
+    else:
+        raise ValueError(f"неизвестное состояние реестра: {kind}")
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
 
 
 def link_target(path: Path) -> str | None:
@@ -573,12 +698,39 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 PHASES = (
     ("on", "включение", (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_CLONE, M_CLONE_NAME,
                          M_NAME_INVALID, M_STORE_CONFIRM, M_STORE_ON)),
+    ("registry-empty", "пустой реестр", (M_REGISTRY_EMPTY,)),
+    ("registry-dangling", "нечитаемый реестр: цель на месте", (M_REGISTRY_BROKEN,)),
+    ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
+    ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
 )
 
+# Файловое состояние `<store>/settings.json` перед фазой (`apply_registry_state`).
+# «Выключение» восстанавливает реестр: предыдущая фаза оставляет «каталог вместо
+# файла», и фаза не имеет права стартовать с него.
+PHASE_SETUPS = {
+    "registry-empty": "empty",
+    "registry-dangling": "dangling",
+    "registry-dangling-gone": "dangling-gone",
+    "registry-dir": "dir",
+    "off": "restore",
+}
+
+# Маркер-гейт фаз реестра: строка кадра, которую шаг ждёт после TAB.
+REGISTRY_MARKERS = {
+    "registry-empty": M_REGISTRY_EMPTY,
+    "registry-dangling": M_REGISTRY_BROKEN,
+    "registry-dangling-gone": M_REGISTRY_BROKEN,
+    "registry-dir": M_REGISTRY_BROKEN,
+}
+
 
 def steps_of(name: str) -> list[Step]:
-    return steps_on() if name == "on" else steps_off()
+    if name == "on":
+        return steps_on()
+    if name == "off":
+        return steps_off()
+    return steps_registry(REGISTRY_MARKERS[name])
 
 
 def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespace) -> str:
@@ -618,6 +770,9 @@ def main(argv: Sequence[str]) -> int:
     checks: list[tuple[bool, str]] = []
     casts: list[Path] = []
     for name, label, needles in PHASES:
+        setup = PHASE_SETUPS.get(name)
+        if setup is not None:
+            apply_registry_state(fx, setup)
         try:
             text = run_phase(name, fx, dist, args)
         except (TimeoutError, RuntimeError) as exc:
@@ -635,7 +790,13 @@ def main(argv: Sequence[str]) -> int:
             tab_checks(checks, text)
             csi_checks(checks, text)
             caret_checks(checks, text)
-        (store_linked_checks if name == "on" else store_off_checks)(checks, fx)
+            store_linked_checks(checks, fx)
+        elif name == "off":
+            store_off_checks(checks, fx)
+        else:
+            # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
+            # файл, хук проверяет кадр этого же состояния)
+            registry_frame_checks(checks, text, fx, setup, args.cols)
         tag(checks, start, label)
 
     debug_log_check(checks, fx)
