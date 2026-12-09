@@ -4,8 +4,9 @@ dist/
 # superpowers-артефакты (планы/спеки) — не коммитим
 docs/superpowers/
 .superpowers/
-# артефакты сессий агента (Paseo, Claude Code, скиллы агентов) — не коммитим
+# артефакты сессий агента (Paseo/Flowly, Claude Code, скиллы агентов) — не коммитим
 .paseo/
+.flowly/
 .agents/
 .claude/
 paseo.json

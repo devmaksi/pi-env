@@ -25,10 +25,10 @@ import { parseChangelog } from '../src/selfupdate.js';
 const DOCS = ['README.md', 'README.ru.md', 'docs/installation.md', 'docs/installation.ru.md',
   'docs/development.md', 'docs/development.ru.md'];
 
-// Рабочие файлы сессий агента в каталоге проекта: Paseo (`.paseo/`, `paseo.json`),
+// Рабочие файлы сессий агента в каталоге проекта: Paseo/Flowly (`.paseo/`, `.flowly/`, `paseo.json`),
 // Claude Code (`.claude/`), скиллы агентов (`.agents/`). Перечень общий для проверок
 // ниже — и строка в `.gitignore`, и опрос git берут из одного массива.
-const SESSION_ARTIFACTS = ['.paseo/', '.agents/', '.claude/', 'paseo.json'];
+const SESSION_ARTIFACTS = ['.paseo/', '.flowly/', '.agents/', '.claude/', 'paseo.json'];
 
 test('витрина: README.md — английский, русский текст — в README.ru.md', () => {
   const switchLine = '[English](README.md) | [Русский](README.ru.md)';
@@ -175,8 +175,12 @@ test('артефакты сессий агента не версионируют
       `git check-ignore ${artifact}: артефакт сессии перестал игнорироваться`);
   }
   // Правило каталога обязано закрывать и содержимое: важен не только сам каталог.
+  // Для .flowly/ это не роскошь: состояние карточек (project.json, ~1.8 МБ) держится в
+  // подкаталоге, а его собственный .flowly/.gitignore со «*» может не появиться.
   assert.equal(git(['check-ignore', '.paseo/sessions/2099-01-01-agent.json']).status, 0,
     'git check-ignore .paseo/…: содержимое каталога артефактов перестало игнорироваться');
+  assert.equal(git(['check-ignore', '.flowly/project.json']).status, 0,
+    'git check-ignore .flowly/…: содержимое каталога Flowly перестало игнорироваться');
   // Контроль, что git спрашивается правильно: версионируемый файл игнорируемым не
   // считается. Без него проверка выше проходит впустую и когда git не в репозитории,
   // и когда игнорируется всё подряд.
