@@ -69,7 +69,9 @@ test('listProviders: битый JSON пропускается, читаемый 
     rmSync(dir, { recursive: true, force: true });
   }
 
-test('listProviders: trailing commas в каталоге допустимы (как в реальных файлах пи)', () => {
+// Терпимость — политика читателя pi-env, а не свойство файлов пи: сам pi строг
+// (эмпирически pi 1.8.0: Warning и файл считается пустым).
+test('listProviders: trailing commas в каталоге допустимы', () => {
   const dir = makeAgentDir();
   try {
     writeFileSync(
@@ -190,6 +192,23 @@ test('listRegistryPackages: объявление без файлов получ�
     assert.equal(rows.find((r) => r.source === 'npm:@scope/pkg-gone@1.2.3')!.name, '@scope/pkg-gone');
     assert.equal(rows.find((r) => r.name === 'pkg-a')!.missing, undefined);
     assert.equal(rows.find((r) => r.name === 'pkg-nomanifest')!.missing, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Терпимый разбор распространяется не только на источники, но и на список: `packageSourcesOf`
+// читает тот же settings.json тем же терпимым читателем, поэтому trailing comma не уронит
+// объявление из вкладки. Без кейса здесь утверждение «два слоя парсят одинаково» имело бы
+// тест только на стороне источников (`store.test.ts`), а мутация «packageSourcesOf строгим»
+// выжила бы (проверено: до правки один catalog.test.ts проходил бы с этой мутацией).
+test('listRegistryPackages: trailing commas — список читает реестр тем же терпимым разбором', () => {
+  const dir = makeAgentDir();
+  try {
+    writeFileSync(join(dir, 'settings.json'), '{"packages": ["npm:pkg-a",]}');
+    const rows = listRegistryPackages(dir);
+    assert.deepEqual(rows.map((r) => r.name), ['pkg-a'], 'запятая в конце — объявление перечислено');
+    assert.equal(rows[0].missing, true, 'каталога пакета нет — строка честно говорит «нет файлов»');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

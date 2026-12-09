@@ -389,9 +389,10 @@ test('storeRegistrySources: packages из реестра, [] если файла
   assert.deepEqual(storeRegistrySources(store), ['npm:pi-zentui', 'git:github.com/obra/superpowers']);
 });
 
-// Trailing commas допускаются как особенность файлов pi: список вкладки (`listRegistryPackages`)
-// и источники обязаны разбирать один и тот же файл одинаково, иначе слои gaps/missing считали
-// бы список, отличный от нарисованного.
+// Trailing commas допускаются — политика терпимости читателя pi-env (сам pi строг: Warning
+// и файл считается пустым, эмпирически pi 1.8.0): список вкладки (`listRegistryPackages`)
+// и источники обязаны разбирать один и тот же файл одинаково, иначе слои gaps/missing
+// считали бы список, отличный от нарисованного.
 test('storeRegistrySources: trailing commas — тот же терпимый парсер, что у списка', () => {
   const store = tmpDir();
   writeFileSync(storeSettingsFile(store), '{"packages": ["npm:pi-zentui",]}');

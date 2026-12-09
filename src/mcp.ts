@@ -41,8 +41,10 @@ export interface JsonFileRead {
 /**
  * Читает JSON-файл, возвращая и значение, и текст сбоя (молчаливый `catch {}` был
  * единственной причиной, по которой битый `settings.json` выглядел как нормальный).
- * Trailing commas допускаются (особенность файлов пи): строковый литерал —
- * первая альтернатива regex, иначе запятые внутри строк вырезаются.
+ * Trailing commas допускаются — политика терпимости читателя pi-env, а не свойство файлов пи:
+ * сам pi строг (эмпирически pi 1.8.0: settings.json с запятой — Warning и файл считается
+ * пустым; mcp.json — config error). Строковый литерал — первая альтернатива regex, иначе
+ * запятые внутри строк вырезаются.
  */
 export function readJsonFileDetailed(path: string): JsonFileRead {
   if (!existsSync(path)) return { value: null, error: null };

@@ -782,8 +782,9 @@ export function storeRegistryCorruptInfo(storeDir: string): StoreRegistryCorrupt
 /**
  * Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища.
  * Разбор — тот же терпимый, что у `readJsonFileDetailed` (trailing commas допускаются —
- * особенность файлов пи): список вкладки (`listRegistryPackages`) читает объявления им же,
- * и два слоя обязаны разбирать один и тот же файл одинаково.
+ * политика терпимости читателя pi-env; сам pi строг, эмпирически pi 1.8.0): список вкладки
+ * (`listRegistryPackages`) читает объявления им же, и два слоя обязаны разбирать один
+ * и тот же файл одинаково.
  * Пустой список — не «реестр пуст»: сбой чтения (в том числе EACCES) гасится в `[]` без
  * признака ошибки, и битое содержимое — тоже (факт даёт `storeRegistryCorruptInfo`).
  * Слои операций обязаны спрашивать `storeRegistryUnreadable`/`storeRegistryCorruptInfo`
