@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache } from './env-cache.js';
-import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -19,9 +19,9 @@ import { createThrottle, type Throttle, type ThrottleDeps } from './throttle.js'
 import { createTicker } from './ticker.js';
 import { createStoreLock, targetsStore } from './oplock.js';
 import { render } from './render.js';
-import { patchSettings, readSettings } from './create.js';
+import { patchSettings, readSettings, settingsListOf } from './create.js';
 import { parseMcpList, readMcpServers } from './mcp.js';
-import { AppState, busyProcessView, initialState, Key, reducer, type Action, type McpFormAdd, makeCtx, type ReducerCtx } from './state.js';
+import { AppState, busyProcessView, initialState, Key, reducer, type Action, type McpFormAdd, makeCtx, type ReducerCtx, type ArtifactMarks } from './state.js';
 import { createTerm, Term } from './terminal.js';
 import { defaultLang, localeCodes, t } from './i18n.js';
 import { piUpdateAll, piUpdateOne, piRemove, piInstall, piMcpAdd, piMcpList, npmOutdated, cmdFailureText } from './pi-actions.js';
@@ -735,15 +735,31 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
    * окружение видит (не сняты записью `-skills/foo`). `undefined` — артефактных корней
    * у окружения нет, форма работает с файлами своих каталогов.
    */
-  function artifactMarks(row: Environment, storeDir: string): { tools: string[]; skills: string[] } | undefined {
+  function artifactMarks(row: Environment, storeDir: string): ArtifactMarks | undefined {
     const file = storeFile;
     if (file === null || storeDir === null) return undefined;
     const settings = readSettings(row.path) ?? {};
-    const linked = (root: 'extensions' | 'skills') => row.details.rootLinks[root] === 'linked';
-    if (!linked('extensions') && !linked('skills')) return undefined;
-    const on = (root: 'extensions' | 'skills') =>
-      artifactItems(join(storeDir, root), root).filter((item) => itemEnabled(settings[root] ?? [], root, item, row.path));
-    return { tools: on('extensions'), skills: on('skills') };
+    // Не связанный корень — `undefined`, а не пустой список: пустое предзаполнение на
+    // сохранении удалило бы свои файлы окружения (freshEdit сам возьмет файловые записи).
+    // Списки промптов/тем не разобраны в EnvSettings (ими владеет состав общего каталога),
+    // читаем их целиком из файла.
+    const listOf = (root: ArtifactRoot): string[] =>
+      root === 'extensions' || root === 'skills' ? settings[root] ?? [] : settingsListOf(row.path, root);
+    const on = (root: ArtifactRoot) =>
+      artifactItems(join(storeDir, root), root).filter((item) => itemEnabled(listOf(root), root, item, row.path));
+    const linked = (root: ArtifactRoot) => row.details.rootLinks[root] === 'linked';
+    const linkedOf = ARTIFACT_ROOTS.filter(linked);
+    if (linkedOf.length === 0) return undefined;
+    return {
+      tools: linked('extensions') ? on('extensions') : undefined,
+      skills: linked('skills') ? on('skills') : undefined,
+      prompts: linked('prompts') ? on('prompts') : [],
+      themes: linked('themes') ? on('themes') : [],
+      promptItems: linked('prompts') ? artifactItems(join(storeDir, 'prompts'), 'prompts') : [],
+      themeItems: linked('themes') ? artifactItems(join(storeDir, 'themes'), 'themes') : [],
+      promptsLinked: linked('prompts'),
+      themesLinked: linked('themes'),
+    };
   }
 
   function repaint(): void {

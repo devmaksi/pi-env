@@ -6,7 +6,32 @@ import { backspaceBefore, caretNext, caretPrev, charCount, deleteAfter } from '.
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { pageJump, type Action, type PkgCheck } from './state.js';
 
-export type CreateView = 'form' | 'providers' | 'models' | 'model-list' | 'store-confirm' | 'store-op' | 'tools' | 'packages' | 'skills' | 'submitting' | 'updating' | 'confirm-delete' | 'deleting' | 'confirm-remove' | 'removing' | 'install' | 'installing' | 'mcp' | 'mcp-op' | 'mcp-submitting' | 'mcp-confirm-remove';
+export type CreateView = 'form' | 'providers' | 'models' | 'model-list' | 'store-confirm' | 'store-op' | 'tools' | 'packages' | 'skills' | 'prompts' | 'themes' | 'submitting' | 'updating' | 'confirm-delete' | 'deleting' | 'confirm-remove' | 'removing' | 'install' | 'installing' | 'mcp' | 'mcp-op' | 'mcp-submitting' | 'mcp-confirm-remove';
+
+/**
+ * Отметки состава связанных артефактных корней: предметы общего каталога, которые
+ * окружение видит. `promptItems`/`themeItems` — источники пикера «Промпты»/«Темы»;
+ * `promptsLinked`/`themesLinked` — есть ли у этих корней связь (строки показываются только так).
+ */
+export interface ArtifactMarks {
+  /**
+   * Предметы общего каталога extensions — только для связанного корня. `undefined` — корень
+   * не связан: предзаполнение инструментов — из файлов окружения (файловая семантика).
+   */
+  tools?: string[];
+  /** Предметы общего каталога skills — только для связанного корня (`undefined` — файловая семантика). */
+  skills?: string[];
+  /** Предметы общего каталога промптов (корень связан — непустой массив предметов). */
+  prompts: string[];
+  /** Предметы общего каталога тем (корень связан — непустой массив предметов). */
+  themes: string[];
+  /** Предметы общего корня — источник пикера «Промпты». */
+  promptItems: string[];
+  /** Предметы общего корня — источник пикера «Темы». */
+  themeItems: string[];
+  promptsLinked: boolean;
+  themesLinked: boolean;
+}
 
 /** Строка-кнопка в конце списка расширений. */
 export const UPDATE_ALL_ROW = 'Обновить все'; // внутренний ID, не отображается — подпись через i18n
@@ -53,6 +78,15 @@ export interface CreateState {
   storeRoots: boolean;
   /** true — артефактные корни окружения связаны: отметки меняют состав общего каталога. */
   artifactsLinked: boolean;
+  /** Строки «Промпты»/«Темы» показываются только при связанном корне. */
+  promptsLinked: boolean;
+  themesLinked: boolean;
+  /** Отметки предметов общего каталога: снятие — запись `-prompts/<имя>`. */
+  prompts: string[];
+  themes: string[];
+  /** Предметы общего корня — источник пикера «Промпты»/«Темы». */
+  promptItems: string[];
+  themeItems: string[];
   /** Хотя бы одна связь хранилища оборвана — лечится `R` на окружении. */
   storeBroken: boolean;
   /** Хранилище в этой сессии формы переключали — каталог моделей при сохранении не перезаписываем. */
@@ -72,6 +106,8 @@ export const ROW_STORE = 3;
 export const ROW_TOOLS = 4;
 export const ROW_PACKAGES = 5;
 export const ROW_SKILLS = 6;
+export const ROW_PROMPTS = 7;
+export const ROW_THEMES = 8;
 export const ROW_MCP = 7;
 export const ROW_ACTION = 8;
 export const ROW_DELETE = 9;
@@ -79,8 +115,31 @@ export const ROW_DELETE = 9;
 export const FORM_ROWS = 9; // имя, модель, модели, хранилище, инструменты, расширения, скиллы, MCP, действие
 
 /** Число строк формы: в edit-режиме добавляется «Удалить», у основного агента — нет. */
-export function formRows(mode: 'create' | 'edit', main = false): number {
-  return mode === 'edit' && !main ? FORM_ROWS + 1 : FORM_ROWS;
+export function formRows(mode: 'create' | 'edit', main = false, linked = 0): number {
+  return FORM_ROWS + linked + (mode === 'edit' && !main ? 1 : 0);
+}
+
+/** Дополнительные строки («Промпты»/«Темы»), которые форма показывает: только связанные корни. */
+export function extraRows(c: Pick<CreateState, 'promptsLinked' | 'themesLinked'>): number {
+  return (c.promptsLinked ? 1 : 0) + (c.themesLinked ? 1 : 0);
+}
+
+/** Сдвиг строк после «Скиллы»: «Промпты»/«Темы» появляются между ними и строкой MCP. */
+export function rowPrompts(c: Pick<CreateState, 'promptsLinked'>): number | null {
+  return c.promptsLinked ? ROW_PROMPTS : null;
+}
+export function rowThemes(c: Pick<CreateState, 'promptsLinked' | 'themesLinked'>): number | null {
+  if (!c.themesLinked) return null;
+  return c.promptsLinked ? ROW_THEMES : ROW_PROMPTS;
+}
+export function rowMcp(c: Pick<CreateState, 'promptsLinked' | 'themesLinked'>): number {
+  return ROW_MCP + extraRows(c);
+}
+export function rowAction(c: Pick<CreateState, 'promptsLinked' | 'themesLinked'>): number {
+  return ROW_ACTION + extraRows(c);
+}
+export function rowDelete(c: Pick<CreateState, 'promptsLinked' | 'themesLinked'>): number {
+  return ROW_DELETE + extraRows(c);
 }
 export const MAX_NAME = 40;
 
@@ -91,6 +150,8 @@ export function freshCreate(over: Partial<CreateState> = {}): CreateState {
     tools: [], packages: [], skills: [], view: 'form', error: null, done: null,
     modelsSel: [], modelCatalog: [], modelsTouched: false, store: true, storeRoots: true, storeBroken: false, storeTouched: false,
     artifactsLinked: false,
+    promptsLinked: false, themesLinked: false,
+    prompts: [], themes: [], promptItems: [], themeItems: [],
     removing: null, installCatalog: [], installStatus: 'idle', installing: null, query: '',
     check: 'idle', latest: {},
     mcpAdd: null, envMcp: [], mcp: [], mcpOp: null, removingMcp: null, mcpCheck: 'idle', mcpLive: null,
@@ -129,10 +190,10 @@ export function freshEdit(
   modelCatalog: Provider[] = catalog.providers,
   /**
    * Отметки состава связанных артефактных корней (имена общих предметов, которые
-   * окружение видит). Если заданы — `Инструменты`/`Скиллы` показывают состав общего
-   * каталога, а не файлы окружения, и сохранение меняет только записи `-<root>/<имя>`.
+   * окружение видит). Если заданы — `Инструменты`/`Скиллы`/`Промпты`/`Темы` показывают
+   * состав общего каталога, а не файлы окружения, и сохранение меняет только записи `-<root>/<имя>`.
    */
-  marks?: { tools: string[]; skills: string[] } | null,
+  marks?: ArtifactMarks | null,
 ): CreateState {
   const ext = settings.extensions ?? [];
   const sk = settings.skills ?? [];
@@ -145,14 +206,20 @@ export function freshEdit(
     cursor: 0,
     provider: settings.defaultProvider ?? null,
     model: settings.defaultModel ?? null,
-    tools: marks ? [...marks.tools] : catalog.tools.filter((t) => ext.includes(`extensions/${t.name}`)).map((t) => t.name),
+    tools: marks?.tools !== undefined ? [...marks.tools] : catalog.tools.filter((t) => ext.includes(`extensions/${t.name}`)).map((t) => t.name),
     packages: (settings.packages ?? []).map((s) => normalizePkgSource(s, catalog.packages)),
-    skills: marks ? [...marks.skills] : catalog.skills.filter((s) => sk.includes(`skills/${envSkillDirName(s)}`)).map((s) => s.name),
+    skills: marks?.skills !== undefined ? [...marks.skills] : catalog.skills.filter((s) => sk.includes(`skills/${envSkillDirName(s)}`)).map((s) => s.name),
     view: 'form',
     error: null,
     done: null,
     modelsSel: [...enabledModels], modelCatalog, modelsTouched: false, store, storeRoots, storeBroken, storeTouched: false,
     artifactsLinked: marks != null,
+    promptsLinked: marks?.promptsLinked ?? false,
+    themesLinked: marks?.themesLinked ?? false,
+    prompts: marks ? [...marks.prompts] : [],
+    themes: marks ? [...marks.themes] : [],
+    promptItems: marks ? [...marks.promptItems] : [],
+    themeItems: marks ? [...marks.themeItems] : [],
     removing: null, installCatalog: [], installStatus: 'idle', installing: null, query: '',
     check: 'idle', latest: {},
     mcpAdd: null, envMcp, mcp: [], mcpOp: null, removingMcp: null, mcpCheck: 'idle', mcpLive: null,
@@ -189,10 +256,11 @@ export function formReducer(c: CreateState, action: Action, envNames: string[], 
   if (action === 'esc') return null;
   if (action === 'up' || action === 'down') {
     const delta = action === 'up' ? -1 : 1;
-    return { ...c, cursor: (c.cursor + delta + formRows(c.mode, c.main)) % formRows(c.mode, c.main) };
+    const n = formRows(c.mode, c.main, extraRows(c));
+    return { ...c, cursor: (c.cursor + delta + n) % n };
   }
   if (action === 'pageup' || action === 'pagedown') {
-    const jump = pageJump(c.cursor, formRows(c.mode, c.main), action);
+    const jump = pageJump(c.cursor, formRows(c.mode, c.main, extraRows(c)), action);
     return jump === null ? c : { ...c, cursor: jump };
   }
   if (c.cursor === ROW_NAME) {
@@ -236,15 +304,17 @@ export function formReducer(c: CreateState, action: Action, envNames: string[], 
     if (c.cursor === ROW_STORE) return { ...c, view: 'store-confirm' };
     if (c.cursor === ROW_TOOLS) return { ...c, view: 'tools', cursor: ROW_NAME };
     if (c.cursor === ROW_PACKAGES) return { ...c, view: 'packages', cursor: ROW_NAME };
-    if (c.cursor === ROW_MCP) return { ...c, view: 'mcp', cursor: 0 };
+    if (c.cursor === rowMcp(c)) return { ...c, view: 'mcp', cursor: 0 };
     if (c.cursor === ROW_SKILLS) return { ...c, view: 'skills', cursor: ROW_NAME };
-    if (c.cursor === ROW_ACTION) {
+    if (rowPrompts(c) !== null && c.cursor === rowPrompts(c)) return { ...c, view: 'prompts', cursor: ROW_NAME };
+    if (rowThemes(c) !== null && c.cursor === rowThemes(c)) return { ...c, view: 'themes', cursor: ROW_NAME };
+    if (c.cursor === rowAction(c)) {
       const others = c.mode === 'edit' ? envNames.filter((n) => n !== c.origName) : envNames;
       const err = validateName(c.name, others, language);
       if (err !== null) return { ...c, error: err };
       return { ...c, view: 'submitting' };
     }
-    if (c.cursor === ROW_DELETE && c.mode === 'edit') return { ...c, view: 'confirm-delete' };
+    if (c.cursor === rowDelete(c) && c.mode === 'edit') return { ...c, view: 'confirm-delete' };
   }
   return c;
 }

@@ -1073,7 +1073,7 @@ test('сквозной: сохранение формы связанного о�
   await driveAt(rt, ENABLE, agent);
   const store = join(rt, '.store');
   // Правка: пикер «Скиллы» показывает общие предметы (отметка = состав), включаем main-a и сохраняем.
-  const keys = ['down', 'e', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', 'enter', 'esc', 'down', 'down', 'enter', 'ctrlc'];
+  const keys = ['down', 'e', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', 'enter', 'esc', 'down', 'down', 'down', 'down', 'enter', 'ctrlc'];
   const { painted } = await driveAt(rt, keys, agent);
   assert.ok(painted.some((f) => f.includes(t('ru', 'form.hint.marks').slice(0, 12))), 'форма говорит, что отметки — это состав общего каталога');
   assert.ok(painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e0') }))), painted.join('\n').slice(-900));
@@ -1160,7 +1160,7 @@ test('сквозной: сохранение формы связанного о�
   assert.deepEqual(JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8')).skills,
     ['-skills/main-a'], 'общий скилл снят, свой вложенный — нет');
   // Правка без смены отметок («Сохранить» — строка 8): имя предмета не сворачивается в `nested-inner`.
-  const { painted } = await driveAt(rt, ['down', 'e', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  const { painted } = await driveAt(rt, ['down', 'e', ...Array(10).fill('down'), 'enter', 'ctrlc'], agent);
   assert.ok(painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e0') }))), painted.join('\n').slice(-700));
   const after = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8')).skills as string[];
   assert.ok(!after.includes('-skills/nested-inner'), `имя предмета не испорчено: ${JSON.stringify(after)}`);
@@ -1182,7 +1182,7 @@ test('сквозной: пользовательские ! и + в settings.<к�
   assert.deepEqual(skills.filter((s) => s.startsWith('-skills/')), ['-skills/main-a', '-skills/main-b']);
   assert.deepEqual(after.prompts, ['-prompts/deploy.md'], 'запись `-` чужого корня не потеряна');
   // Правка с сохранением: чужие override-записи не выбрасываются и не дублируются.
-  await driveAt(rt, ['down', 'e', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  await driveAt(rt, ['down', 'e', ...Array(10).fill('down'), 'enter', 'ctrlc'], agent);
   const saved = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8')).skills as string[];
   assert.equal(saved.filter((s) => s === '!skills/private/**').length, 1, `без дублей: ${JSON.stringify(saved)}`);
   assert.equal(saved.filter((s) => s === '+skills/own-a').length, 1);
@@ -1211,7 +1211,7 @@ test('сквозной: переименование окружения сохр
   assert.ok(readdirSync(store).some((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1'))}-`)), 'снимок конфликта e1 создан');
 
   // E на e1, дописать символ в имени, «Сохранить» (строка 8)
-  const saved = await driveAt(rt, ['down', 'down', 'e', 'z', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+  const saved = await driveAt(rt, ['down', 'down', 'e', 'z', ...Array(10).fill('down'), 'enter', 'ctrlc'], agent);
   assert.ok(saved.painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e1z') }))),
     saved.painted.join('\n').slice(-500));
   const snaps = readdirSync(store).filter((n) => n.startsWith('skills.from-'));
@@ -1239,3 +1239,31 @@ test('сквозной: agents/ делится каталогом целиком
   assert.equal(JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8')).agents, undefined);
   assert.equal(JSON.parse(readFileSync(join(agent, 'settings.json'), 'utf8')).agents, undefined);
 });
+
+test('сквозной: строки Промпты/Темы в форме связанного окружения — пикер, отметка, сохранение', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  await driveAt(rt, ENABLE, agent);                       // e0 + main связаны, `prompts/deploy.md` и `themes/dark.json` в хранилище
+
+  // Открываем форму e0 (строки списка: основной, e0), видим оба списка пустыми
+  const { painted: form } = await driveAt(rt, ['down', 'e', 'ctrlc'], agent);
+  assert.ok(paintedHas(form, 'Промпты: 0'), form.join('\n').slice(-700));
+  assert.ok(paintedHas(form, 'Темы: 0'), form.join('\n').slice(-700));
+
+  // 7 ↓ → «Промпты» (строка 7), Enter — пикер, Enter — отметить deploy.md, Esc — назад
+  const { painted } = await driveAt(rt, ['down', 'e', ...Array(7).fill('down'), 'enter', 'enter', 'esc', 'ctrlc'], agent);
+  const marks = painted.filter((f) => f.includes('deploy.md'));
+  assert.ok(marks.some((f) => f.includes('✓ deploy.md')), marks.join('\n').slice(-300));
+
+  // Сохраняем и проверяем запись `settings.json`: отметка снята — `-`-записи темы/промпта не остаётся
+  const saved = await driveAt(rt, ['down', 'e', ...Array(7).fill('down'), 'enter', 'enter', 'esc', ...Array(3).fill('down'), 'enter', 'ctrlc'], agent);
+  assert.ok(saved.painted.some((f) => f.includes(t('ru', 'form.updated', { v: join(rt, 'e0') }))), saved.painted.join('\n').slice(-700));
+  const env = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  // deploy.md отмечен → его снятия нет в записи
+  assert.ok(!env.prompts?.includes('-prompts/deploy.md'), `отмеченный промпт не снимается: ${JSON.stringify(env.prompts)}`);
+  // тема не отмечена (не пела трепака в теме) — её снятие остаётся
+  assert.ok((env.themes ?? []).includes('-themes/dark.json'), `dark.json снят как и до сохранения: ${JSON.stringify(env.themes)}`);
+});
+
+function paintedHas(painted: string[], needle: string): boolean {
+  return painted.some((f) => f.includes(needle));
+}

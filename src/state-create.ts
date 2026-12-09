@@ -2,9 +2,10 @@ import { filterPackages, type Catalog } from './catalog.js';
 import { freshMcpForm, mcpFormStep, mcpListNames, isPrintable } from './state-mcp.js';
 import { backspaceBefore } from './text.js';
 import {
-  clampToLen, formRows, packageListSources, formReducer, listViewReducer, modelRows, defaultModelRef,
+  clampToLen, formRows, extraRows, rowMcp, rowPrompts, rowThemes,
+  packageListSources, formReducer, listViewReducer, modelRows, defaultModelRef,
   UPDATE_ALL_ROW, INSTALL_ROW,
-  ROW_NAME, ROW_MODEL, ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_MCP,
+  ROW_NAME, ROW_MODEL, ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_PROMPTS, ROW_THEMES,
   type CreateState, type CreateView,
 } from './state-form.js';
 import { hotkey } from './keys.js';
@@ -18,12 +19,12 @@ const passThrough: ViewHandler = (c) => c; // клавиши процесс не
 function createResultReducer(c: CreateState, action: Action, catalog: Catalog): CreateState | null {
   if (typeof action !== 'object') return c;
   if (action.type === 'create-result') {
-    if (action.ok) return { ...c, view: 'form', cursor: formRows(c.mode, c.main) - 1, done: action.message, error: null };
+    if (action.ok) return { ...c, view: 'form', cursor: formRows(c.mode, c.main, extraRows(c)) - 1, done: action.message, error: null };
     return { ...c, view: 'form', error: action.message };
   }
   if (action.type === 'delete-result') {
     if (action.ok) return null; // закрыть форму — назад к списку
-    return { ...c, view: 'form', cursor: formRows(c.mode, c.main) - 1, error: action.message };
+    return { ...c, view: 'form', cursor: formRows(c.mode, c.main, extraRows(c)) - 1, error: action.message };
   }
   if (action.type === 'update-result') {
     return { ...c, view: 'packages', cursor: 0, error: action.ok ? null : action.message };
@@ -91,11 +92,17 @@ const viewModels: ViewHandler = (c, action, catalog) => {
 };
 
 const viewToolsSkills: ViewHandler = (c, action, catalog) => {
-  const field = c.view as 'tools' | 'skills';
-  const row = field === 'tools' ? ROW_TOOLS : ROW_SKILLS;
+  const field = c.view as 'tools' | 'skills' | 'prompts' | 'themes';
+  // Предусмотрено гвардом вида: пикер открывается только на связанном корне, где строка есть.
+  const row = field === 'tools' ? ROW_TOOLS
+    : field === 'skills' ? ROW_SKILLS
+    : field === 'prompts' ? rowPrompts(c) ?? ROW_PROMPTS
+    : rowThemes(c) ?? ROW_THEMES;
   const items =
     field === 'tools' ? catalog.tools.map((t) => t.name)
-    : catalog.skills.map((s) => s.name);
+    : field === 'skills' ? catalog.skills.map((s) => s.name)
+    : field === 'prompts' ? c.promptItems
+    : c.themeItems;
   return listViewReducer(c, action, items, 'form', row, (name) => {
     const sel = c[field];
     const next = sel.includes(name) ? sel.filter((x) => x !== name) : [...sel, name];
@@ -199,7 +206,7 @@ function viewMcp(c: CreateState, action: Action, catalog: Catalog): CreateState 
     const delta = action === 'up' ? -1 : 1;
     return { ...c, cursor: (c.cursor + delta + total) % total };
   }
-  if (action === 'esc') return { ...c, view: 'form', cursor: ROW_MCP };
+  if (action === 'esc') return { ...c, view: 'form', cursor: rowMcp(c) };
   if (action === 'enter' || action === 'space') {
     const name = names[c.cursor];
     if (c.mode === 'edit') {
@@ -227,10 +234,12 @@ const CREATE_VIEWS: Record<CreateView, ViewHandler> = {
   'store-op': passThrough,
   tools: viewToolsSkills,
   skills: viewToolsSkills,
+  prompts: viewToolsSkills,
+  themes: viewToolsSkills,
   packages: viewPackages,
   submitting: (c, action) => (c.view === 'submitting' && action === 'esc' ? { ...c, view: 'form' } : c),
   'confirm-delete': (c, action) => {
-    if (action === 'esc') return { ...c, view: 'form', cursor: formRows(c.mode, c.main) - 1 };
+    if (action === 'esc') return { ...c, view: 'form', cursor: formRows(c.mode, c.main, extraRows(c)) - 1 };
     if (action === 'enter') return { ...c, view: 'deleting' };
     return c;
   },

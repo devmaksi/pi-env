@@ -746,3 +746,102 @@ test('список MCP формы: PgUp/PgDn шагают серверами н�
   s = reducer(s, 'pageup', rc([]));
   assert.equal(s.create!.cursor, 0);
 });
+
+// --- строки промптов и тем: только для связанных корней ---
+
+const linkedMarks = {
+  tools: ['searxng-search.ts'],
+  skills: ['own-skill'],
+  prompts: ['deploy.md'],
+  themes: ['dark.json'],
+  promptItems: ['deploy.md'],
+  themeItems: ['dark.json'],
+  promptsLinked: true,
+  themesLinked: true,
+};
+
+test('freshEdit: отметки промптов и тем приходят из marks, без marks — пустышки', () => {
+  const c = freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers, linkedMarks);
+  assert.deepEqual(c.prompts, ['deploy.md']);
+  assert.deepEqual(c.themes, ['dark.json']);
+  assert.deepEqual(c.promptItems, ['deploy.md']);
+  assert.deepEqual(c.themeItems, ['dark.json']);
+  assert.equal(c.promptsLinked, true);
+  assert.equal(c.themesLinked, true);
+  assert.equal(c.artifactsLinked, true);
+  const plain = freshEdit('dev', {}, catalog);
+  assert.deepEqual(plain.prompts, []);
+  assert.deepEqual(plain.promptItems, []);
+  assert.deepEqual(plain.themeItems, []);
+  assert.equal(plain.promptsLinked, false);
+  assert.equal(plain.themesLinked, false);
+});
+
+test('formRows с двумя дополнительными строками: промпты, темы, действие, удаление', async () => {
+  const { formRows, rowPrompts, rowThemes, rowAction, rowDelete, ROW_PROMPTS, ROW_THEMES, ROW_ACTION, ROW_DELETE } = await import('../src/state.js');
+  assert.equal(formRows('edit', false, 0), FORM_ROWS + 1);
+  assert.equal(formRows('edit', false, 1), FORM_ROWS + 2);
+  assert.equal(formRows('edit', false, 2), FORM_ROWS + 3);
+  assert.equal(formRows('create', false, 2), FORM_ROWS + 2);
+  const c = freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers, linkedMarks);
+  assert.equal(rowPrompts(c), ROW_PROMPTS);
+  assert.equal(rowPrompts(c), 7);
+  assert.equal(rowThemes(c), ROW_THEMES);
+  assert.equal(rowAction(c), ROW_ACTION + 2);
+  assert.equal(rowDelete(c), ROW_DELETE + 2);
+});
+
+test('форма связанной: Enter открывает пикеры промптов и тем, Space отмечает, Esc на строку', () => {
+  const s = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers, linkedMarks) };
+  let t = s;
+  for (let i = 0; t.create!.cursor < 7; i++) t = reducer(t, 'down', rc([]));
+  assert.equal(t.create!.cursor, 7);
+  t = reducer(t, 'enter', rc([]));
+  assert.equal(t.create!.view, 'prompts');
+  assert.deepEqual(t.create!.prompts, ['deploy.md']);
+  t = reducer(t, 'enter', rc([]));                                   // toggle off
+  assert.deepEqual(t.create!.prompts, []);
+  t = reducer(t, 'esc', rc([]));
+  assert.equal(t.create!.view, 'form');
+  assert.equal(t.create!.cursor, 7);
+  t = reducer(t, 'down', rc([]));                                     // темы
+  assert.equal(t.create!.cursor, 8);
+  t = reducer(t, 'enter', rc([]));
+  assert.equal(t.create!.view, 'themes');
+  t = reducer(t, 'enter', rc([]));
+  assert.deepEqual(t.create!.themes, []);
+  t = reducer(t, 'esc', rc([]));
+  assert.equal(t.create!.view, 'form');
+  assert.equal(t.create!.cursor, 8);
+  // действие — строка 10 (промпты/темы подвинули её с 8 на 10)
+  t = toRow(t, 10);
+  assert.equal(t.create!.cursor, 10);
+});
+
+test('форма без связанных корней: строки промптов и тем не появляются', () => {
+  const s = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', {}, catalog, [], false, false, false, false, [], catalog.providers) };
+  let t = s;
+  t = toRow(t, 7);
+  assert.equal(t.create!.cursor, 7);                                  // строка MCP — запас 7
+  t = reducer(t, 'enter', rc([]));
+  assert.equal(t.create!.view, 'mcp');                                // не промпты
+});
+
+test('freshEdit: не-связанные extensions/skills — файловое предзаполнение, промпты/темы — отметки', () => {
+  // Marks без tools/skills (undefined): корни не связаны — предзаполнение — из каталога и записей.
+  // Пустой список здесь означал бы «инструментов нет»: форма сохранила бы ничего и
+  // удалила бы файлы окружения — поэтому undefined, а не [].
+  const c = freshEdit('dev',
+    { extensions: ['extensions/searxng-search.ts'], skills: ['skills/own-skill'] },
+    catalog, [], false, true, true, false, [], catalog.providers,
+    {
+      prompts: ['deploy.md'], themes: ['dark.json'],
+      promptItems: ['deploy.md'], themeItems: ['dark.json'],
+      promptsLinked: true, themesLinked: true,
+    },
+  );
+  assert.deepEqual(c.tools, ['searxng-search.ts'], 'файловые отметки не молчали');
+  assert.deepEqual(c.skills, ['own-skill'], 'файловые скиллы не молчали');
+  assert.deepEqual(c.prompts, ['deploy.md'], 'отметки промптов сохранены');
+  assert.deepEqual(c.promptItems, ['deploy.md']);
+});

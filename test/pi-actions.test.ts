@@ -5,6 +5,7 @@ import {
   buildCreateRequest, piUpdateAll, piUpdateOne, piRemove, piInstall, piMcpAdd, piMcpList, npmOutdated, cmdFailureText,
 } from '../src/pi-actions.js';
 import { freshCreate } from '../src/state-form.js';
+import type { Catalog } from '../src/catalog.js';
 import type { RunFn } from '../src/pi-actions.js';
 import { freshMcpForm } from '../src/state.js';
 import { t } from '../src/i18n.js';
@@ -94,4 +95,17 @@ test('buildCreateRequest: отметки состава — путь предм�
   const req = buildCreateRequest(catalog, cr);
   assert.deepEqual(req.artifactMarks?.extensions, ['one.ts', 'pkg/index.ts']);
   assert.deepEqual(req.artifactMarks?.skills, ['pi-obsidian-obsidian', 'nested/inner']);
+});
+
+test('buildCreateRequest: промпты и темы — предметы общего каталога проходят как есть', () => {
+  const catalog = { providers: [], packages: [], mcp: [], tools: [], skills: [] };
+  const cr = {
+    ...freshCreate(),
+    promptsLinked: true, themesLinked: true,
+    prompts: ['deploy.md', 'ci.md'], themes: ['dark.json'],
+    promptItems: ['deploy.md', 'ci.md'], themeItems: ['dark.json'],
+  };
+  const req = buildCreateRequest(catalog as Catalog, cr);
+  assert.deepEqual(req.artifactMarks?.prompts, ['deploy.md', 'ci.md']);
+  assert.deepEqual(req.artifactMarks?.themes, ['dark.json']);
 });

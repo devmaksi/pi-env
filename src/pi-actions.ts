@@ -87,6 +87,9 @@ export function buildCreateRequest(catalog: Catalog, cr: CreateState): CreateReq
     artifactMarks: {
       extensions: [...cr.tools],
       skills: cr.skills.map((n) => (catalog.skills.some((s) => s.name === n) ? n.replace(/\//g, '-') : n)),
+      // Предметы общего каталога уже в форме — по ним пишется `-`-запись, каталога main-агента не нужно
+      prompts: [...cr.prompts],
+      themes: [...cr.themes],
     },
     mcp: cr.mcp
       .map((n) => catalog.mcp.find((s) => s.name === n))

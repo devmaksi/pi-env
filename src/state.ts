@@ -18,16 +18,18 @@ import { applyChangelogResult, applySelfUpdateResult, onRefreshUpdate, tabsOf, u
 import type { UpdateCheck, UpdateUi } from './state-update.js';
 import type { ChangelogRow } from './selfupdate.js';
 import type { SelfUpdate } from './selfupdate-net.js';
-import type { CreateState } from './state-form.js';
+import type { CreateState, ArtifactMarks } from './state-form.js';
 import type { ExtState } from './state-ext.js';
 import type { McpTab } from './state-mcp.js';
 
 export {
   freshCreate, freshEdit, packageListSources, formRows, modelRows, defaultModelRef, storeSummaryOf, storeEnableIntent,
-  ROW_NAME, ROW_MODEL, ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_MCP, ROW_ACTION, ROW_DELETE,
+  ROW_NAME, ROW_MODEL, ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_PROMPTS, ROW_THEMES,
+  ROW_MCP, ROW_ACTION, ROW_DELETE,
+  extraRows, rowPrompts, rowThemes, rowMcp, rowAction, rowDelete,
   FORM_ROWS, MAX_NAME, UPDATE_ALL_ROW, INSTALL_ROW,
 } from './state-form.js';
-export type { CreateView, CreateState } from './state-form.js';
+export type { CreateView, CreateState, ArtifactMarks } from './state-form.js';
 export { mcpFormRows, mcpFormStep, mcpListNames, freshMcpForm, freshMcpTab, MCP_TYPES, MCP_EXPOSURES, MCP_ENUM_ROWS, enumValues, TEXT_ROWS } from './state-mcp.js';
 export type { McpFormAdd, McpTabView, McpTab, McpFormStep, McpExposure } from './state-mcp.js';
 export { freshExt, conflictSourcesOf } from './state-ext.js';
@@ -157,7 +159,7 @@ export type Action =
   | { type: 'create-result'; ok: boolean; message: string }
   | { type: 'edit-start'; name: string; path: string; main: boolean; settings: EnvSettings; mcp?: McpServer[];
       store?: boolean; storeRoots?: boolean; storeBroken?: boolean; enabledModels?: string[]; modelCatalog?: Provider[];
-      marks?: { tools: string[]; skills: string[] } | null }
+      marks?: ArtifactMarks | null }
   | { type: 'store-result'; ok: boolean; message: string; store: boolean; storeRoots: boolean }
   | { type: 'run-result'; ok: boolean }
   | { type: 'delete-result'; ok: boolean; message: string }

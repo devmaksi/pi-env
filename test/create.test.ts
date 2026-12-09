@@ -842,3 +842,134 @@ test('updateEnvironment: переименование переносит сни�
   assert.deepEqual(storeRootConflicts(store, newKey), ['skills/dup'], 'конфликт виден после переименования');
   assert.deepEqual(storeRootConflicts(store, oldKey), []);
 });
+
+test('updateEnvironmentAt на связанных промптах и темах: состав пишется записями pi, общий каталог не трогается', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'e10');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['prompts', 'themes']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  writeFileSync(join(store, 'prompts', 'deploy.md'), 'd');
+  writeFileSync(join(store, 'themes', 'dark.json'), '{}');
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({ prompts: ['-prompts/deploy.md'], themes: ['-themes/dark.json'] }));
+  const res = updateEnvironmentAt(env, {
+    name: 'e10',
+    artifactMarks: { extensions: [], skills: [], prompts: ['deploy.md'], themes: [] },
+  }, { allTools: [], allSkills: [] },
+    { rename: true, syncResources: true, storeDir: store, linkedRoots: ['prompts', 'themes'] }, 'ru');
+  assert.equal(res.ok, true, res.error);
+  const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.equal(raw.prompts, undefined, 'отмеченный предмет не получает снятие — ключ убирается');
+  assert.deepEqual(raw.themes, ['-themes/dark.json'], 'неотмеченный предмет снимается как раньше');
+  // общий каталог не вырос и не shrunk
+  assert.ok(existsSync(join(store, 'prompts', 'deploy.md')));
+  assert.ok(existsSync(join(store, 'themes', 'dark.json')));
+});
+
+test('updateEnvironmentAt: смешанное состояние — extensions и skills не связаны, свои файлы сохраняются, промпт из общего корня не снимается', () => {
+  const root = tmpDir();
+  try {
+    const store = join(root, '.store');
+    const envDir = join(root, 'e-mixed');
+    mkdirSync(join(envDir, 'extensions'), { recursive: true });
+    writeFileSync(join(envDir, 'extensions', 'searxng-search.ts'), 'KEEP');
+    mkdirSync(join(envDir, 'skills', 'own-skill'), { recursive: true });
+    writeFileSync(join(envDir, 'skills', 'own-skill', 'SKILL.md'), 'SKILL-KEEP');
+    mkdirSync(join(store, 'prompts'), { recursive: true });
+    symlinkSync(join(store, 'prompts'), join(envDir, 'prompts'), 'dir');
+    writeFileSync(join(store, 'prompts', 'deploy.md'), 'd');
+    writeFileSync(join(envDir, 'settings.json'), JSON.stringify({
+      extensions: ['extensions/searxng-search.ts'],
+      skills: ['skills/own-skill'],
+    }, null, 2));
+
+    // Форма открывает это состояние с marks (promptsLinked), но extensions/skills файловые:
+    // marks переданы БЕЗ tools/skills, предзаполнение инструментов и скиллов — из файлов каталога.
+    const res = updateEnvironmentAt(envDir, {
+      name: 'e-mixed',
+      tools: [{ name: 'searxng-search.ts', path: join(store, 'extensions', 'searxng-search.ts') }],
+      skills: [{ name: 'own-skill', path: join(envDir, 'skills', 'own-skill') }],
+      artifactMarks: { skills: [], prompts: ['deploy.md'], themes: [] },
+    }, {
+      allTools: [{ name: 'searxng-search.ts', path: join(store, 'extensions', 'searxng-search.ts') }],
+      allSkills: [{ name: 'own-skill', path: join(envDir, 'skills', 'own-skill') }],
+    }, {
+      rename: false, syncResources: true, storeDir: store, linkedRoots: ['prompts'],
+    }, 'ru');
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    assert.equal(readFileSync(join(envDir, 'extensions', 'searxng-search.ts'), 'utf8'), 'KEEP',
+      'свой файл инструмента не удаляется');
+    assert.equal(readFileSync(join(envDir, 'skills', 'own-skill', 'SKILL.md'), 'utf8'), 'SKILL-KEEP',
+      'свой файл скилла не удаляется');
+    const settings = JSON.parse(readFileSync(join(envDir, 'settings.json'), 'utf8'));
+    assert.deepEqual(settings.extensions, ['extensions/searxng-search.ts'], 'запись extensions сохранена');
+    assert.deepEqual(settings.skills, ['skills/own-skill'], 'запись skills сохранена');
+    assert.equal('prompts' in settings, false, 'отмеченный промпт не получает записи');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Основная форма (cr.main) зовёт updateEnvironmentAt с syncResources:false — раньше этот флаг
+// гейтил и запись состава, поэтому отметки main-агента молча терялись. Состав связанных корней
+// должен писаться независимо от ресурс-синхронизации (свои файлы roots при этом не трогаются).
+test('updateEnvironmentAt: основная форма (syncResources:false) пишет состав связанных корней', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'agent');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['prompts', 'themes']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  writeFileSync(join(store, 'prompts', 'deploy.md'), 'd');
+  writeFileSync(join(store, 'themes', 'dark.json'), '{}');
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({}));
+  const res = updateEnvironmentAt(env, {
+    name: 'agent',
+    artifactMarks: { extensions: [], skills: [], prompts: ['deploy.md'], themes: [] },
+  }, { allTools: [], allSkills: [] },
+    { rename: false, syncResources: false, storeDir: store, linkedRoots: ['prompts', 'themes'] }, 'ru');
+  assert.equal(res.ok, true, res.error);
+  const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.equal(raw.prompts, undefined, 'отмеченный промпт не получает снятие — ключ не пишется');
+  assert.deepEqual(raw.themes, ['-themes/dark.json'],
+    'неотмеченная тема снимается: состав пишется даже при syncResources:false');
+  // Ресурс-синхронизации нет: общий каталог и симлинки не тронуты.
+  assert.ok(existsSync(join(store, 'prompts', 'deploy.md')));
+  assert.ok(existsSync(join(env, 'prompts')), 'симлинк на месте');
+});
+
+test('updateEnvironmentAt: основная форма пишет состав связанных extensions/skills (syncResources:false)', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'agent');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['extensions', 'skills']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  writeFileSync(join(store, 'extensions', 'marked-ext.ts'), '// m');
+  writeFileSync(join(store, 'extensions', 'unmarked-ext.ts'), '// u');
+  mkdirSync(join(store, 'skills', 'own-skill'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'own-skill', 'SKILL.md'), '# s');
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({}));
+  const res = updateEnvironmentAt(env, {
+    name: 'agent',
+    tools: [],
+    skills: [],
+    artifactMarks: { extensions: ['marked-ext.ts'], skills: [], prompts: [], themes: [] },
+  }, { allTools: [], allSkills: [] },
+    { rename: false, syncResources: false, storeDir: store, linkedRoots: ['extensions', 'skills'] }, 'ru');
+  assert.equal(res.ok, true, res.error);
+  const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.deepEqual(raw.extensions, ['-extensions/unmarked-ext.ts'],
+    'отмеченное расширение не снимается, неотмеченное — пишется снятие');
+  assert.deepEqual(raw.skills, ['-skills/own-skill'], 'неотмеченный общий скилл снимается');
+  // Файлы не тронуты: ресурс-синхронизации нет, общий каталог цел.
+  assert.ok(existsSync(join(store, 'extensions', 'unmarked-ext.ts')));
+  assert.ok(existsSync(join(env, 'extensions')), 'симлинк на месте');
+});

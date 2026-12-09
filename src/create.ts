@@ -21,7 +21,7 @@ export interface CreateRequest {
    * Отметки состава артефактов (имена предметов общего корня) — только для связанных
    * корней: имена из пикера формы, которых может не быть в каталоге main-агента.
    */
-  artifactMarks?: { extensions: string[]; skills: string[] };
+  artifactMarks?: { extensions: string[]; skills: string[]; prompts: string[]; themes: string[] };
 }
 
 export type CreateResult = { ok: true; path: string } | { ok: false; error: string };
@@ -115,14 +115,16 @@ export function createEnvironment(
   const shared = opts.storeRoots === true && opts.storeDir !== undefined;
   if (shared) {
     const storeDir = opts.storeDir!;
-    const marks: Record<'extensions' | 'skills', Set<string>> = {
+    const marks: Record<'extensions' | 'skills' | 'prompts' | 'themes', Set<string>> = {
       extensions: new Set((req.tools ?? []).map((t) => basename(t.path))),
       skills: new Set((req.skills ?? []).map(envSkillDirName)),
+      prompts: new Set(req.artifactMarks?.prompts ?? []),
+      themes: new Set(req.artifactMarks?.themes ?? []),
     };
     // Только корни с составом: у `agents/` его нет (pi не читает `settings.agents`).
     for (const root of COMPOSED_ROOTS) {
       const items = artifactItems(join(storeDir, root), root);
-      const selected = marks[root as 'extensions' | 'skills'] ?? new Set<string>();
+      const selected = marks[root as 'extensions' | 'skills' | 'prompts' | 'themes'] ?? new Set<string>();
       const entries = compositionOf(root, items, selected);
       // Предмет выбора, которого в общем каталоге нет, подключается обычной записью по
       // пути main-агента: копировать его в общий корень — значит навязать его всем.
@@ -284,17 +286,30 @@ export function updateEnvironmentAt(
   } else {
     unset.push('defaultProvider', 'defaultModel');
   }
+  const extSel = new Set([
+    ...(req.tools ?? []).map((t) => basename(t.path)),
+    ...(req.artifactMarks?.extensions ?? []),
+  ]);
+  const skillsSel = new Set([
+    ...(req.skills ?? []).map(envSkillDirName),
+    ...(req.artifactMarks?.skills ?? []),
+  ]);
+  // Свой корень: список файлов каталога связан с ресурс-синхронизацией (он и меняет файлы),
+  // поэтому пишется только при syncResources. Основной агент (syncResources:false) свои
+  // extensions/ и skills/ не трогает — и его settings.json в этих ключах не трогаем.
   if (opts.syncResources) {
-    // Связанный корень: состав — записи pi (`-` на каждый общий предмет вне отметки),
-    // свой корень: список файлов каталога, как раньше.
-    writeResourceList(envDir, 'extensions', sharedExt, opts.storeDir, patch, unset, new Set([
-      ...(req.tools ?? []).map((t) => basename(t.path)),
-      ...(req.artifactMarks?.extensions ?? []),
-    ]));
-    writeResourceList(envDir, 'skills', sharedSkills, opts.storeDir, patch, unset, new Set([
-      ...(req.skills ?? []).map(envSkillDirName),
-      ...(req.artifactMarks?.skills ?? []),
-    ]));
+    if (!sharedExt) writeResourceList(envDir, 'extensions', false, opts.storeDir, patch, unset, extSel);
+    if (!sharedSkills) writeResourceList(envDir, 'skills', false, opts.storeDir, patch, unset, skillsSel);
+  }
+  // Связанный корень: состав — записи pi (`-` на каждый общий предмет вне отметки). Пишется
+  // НЕЗависимо от ресурс-синхронизации: у основного агента syncResources:false, но отметки
+  // состава всё равно обязаны сохраняться в settings.json (иначе форма их молча теряла).
+  if (sharedExt) writeResourceList(envDir, 'extensions', true, opts.storeDir, patch, unset, extSel);
+  if (sharedSkills) writeResourceList(envDir, 'skills', true, opts.storeDir, patch, unset, skillsSel);
+  // Связанные промпты/темы: состав — записи pi, своё содержимое не трогаем. У несвязанных
+  // корней правки нет — их список жиёт в файлах окружения, как у инструментов.
+  for (const root of ['prompts', 'themes'] as const) {
+    if (linkedRoots.has(root)) writeResourceList(envDir, root, true, opts.storeDir, patch, unset, new Set(req.artifactMarks?.[root] ?? []));
   }
   const packages = uniqueStrings(req.packages ?? []);
   if (packages.length > 0) patch.packages = packages;
@@ -366,7 +381,7 @@ export function cloneEnvironment(
  * снять его можно только удалив запись); для своего корня — прежний список файлов каталога.
  */
 function writeResourceList(
-  envDir: string, root: 'extensions' | 'skills', shared: boolean, storeDir: string | undefined,
+  envDir: string, root: 'extensions' | 'skills' | 'prompts' | 'themes', shared: boolean, storeDir: string | undefined,
   patch: Record<string, unknown>, unset: string[], selected: ReadonlySet<string>,
 ): void {
   if (shared && storeDir !== undefined) {

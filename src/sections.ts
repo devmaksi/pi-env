@@ -82,6 +82,7 @@ export function renderCreate(cr: CreateState, ctx: Ctx): Section {
     : cr.view === 'install' ? createInstall(cr, ctx)
     : cr.view === 'model-list' ? createModelList(cr, ctx)
     : cr.view === 'providers' || cr.view === 'models' || cr.view === 'tools' || cr.view === 'skills'
+      || cr.view === 'prompts' || cr.view === 'themes'
       ? createSelects(cr, ctx)
       : busySection(CREATE_BUSY, cr.view, cr, ctx);
   if (!ctx.twoCol) r.left.push(...r.right);
@@ -104,9 +105,13 @@ function createForm(cr: CreateState, ctx: Ctx): Section {
     t(ctx.lang, 'form.tools') + cr.tools.length,
     t(ctx.lang, 'form.packages') + cr.packages.length,
     t(ctx.lang, 'form.skills') + cr.skills.length,
+  ];
+  if (cr.promptsLinked) rows.push(t(ctx.lang, 'form.prompts') + cr.prompts.length);
+  if (cr.themesLinked) rows.push(t(ctx.lang, 'form.themes') + cr.themes.length);
+  rows.push(
     t(ctx.lang, 'form.mcp') + (cr.mode === 'edit' ? cr.envMcp.length : cr.mcp.length),
     cr.done !== null ? t(ctx.lang, 'form.done') : cr.mode === 'edit' ? t(ctx.lang, 'form.save') : t(ctx.lang, 'form.create'),
-  ];
+  );
   if (cr.mode === 'edit' && cr.done === null && !cr.main) rows.push(t(ctx.lang, 'form.delete'));
   rows.forEach((t, i) => left.push(listRow(i, cr.cursor, t, ctx.L.leftWidth, ctx.useColor)));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.enter') + c(ANSI.reset, ctx.useColor));
@@ -343,8 +348,8 @@ function createModelList(cr: CreateState, ctx: Ctx): Section {
 }
 
 function createSelects(cr: CreateState, ctx: Ctx): Section {
-  // вызывается диспетчером только для четырёх списочных view
-  if (cr.view !== 'providers' && cr.view !== 'models' && cr.view !== 'tools' && cr.view !== 'skills') {
+  // вызывается диспетчером только для списочных view
+  if (cr.view !== 'providers' && cr.view !== 'models' && cr.view !== 'tools' && cr.view !== 'skills' && cr.view !== 'prompts' && cr.view !== 'themes') {
     return { left: [], right: [], cursorRow: -1 };
   }
   const left: string[] = [];
@@ -353,16 +358,25 @@ function createSelects(cr: CreateState, ctx: Ctx): Section {
     cr.view === 'providers' ? ctx.state.catalog.providers.map((p) => p.name)
     : cr.view === 'models' ? (ctx.state.catalog.providers.find((p) => p.name === cr.provider)?.models ?? []).map((m) => m.id)
     : cr.view === 'tools' ? ctx.state.catalog.tools.map((t) => t.name)
-    : ctx.state.catalog.skills.map((sk) => sk.name);
+    : cr.view === 'skills' ? ctx.state.catalog.skills.map((sk) => sk.name)
+    : cr.view === 'prompts' ? cr.promptItems
+    : cr.themeItems;
   const titles = {
     providers: t(ctx.lang, 'sel.providers'),
     models: cr.provider ? t(ctx.lang, 'sel.model', { p: cr.provider }) : t(ctx.lang, 'sel.model.plain'),
     tools: t(ctx.lang, 'sel.tools'),
     skills: t(ctx.lang, 'sel.skills'),
+    prompts: t(ctx.lang, 'sel.prompts'),
+    themes: t(ctx.lang, 'sel.themes'),
   } as const;
   left.push(c(ANSI.bold, ctx.useColor) + titles[cr.view] + c(ANSI.reset, ctx.useColor));
   const current = cr.view === 'providers' ? cr.provider : cr.view === 'models' ? cr.model : null;
-  const checked = new Set(cr.view === 'tools' ? cr.tools : cr.skills);
+  const checked = new Set(
+    cr.view === 'tools' ? cr.tools
+    : cr.view === 'skills' ? cr.skills
+    : cr.view === 'prompts' ? cr.prompts
+    : cr.themes,
+  );
   if (items.length === 0) left.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'empty') + c(ANSI.reset, ctx.useColor));
   items.forEach((n, i) => {
     const sel = (current !== null && current === n) || checked.has(n);

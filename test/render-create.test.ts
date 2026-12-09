@@ -410,3 +410,20 @@ test('Форма: cursorRow на кнопке «Добавить» в списк
   assert.equal(rowOf(created, '＋ ' + add), -1, created.left.join('\n'));
   assert.equal(created.cursorRow, created.left.length - 1, created.left.join('\n'));
 });
+
+test('форма: строки Промпты/Темы только для связанных корней', () => {
+  const linked = { ...freshCreate(), promptsLinked: true, themesLinked: true, prompts: ['deploy.md'], themes: ['dark.json'], promptItems: ['deploy.md'], themeItems: ['dark.json'], rootLinks: undefined, artifactsLinked: true } as CreateState;
+  const withPrompts = render({ state: createState({ ...linked, mode: 'edit' as const, origName: 'dev', name: 'dev' }), envs, width: 62, height: 14, root: '/root', useColor: false, status: null });
+  assert.ok(withPrompts.includes('Промпты: 1'), withPrompts);
+  assert.ok(withPrompts.includes('Темы: 1'), withPrompts);
+  const without = render({ state: createState({ promptsLinked: false, themesLinked: false }), envs, width: 62, height: 14, root: '/root', useColor: false, status: null });
+  assert.ok(!without.includes('Промпты: '), without);
+  assert.ok(!without.includes('Темы: '), without);
+});
+
+test('форма: пикер промптов показывает предметы общего корня с отметок', () => {
+  const withPrompts = render({ state: createState({ promptsLinked: true, promptItems: ['deploy.md', 'old-deploy.md'], prompts: ['deploy.md'], view: 'prompts', cursor: 0 }), envs, width: 62, height: 12, root: '/root', useColor: false, status: null });
+  assert.ok(withPrompts.includes('Промпты'), withPrompts);
+  assert.ok(withPrompts.includes('✓ deploy.md'), withPrompts);
+  assert.ok(withPrompts.includes('old-deploy.md'), withPrompts);
+});
