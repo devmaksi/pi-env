@@ -30,8 +30,9 @@
   в песочнице и не трогает живой каталог агента;
 * вкладка «Расширения» честно называет состояние реестра хранилища: пустой реестр — не
   «не подключено», а нечитаемый (висячая ссылка, каталог вместо файла) не обещает
-  установку там, где pi по этому состоянию файла ничего не создаст (фазы `registry-*`,
-  `registry_frame_checks`);
+  установку там, где pi по этому состоянию файла ничего не создаст; файл без прав
+  (chmod 000) советует восстановить доступ, а не «пересоздайте вручную», и фаза
+  пропускается под root — root не слушает права (фазы `registry-*`, `registry_frame_checks`);
 * `R` на строке окружения чинит оборванные связи: между фазами симлинки `models.json` и
   всех семи корней становятся висячими, клавиша обязана восстановить их и сказать об этом
   (фаза `repair`, `repair_checks`);
@@ -123,6 +124,7 @@ M_REGISTRY_BROKEN = "Реестр хранилища не читается"  # e
 M_INSTALL_BTN = "＋ Установить"  # строка кнопки: '＋ ' + btn.install
 M_INSTALL_HINT = "＋ Установить — добавить пакет в хранилище"  # ext.store.registry-empty.hint
 M_MANUAL_HINT = "Пересоздайте <store>/settings.json вручную"  # ext.store.registry-broken.hint (литерал <store>)
+M_UNREADABLE_HINT = "Восстановите доступ к <store>/settings.json"  # ext.store.registry-broken.hint-unreadable (литерал <store>)
 M_STORE_NOT_CONNECTED = "Хранилище не подключено"  # ext.store.empty
 M_REGISTRY_PATH = "Реестр: "  # префикс ext.store.registry-broken.path: '{v}' — цель ссылки
 # Фаза `repair`: статус починки связей (начало status.store-repaired — полный текст с
@@ -615,10 +617,58 @@ def apply_registry_state(fx: dict[str, Path], kind: str) -> None:
         reg.symlink_to("gone/settings.json")
     elif kind == "dir":
         reg.mkdir()
+    elif kind == "unreadable":
+        # Файл на месте, но без прав (chmod 000): `storeRegistryFileState` → `broken`
+        # (accessSync R_OK ловит EACCES), `storeRegistryBrokenInfo` → цель null + unreadable.
+        # Режим возвращает `restore_registry_mode` после фазы: следующий setup и разборка
+        # песочницы не должны спотыкаться о права.
+        write_json(reg, {"packages": [ENV_PKG, MAIN_PKG]})
+        reg.chmod(0o000)
     elif kind == "restore":
         write_json(reg, {"packages": [ENV_PKG, MAIN_PKG]})
     else:
         raise ValueError(f"неизвестное состояние реестра: {kind}")
+
+
+# Фазы, которые под root вакуумны или ложны: root не слушает права, поэтому chmod 000 не
+# создаёт нечитаемого состояния — фаза упала бы на далёком маркере вместо чистого пропуска.
+# Прогон обычно не под root (раннеры CI — не root), но фикстура обязана быть защищена.
+ROOT_SENSITIVE_PHASES = ("registry-unreadable",)
+
+
+def current_euid() -> int | None:
+    """UID процесса (None — платформа без geteuid: root-сценария там нет)."""
+
+    return os.geteuid() if hasattr(os, "geteuid") else None
+
+
+def phase_skip_reason(name: str, euid: int | None = None) -> str | None:
+    """Почему фазу нельзя гнать под данным uid; None — гнать. euid инжектится тестами."""
+
+    if name not in ROOT_SENSITIVE_PHASES:
+        return None
+    uid = current_euid() if euid is None else euid
+    if uid == 0:
+        return "root не слушает chmod 000: нечитаемое состояние не возникает"
+    return None
+
+
+def restore_registry_mode(fx: dict[str, Path], name: str) -> None:
+    """Cleanup фазы реестра без прав: вернуть режим файлу реестра.
+
+    chmod 000 ставит setup фазы; если прогон оборвался (таймаут) или фаза была последней
+    в поднаборе (--only), файл остался бы без прав — следующий setup и разборка песочницы
+    спотыкались бы о них (полный прогон песочницу пересоздаёт, а --keep и постмортем — нет).
+    """
+
+    if PHASE_SETUPS.get(name) != "unreadable":
+        return
+    reg = fx["store"] / "settings.json"
+    try:
+        if reg.is_file() and not reg.is_symlink():
+            reg.chmod(0o644)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------- шаги клавиш
@@ -1260,6 +1310,19 @@ def registry_frame_checks(checks: list[tuple[bool, str]], text: str, fx: dict[st
             (M_INSTALL_HINT, False, "каталог вместо файла: установка не обещается"),
             (M_STORE_NOT_CONNECTED, False, "каталог вместо файла: «Хранилище не подключено» не появляется"),
         ]
+    elif kind == "unreadable":
+        # Файл на месте, но без прав (chmod 000): подсказка — про восстановление доступа,
+        # а не про «пересоздайте вручную» (пересоздание без прав чтение не возвращает);
+        # цели у записи нет, установка не обещается (права она не чинит), и «не подключено»
+        # здесь было бы неправдой — корень существует, его просто не прочесть.
+        pairs = [
+            (M_REGISTRY_BROKEN, True, "нечитаемый реестр (нет прав): строка «Реестр хранилища не читается»"),
+            (M_UNREADABLE_HINT, True, "нечитаемый реестр (нет прав): подсказка «Восстановите доступ…»"),
+            (M_MANUAL_HINT, False, "нечитаемый реестр (нет прав): старая подсказка «Пересоздайте… вручную» исключена"),
+            (M_INSTALL_HINT, False, "нечитаемый реестр (нет прав): установка не обещается"),
+            (M_REGISTRY_PATH, False, "нечитаемый реестр (нет прав): цели записи нет — «Реестр: …» не появляется"),
+            (M_STORE_NOT_CONNECTED, False, "нечитаемый реестр (нет прав): «Хранилище не подключено» не появляется"),
+        ]
     else:
         raise ValueError(f"неизвестное состояние реестра: {kind}")
     for marker, present, label in pairs:
@@ -1461,6 +1524,7 @@ PHASES = (
     ("registry-dangling", "нечитаемый реестр: цель на месте", (M_REGISTRY_BROKEN,)),
     ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
     ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
+    ("registry-unreadable", "нечитаемый реестр: нет прав", (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
@@ -1476,6 +1540,7 @@ PHASE_SETUPS = {
     "registry-dangling": "dangling",
     "registry-dangling-gone": "dangling-gone",
     "registry-dir": "dir",
+    "registry-unreadable": "unreadable",
     "off": "restore",
 }
 
@@ -1485,6 +1550,7 @@ REGISTRY_MARKERS = {
     "registry-dangling": M_REGISTRY_BROKEN,
     "registry-dangling-gone": M_REGISTRY_BROKEN,
     "registry-dir": M_REGISTRY_BROKEN,
+    "registry-unreadable": M_REGISTRY_BROKEN,
 }
 
 # Зависимости фаз: песочница общая, фаза стартует с состояния, которое создаёт зависимая.
@@ -1502,6 +1568,7 @@ PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "registry-dangling": ("on",),
     "registry-dangling-gone": ("on",),
     "registry-dir": ("on",),
+    "registry-unreadable": ("on",),
     "page": ("off",),
 }
 
@@ -1633,6 +1700,10 @@ def main(argv: Sequence[str]) -> int:
     checks: list[tuple[bool, str]] = []
     casts: list[Path] = []
     for name, label, needles in phases:
+        skip = phase_skip_reason(name)
+        if skip is not None:
+            print(f"фаза «{label}» пропущена: {skip}", file=sys.stderr)
+            continue
         apply_phase_setup(fx, name)
         cols, rows = phase_dims(name, args)
         setup = PHASE_SETUPS.get(name)
@@ -1645,7 +1716,9 @@ def main(argv: Sequence[str]) -> int:
                        title=f"pi-env ptycheck — сорванный прогон ({name})")
             expect(checks, False, f"{label}: прогон сорван — {exc}")
             casts.append(broken)
+            restore_registry_mode(fx, name)
             break
+        restore_registry_mode(fx, name)
         casts.append(Path(args.cast.replace("{phase}", name)))
         start = len(checks)
         stream_checks(checks, text, cols, rows, needles,

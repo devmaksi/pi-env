@@ -5,8 +5,9 @@
 видеть разницу «хранилище включено / выключено» в дереве песочницы, не расходиться со
 словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса), непустоту
 кадров состояний реестра вкладки «Расширения» (позитив и отрицание подсказки на каждое
-состояние, мутации `installRepairs` и «каталог = пустой реестр», обвязка фаз и файловые
-состояния `apply_registry_state`), непустоту фаз `repair`/`conflict`/`gap` (каждая связь
+состояние, мутации `installRepairs` и «каталог = пустой реестр», нечитаемый файл без прав
+(chmod 000 — подсказка про восстановление доступа, root-гард фазы и cleanup режима),
+обвязка фаз и файловые состояния `apply_registry_state`), непустоту фаз `repair`/`conflict`/`gap` (каждая связь
 после `R`, объявления и порядок `pi remove`/`pi install` после `S`, отрицательная
 проверка каталога команд) и узкого кадра (короткий таб-бар и футер, отсутствие правой
 колонки, каждая мутация роняет свой check), не выходить зелёным при списке проверок ниже порога
@@ -49,17 +50,20 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_SETTINGS,
                            M_SP1, M_SP2, M_SP3, M_SPUP, M_STORE_CONFIRM, M_STORE_LINKED,
                            M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_STORE_REPAIRED,
-                           M_T01, M_TRASH, M_TYPE_ABC, NARROW_COLS, NARROW_MIN_CUPS,
+                           M_T01, M_TRASH, M_TYPE_ABC, M_UNREADABLE_HINT, NARROW_COLS,
+                           NARROW_MIN_CUPS,
                            NARROW_ROWS, PAGE_ENVS, PGSUB_ENVS, PGSUB_TRASH, PHASES, PHASE_DEPS,
                            PHASE_SETUPS, PI_LOG_NAME, PI_UNPINNED, REGISTRY_MARKERS, TYPED,
-                           ENV_NAME, ENV_PKG, PGFORM_TOOLS, select_phases,
+                           ENV_NAME, ENV_PKG, PGFORM_TOOLS, ROOT_SENSITIVE_PHASES, select_phases,
                            ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_phase_setup,
                            apply_registry_state, break_links, caret_checks, conflict_checks,
                            conflict_setup, csi_checks, debug_log_check, expect, fingerprint,
                            form_page_checks, gap_checks, gap_setup, make_fixture,
                            narrow_layout_checks, page_checks,
-                           phase_dims, read_json, read_pi_log, registry_frame_checks,
-                           registry_path_marker, repair_checks, steps_conflict, steps_gap,
+                           phase_dims, phase_skip_reason, read_json, read_pi_log,
+                           registry_frame_checks,
+                           registry_path_marker, repair_checks, restore_registry_mode,
+                           steps_conflict, steps_gap,
                            steps_narrow, steps_of, steps_on, steps_page, steps_pgform,
                            steps_pgsub,
                            steps_repair, store_linked_checks, store_off_checks, stream_checks,
@@ -81,7 +85,7 @@ CARET_CHECKS = 3    # caret_checks: Home, End, Delete
 LINKED_CHECKS = 30  # store_linked_checks: 7 корней × 3 связи + состав + модели + корзина + снимки + реестр
 OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых + деревья пакетов + models.json + артефакты
 # registry_frame_checks: число проверок на состояние реестра (пара «позитив + отрицание»)
-REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5}
+REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5, "unreadable": 6}
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
 CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
@@ -1209,6 +1213,97 @@ class RegistryChecksTest(unittest.TestCase):
             checks = self.check(fx, fake_stream((M_REGISTRY_EMPTY, M_INSTALL_BTN)), "dir")
             self.assertTrue(failures(checks))
 
+    def test_unreadable_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "unreadable")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
+                                "unreadable")
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REGISTRY_CHECKS["unreadable"])
+
+    def test_unreadable_old_hint_fails(self):
+        # мутация: вернуть старую подсказку в unreadable-ветке — кадр советовал бы
+        # «пересоздайте вручную» вместо «восстановите доступ» (пересоздание без прав
+        # чтение не возвращает)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "unreadable")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN, M_MANUAL_HINT)), "unreadable")
+            self.assertEqual(len(failures(checks)), 2)
+
+    def test_unreadable_path_leak_fails(self):
+        # у нечитаемого файла нет цели ссылки: строка «Реестр: …» обязана отсутствовать
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "unreadable")
+            checks = self.check(fx, fake_stream((M_REGISTRY_BROKEN, M_UNREADABLE_HINT,
+                                                 M_REGISTRY_PATH + "/some/path")), "unreadable")
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("Реестр:", failures(checks)[0])
+
+    def test_unreadable_cleanup_restores_mode(self):
+        # cleanup: после фазы режим возвращается (иначе сорванный прогон или --only
+        # оставил бы файл без прав); фазы без setup режим не трогают
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)  # link_store уже выполнен внутри sandbox()
+            apply_phase_setup(fx, "registry-unreadable")
+            reg = fx["store"] / "settings.json"
+            self.assertEqual(reg.stat().st_mode & 0o777, 0)
+            restore_registry_mode(fx, "registry-unreadable")
+            self.assertEqual(reg.stat().st_mode & 0o777, 0o644)
+            restore_registry_mode(fx, "on")
+            self.assertEqual(reg.stat().st_mode & 0o777, 0o644)
+
+    def test_root_guard_skips_unreadable_under_root(self):
+        # root не слушает права: фаза под root вакуумна (chmod 000 файл не ограничивает) —
+        # её пропуск обязателен; другие фазы гардом не затрагиваются
+        self.assertIsNotNone(phase_skip_reason("registry-unreadable", euid=0))
+        self.assertIsNone(phase_skip_reason("registry-unreadable", euid=1000))
+        self.assertIsNone(phase_skip_reason("registry-dir", euid=0))
+        self.assertIn("registry-unreadable", ROOT_SENSITIVE_PHASES)
+
+    def test_main_skips_root_sensitive_phase(self):
+        """main пропускает фазу с причиной: run_phase её не зовёт, о пропуске сказано.
+
+        Причина инжектится через `phase_skip_reason` (root для теста не нужен).
+        """
+
+        import demo.ptycheck as pc
+
+        stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
+                   "page_checks", "sub_page_checks", "form_page_checks",
+                   "store_linked_checks", "store_off_checks",
+                   "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
+                   "narrow_layout_checks", "debug_log_check")
+        saved = {name: getattr(pc, name) for name in stubbed}
+        saved_skip = pc.phase_skip_reason
+        ran: list[str] = []
+
+        def fake_run_phase(name_: str, fx_: dict, dist_: Path, args_: argparse.Namespace) -> str:
+            ran.append(name_)
+            return ""
+
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            for name in stubbed:
+                setattr(pc, name, lambda *a, **k: None)
+            setattr(pc, "run_phase", fake_run_phase)
+            setattr(pc, "phase_skip_reason",
+                    lambda name_, euid=None: "тест" if name_ == "registry-unreadable" else None)
+            with tempfile.TemporaryDirectory() as d:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = pc.main(["--dist", str(pc.REPO / "package.json"),
+                                    "--sandbox", d, "--cast", str(Path(d) / "c.cast"),
+                                    "--only", "registry-unreadable"])
+        finally:
+            for name, value in saved.items():
+                setattr(pc, name, value)
+            pc.phase_skip_reason = saved_skip
+        self.assertEqual(code, 0)
+        self.assertEqual(ran, ["on"])
+        self.assertIn("пропущена", err.getvalue())
+
     def test_apply_registry_state_file_states(self):
         # каждое состояние снимает прежнее (файл, симлинк или каталог): фазы делят песочницу
         with tempfile.TemporaryDirectory() as d:
@@ -1226,6 +1321,9 @@ class RegistryChecksTest(unittest.TestCase):
             self.assertFalse((fx["store"] / "gone").exists())
             apply_registry_state(fx, "dir")
             self.assertTrue(reg.is_dir() and not reg.is_symlink())
+            apply_registry_state(fx, "unreadable")
+            self.assertTrue(reg.is_file() and not reg.is_symlink())
+            self.assertEqual(reg.stat().st_mode & 0o777, 0)
             apply_registry_state(fx, "restore")
             self.assertEqual(read_json(reg), {"packages": [ENV_PKG, MAIN_PKG]})
 
@@ -1236,7 +1334,7 @@ class RegistryChecksTest(unittest.TestCase):
         self.assertLess(names.index("on"), names.index("registry-empty"))
         self.assertLess(names.index("registry-dir"), names.index("off"))
         for phase in ("registry-empty", "registry-dangling", "registry-dangling-gone",
-                      "registry-dir"):
+                      "registry-dir", "registry-unreadable"):
             self.assertIn(phase, PHASE_SETUPS)
             self.assertIn(phase, REGISTRY_MARKERS)
             steps = steps_of(phase)
@@ -1255,7 +1353,7 @@ class RegistryChecksTest(unittest.TestCase):
         # → «пагинация» → «узкий кадр». Иглы каждой новой фазы — её ключевые маркеры.
         names = [name for name, _, _ in PHASES]
         order = ("on", "repair", "conflict", "gap", "registry-empty", "registry-dir",
-                 "off", "page", "narrow")
+                 "registry-unreadable", "off", "page", "narrow")
         for a, b in zip(order, order[1:]):
             self.assertLess(names.index(a), names.index(b), f"{a} обязана идти раньше {b}")
         needles = {name: ns for name, _, ns in PHASES}
@@ -1265,6 +1363,7 @@ class RegistryChecksTest(unittest.TestCase):
         for marker in (M_GAP_TITLE, M_GAP_DECLARED, M_GAP_DONE):
             self.assertIn(marker, needles["gap"])
         self.assertIn(M_LIST, needles["narrow"])
+        self.assertIn(M_UNREADABLE_HINT, needles["registry-unreadable"])
 
     def test_phase_setup_dispatch(self):
         # apply_phase_setup обязан ставить файловое состояние каждой новой фазы:
@@ -1281,6 +1380,12 @@ class RegistryChecksTest(unittest.TestCase):
             apply_phase_setup(fx, "gap")
             self.assertEqual(read_json(fx["store"] / "settings.json").get("packages"),
                              [PI_UNPINNED, GAP_OLD])
+            # фаза «нечитаемый реестр»: setup снимает права, cleanup их возвращает
+            apply_phase_setup(fx, "registry-unreadable")
+            reg = fx["store"] / "settings.json"
+            self.assertEqual(reg.stat().st_mode & 0o777, 0)
+            restore_registry_mode(fx, "registry-unreadable")
+            self.assertEqual(reg.stat().st_mode & 0o777, 0o644)
             # фаза без setup (например «on») песочницу не трогает
             before = read_json(fx["env"] / "settings.json")
             apply_phase_setup(fx, "on")
@@ -1315,6 +1420,7 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_REGISTRY_BROKEN, ru["ext.store.registry-broken"])
         self.assertEqual(M_INSTALL_HINT, ru["ext.store.registry-empty.hint"])
         self.assertEqual(M_MANUAL_HINT, ru["ext.store.registry-broken.hint"])
+        self.assertEqual(M_UNREADABLE_HINT, ru["ext.store.registry-broken.hint-unreadable"])
         self.assertEqual(M_INSTALL_BTN, "＋ " + ru["btn.install"])
         self.assertEqual(M_STORE_NOT_CONNECTED, ru["ext.store.empty"])
         self.assertEqual(M_REGISTRY_PATH, ru["ext.store.registry-broken.path"].replace("{v}", ""))
@@ -1379,7 +1485,8 @@ class MarkerLocaleTest(unittest.TestCase):
         markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
                    M_NAME_INVALID, M_REGISTRY_EMPTY, M_REGISTRY_BROKEN, M_INSTALL_BTN,
-                   M_INSTALL_HINT, M_MANUAL_HINT, M_STORE_NOT_CONNECTED, M_REGISTRY_PATH,
+                   M_INSTALL_HINT, M_MANUAL_HINT, M_UNREADABLE_HINT, M_STORE_NOT_CONNECTED,
+                   M_REGISTRY_PATH,
                    M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2, M_STORE_REPAIRED,
                    M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
                    M_CONFLICT_WILL_INSTALL, M_CONFLICT_CONFIRM, M_CONFLICT_BUSY,
@@ -1567,6 +1674,7 @@ class SelectPhasesTest(unittest.TestCase):
         self.assertEqual(self.names_of("gap"), ["on", "gap"])
         self.assertEqual(self.names_of("off"), ["on", "off"])
         self.assertEqual(self.names_of("registry-empty"), ["on", "registry-empty"])
+        self.assertEqual(self.names_of("registry-unreadable"), ["on", "registry-unreadable"])
         # page сверяет состояние ПОСЛЕ off: зависимости транзитивны (page → off → on)
         self.assertEqual(self.names_of("page"), ["on", "off", "page"])
         # фазы с собственными корнями и раскладочная — независимы
