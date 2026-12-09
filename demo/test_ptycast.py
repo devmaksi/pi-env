@@ -147,8 +147,13 @@ class AggReadyTest(unittest.TestCase):
             agg.write_bytes(b"")
             self.assertFalse(agg_ready(agg, fonts))
 
+            # 0 байт, но с битом исполнения: размер решает (agg_binary_ok)
+            agg.chmod(0o755)
+            self.assertFalse(agg_ready(agg, fonts))
+
             # файл есть, но не исполняемый
             agg.write_bytes(b"#!/bin/sh\nexit 0\n")
+            agg.chmod(0o644)
             self.assertFalse(agg_ready(agg, fonts))
 
             # исполняемый agg, но identify не в PATH
@@ -217,12 +222,14 @@ class EnsureAggTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             dest = Path(d) / "agg"
             dest.write_bytes(b"valid")
-            dest.chmod(0o755)
+            # режим не 0o755: «ни chmod» — ensure_agg не трогает режим годного файла
+            dest.chmod(0o700)
             with self._patched_download(calls):
                 got = ensure_agg(dest)
             self.assertEqual(got, dest)
             self.assertEqual(calls, [])
             self.assertEqual(dest.read_bytes(), b"valid")
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o700)
 
 
 class MarkerTimeoutTest(unittest.TestCase):
