@@ -76,6 +76,28 @@ npm test               # run core tests
 npm run build          # build
 ```
 
+## Frame paint benchmark
+
+```bash
+npm run bench    # ~2 s, exit code 1 on the first failed check
+```
+
+`bench/paint-bench.ts` measures how many bytes a repaint costs the terminal — a full
+frame versus the line diff (`src/diff.ts`) — and asserts the result: a per-scenario
+bytes-per-repaint threshold (cursor move: the diff must be no worse than 50% of a full
+frame; catalog progress: ≤ 500 bytes per repaint), “a repaint of an identical state =
+exactly 1 repaint”, and the frame invariant (exactly `height` lines of fixed visible
+width, long info-panel lines included, in both the 1-cell and 2-cell terminal models).
+The checks are pure functions (`bench/frame-checks.ts`) and `test/bench-checks.test.ts`
+unit-tests them on broken measurements and broken frames — a gutted gate fails the tests
+instead of passing silently.
+
+The benchmark is deterministic: `render()` is pure, the language is pinned in
+`initialState` ('ru'), fixtures are fixed — the numbers do not depend on the machine
+or the locale. The same command runs in CI: `.github/workflows/tests.yml` has a step
+after `npm test` (no built `dist/` is needed — it runs from `src/` via tsx). A byte
+or frame regression therefore fails CI instead of quietly drifting.
+
 ## Demo GIF recording
 
 ```bash

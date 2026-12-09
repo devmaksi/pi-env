@@ -171,13 +171,25 @@ test('tests.yml: замер кадра — шаг проверки после с
   }
 });
 
-test('bench: скрипт на месте, а замер утверждает (без assert шаг декоративный)', () => {
+test('bench: скрипт и шаг на месте, проверки — чистые функции и юнит-тест', () => {
   const pkg = JSON.parse(repo('package.json')) as { scripts?: Record<string, string> };
   assert.equal(pkg.scripts?.bench, 'tsx bench/paint-bench.ts');
+  // Текстовая страховка (ревью f8ce6f9, находка 1): замер обязан быть привязан к чистым
+  // проверкам, а не к инлайн-телам. Семантика проверяется НЕ здесь, а юнит-тестом
+  // test/bench-checks.test.ts (битые измерения и битые кадры) — он и ловит опустошённый гейт.
   const bench = repo('bench/paint-bench.ts');
-  // Замер без assert'ов — числа снова уезжают молча: шаг в CI становится декоративным.
-  assert.match(bench, /from 'node:assert\/strict'/);
-  assert.match(bench, /assertFrameInvariant/);
+  // Требуется VALUE-импорт проверок: type-only импорт (`import type { Measured }`) плюс
+  // локальные но-описания тех же имён обманывали более слабый regex — мутация М3 ревью.
+  assert.match(bench, /import\s*\{[^}]*checkCursorMove[^}]*\}\s*from\s*'\.\/frame-checks\.js'/,
+    'замер не привязан к чистым проверкам bench/frame-checks.ts');
+  const checks = repo('bench/frame-checks.ts');
+  assert.match(checks, /from 'node:assert\/strict'/);
+  assert.match(checks, /export function assertFrameInvariant/);
+  // Юнит-тест проверок обязан существовать и цепляться к тем же функциям.
+  const unit = repo('test/bench-checks.test.ts');
+  assert.match(unit, /from '\.\.\/bench\/frame-checks\.js'/);
+  assert.match(unit, /checkCursorMove/);
+  assert.match(unit, /assertFrameInvariant/);
 });
 
 test('матрица tests.yml покрывает engines', () => {
