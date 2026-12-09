@@ -411,10 +411,15 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   one code point and `hotkey` one Latin letter, so a long action name becomes neither a field
   character nor a hotkey. Binding them (say `Delete` = delete the character after the caret) is a
   separate task.
-- **The boundary this change does not close.** A lone `ESC` at the end of a chunk stays the Esc key:
-  otherwise Esc would not work at all (a synchronous parser cannot wait for the next byte). So `ESC`
-  and `[ 3 ~` arriving in different stdin reads still produce `esc` plus printable bytes. That needs
-  an escape-delay timer — a separate task.
+- **A lone `ESC` at a chunk boundary is pending, not junk.** The parser cannot decide on its own
+  whether an `ESC` ending a chunk is the Esc key or the start of a sequence split across two stdin
+  reads (a slow channel — ssh, a slow paste). `PrevState.esc = 1` survives between calls and the
+  next chunk continues the sequence from the same state: `ESC` + `[ 3 ~` in two reads is `delete`,
+  not printable `[`, `3`, `~`. If no bytes arrive within `ESCAPE_TIMEOUT_MS` (30 ms, the
+  `escape-time` range of readline/terminfo), the `Term` layer timer resolves the pending as the Esc
+  key through the pure `flushEsc` — `parseKeys` stays pure and holds no timer. Cancelling the timer
+  on a new chunk is a reference safeguard: `flushEsc` with `prev.esc !== 1` is a no-op, so even a
+  stale timer cannot emit an extra `esc`; `stop()` cancels the timer.
 - **Tests.** The matrix in `test/terminal.test.ts`: `~` keys and `H`/`F` → a named action; modified
   arrows, CUP/ED/EL masks, focus, kitty and CSI u → empty `keys`; parameters carried across chunks;
   an aborted CSI (and the byte that aborted it: `ESC [ 3` + Enter → `enter`, + `я` → `я`); 200
@@ -430,7 +435,13 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   check: the stream never shows `e0-copyхплохо` immediately followed by `~`, `;`, `5` or `C` (a
   positive marker would not catch the junk — a name with junk contains the marker as a substring).
   Put the old fallthrough back and the run fails with «кадр показывает «e0-copyхплохо~»», so the
-  check is not vacuous.
+  check is not vacuous. The ESC chunk-boundary tests: pending carry-over, «split == whole»
+  equivalence, `flushEsc`, and the `Term` timer on a fake stream (a lone `ESC` → `esc` on timeout;
+  a continuation chunk cancels the timer; `stop()` cancels it). The PTY regression types `ESC` +
+  the `[3~` tail as two separate records (pause shorter than the escape delay) and `csi_checks`
+  counts `[` among the junk bytes; putting the old end-of-chunk `esc` emission back drops six tests
+  and fails the PTY run (the clone screen closes and Enter launches pi), while «do not arm the
+  timer» drops the timeout test.
 
 ## [0.2.6] — 2026-11-19
 

@@ -6,7 +6,13 @@ test('parseKeys: стрелки', () => {
 });
 
 test('parseKeys: esc, enter, tab, space, ctrlc', () => {
-  assert.deepEqual(parseKeys(Buffer.from([0x1b]), initialPrev).keys, ['esc']);
+  // Одиночная ESC на границе чанка — pending: слой `Term` разрешает её как `esc` по
+  // таймауту escape delay (`flushEsc`), а следующий чанк продолжает последовательность
+  // (карточка «Одиночная ESC на границе чанка»)
+  const esc = parseKeys(Buffer.from([0x1b]), initialPrev);
+  assert.deepEqual(esc.keys, [], 'одиночная ESC на границе чанка отдана клавишей — следующий чанк мог бы быть её продолжением');
+  assert.equal(esc.prev.esc, 1, 'состояние ESC не переносится между вызовами');
+  assert.deepEqual(flushEsc(esc.prev).keys, ['esc']);
   assert.deepEqual(parseKeys(Buffer.from([0x0d]), initialPrev).keys, ['enter']);
   assert.deepEqual(parseKeys(Buffer.from([0x0a]), initialPrev).keys, ['enter']);
   assert.deepEqual(parseKeys(Buffer.from([0x09]), initialPrev).keys, ['tab']);
@@ -19,6 +25,58 @@ test('parseKeys: последовательность разрезана по ч
   assert.deepEqual(first.keys, []);
   const second = parseKeys(Buffer.from([0x41]), first.prev);
   assert.deepEqual(second.keys, ['up']);
+});
+
+// Карточка «Одиночная ESC на границе чанка»: одиночная ESC на границе чанка — pending
+// (esc=1 переносится между вызовами), следующий чанк продолжает последовательность из того же
+// состояния. Прежний разбор отдавал `esc` сразу, поэтому `ESC` + `[ 3 ~` в двух чтениях
+// stdin рассыпались: автомат сбрасывался в состояние 0, и `[`, `3`, `~` становились печатными.
+test('parseKeys: одиночная ESC на границе чанка — pending, следующий чанк продолжает последовательность', () => {
+  const pend = parseKeys(Buffer.from([0x1b]), initialPrev);
+  assert.deepEqual(pend.keys, []);
+  assert.equal(pend.prev.esc, 1);
+
+  const del = parseKeys(Buffer.from([0x5b, 0x33, 0x7e]), pend.prev);
+  assert.deepEqual(del.keys, ['delete'], 'ESC + `[ 3 ~` в двух чтениях — не Delete');
+  assert.deepEqual(del.prev, initialPrev);
+
+  const bracket = parseKeys(Buffer.from([0x5b]), pend.prev);
+  assert.deepEqual(bracket.keys, []);
+  assert.deepEqual(parseKeys(Buffer.from([0x41]), bracket.prev).keys, ['up'], 'разрезанная стрелка — не up');
+
+  const sr = parseKeys(Buffer.from([0x5b, 0x31, 0x3b, 0x35, 0x43]), pend.prev);
+  assert.deepEqual(sr.keys, [], 'Shift+Right, разрезанный на ESC, дал мусор');
+  assert.deepEqual(sr.prev, initialPrev);
+});
+
+test('parseKeys: разрезание на границе ESC эквивалентно разбору целого', () => {
+  // Инвариант карточки: разрез чанка не меняет результат разбора
+  const cases: Array<[string, number[]]> = [
+    ['Delete', [0x1b, 0x5b, 0x33, 0x7e]],
+    ['Shift+Right', [0x1b, 0x5b, 0x31, 0x3b, 0x35, 0x43]],
+    ['CUP', [0x1b, 0x5b, 0x31, 0x3b, 0x32, 0x48]],
+    ['ESC ESC', [0x1b, 0x1b]],
+    ['ESC + печатный', [0x1b, 0x61]],
+    ['Enter после ESC', [0x1b, 0x0d]],
+  ];
+  for (const [name, bytes] of cases) {
+    const whole = parseKeys(Buffer.from(bytes), initialPrev).keys;
+    const split = parseKeys(Buffer.from([bytes[0]!]), initialPrev);
+    const rest = parseKeys(Buffer.from(bytes.slice(1)), split.prev);
+    assert.deepEqual([...split.keys, ...rest.keys], whole, `${name}: разбор по частям отличается от целого`);
+  }
+});
+
+test('flushEsc: pending-ESC по таймауту — клавиша Esc; нет pending — no-op', () => {
+  const pend = parseKeys(Buffer.from([0x1b]), initialPrev);
+  const flushed = flushEsc(pend.prev);
+  assert.deepEqual(flushed.keys, ['esc']);
+  assert.deepEqual(flushed.prev, initialPrev, 'после таймаута автомат сброшен');
+
+  const done = parseKeys(Buffer.from([0x1b, 0x5b, 0x41]), initialPrev);
+  assert.deepEqual(flushEsc(done.prev), { keys: [], prev: done.prev }, 'flush после разобранной последовательности отдал esc');
+
+  assert.deepEqual(flushEsc(flushed.prev).keys, [], 'повторный flush отдал esc ещё раз');
 });
 
 test('term: приложение работает в alternate screen', () => {
@@ -88,9 +146,55 @@ test('term: повторный start() не включает alternate screen п
   });
 });
 
+const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
+
+// Карточка «Одиночная ESC на границе чанка»: таймер escape delay живёт в слое `Term` —
+// одиночная ESC разрешается как `esc` по таймауту, а чанк-продолжение его отменяет.
+test('term: одиночная ESC — клавиша Esc по таймауту escape delay', async () => {
+  await withFakeTermStreams(async (_writes, _raw, feed) => {
+    const term = createTerm();
+    term.start();
+    try {
+      feed(Buffer.from([0x1b]));
+      const key = await Promise.race([term.key(), sleep(500).then(() => 'never')]);
+      assert.equal(key, 'esc', 'pending-ESC не разрешён как Esc по таймауту');
+    } finally {
+      term.stop();
+    }
+  });
+});
+
+test('term: чанк-продолжение отменяет таймер pending-ESC', async () => {
+  await withFakeTermStreams(async (_writes, _raw, feed) => {
+    const term = createTerm();
+    term.start();
+    try {
+      feed(Buffer.from([0x1b]));
+      feed(Buffer.from([0x5b, 0x33, 0x7e])); // `[ 3 ~` — следующее чтение stdin
+      assert.equal(await term.key(), 'delete', 'ESC + `[ 3 ~` в двух чтениях — не Delete');
+      // Таймер не должен выдать лишний `esc`: pending разрешён чанком
+      const stray = await Promise.race([term.key(), sleep(ESCAPE_TIMEOUT_MS * 3).then(() => null)]);
+      assert.equal(stray, null, 'после чанка-продолжения выдан лишний esc');
+    } finally {
+      term.stop();
+    }
+  });
+});
+
+test('term: stop() гасит таймер pending-ESC', async () => {
+  await withFakeTermStreams(async (_writes, _raw, feed) => {
+    const term = createTerm();
+    term.start();
+    feed(Buffer.from([0x1b]));
+    term.stop();
+    const stray = await Promise.race([term.key(), sleep(ESCAPE_TIMEOUT_MS * 3).then(() => null)]);
+    assert.equal(stray, null, 'после stop() pending-ESC выдал esc');
+  });
+});
+
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { copyToClipboard, createTerm, initialPrev, parseKeys } from '../src/terminal.js';
+import { copyToClipboard, createTerm, ESCAPE_TIMEOUT_MS, flushEsc, initialPrev, parseKeys } from '../src/terminal.js';
 import { withFakeTermStreams } from './fake-streams.js';
 import { JUNK_SEQUENCES, keysOf } from './csi-input.js';
 
@@ -194,8 +298,9 @@ test('parseKeys: CSI разрезана по чанкам — параметры
   assert.equal(a.prev.esc, 2, 'автомат ждёт финальный байт');
   assert.deepEqual(a.prev.csi, [0x33], 'параметр не потерян между чанками');
   assert.deepEqual(parseKeys(Buffer.from([0x7e]), a.prev).keys, ['delete']);
-  // `ESC [` и параметры в разных чанках: `esc` и накопленные параметры переносятся
-  // (одиночная ESC в конце чанка — это клавиша Esc, её автомат отдаёт сразу)
+  // `ESC [` и параметры в разных чанках: состояние CSI переносится
+  // (одиночная ESC на границе чанка — pending: следующий чанк продолжает последовательность,
+  // таймер слоя `Term` разрешает её как `esc` по таймауту)
   let prev = initialPrev;
   const keys: string[] = [];
   for (const part of [[0x1b, 0x5b], [0x31, 0x3b], [0x35, 0x43]]) {

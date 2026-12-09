@@ -2,6 +2,12 @@ import process from 'node:process';
 import type { FramePatch } from './diff.js';
 
 export interface PrevState {
+  /**
+   * Состояние автомата: 0 — нет, 1 — прочитан ESC, 2 — прочитана CSI `ESC [`.
+   * `1` на границе чанка — PENDING: следующий чанк продолжает последовательность из того же
+   * состояния, а слой `Term` по таймауту escape-delay (`ESCAPE_TIMEOUT_MS`) разрешает pending
+   * как клавишу `esc` (`flushEsc`), если байты не пришли.
+   */
   esc: number;
   utf8: number[];
   /** Байты параметров незавершённой CSI-последовательности (`ESC [ …`), переносятся между чанками. */
@@ -53,6 +59,14 @@ function csiKey(params: number[], final: number): string | null {
 /**
  * Распознаёт клавиши из сырых байтов. Чистая функция: конечный автомат
  * с состоянием esc (0 — нет, 1 — прочитан ESC, 2 — прочитана CSI `ESC [`).
+ *
+ * Одиночная ESC на границе чанка — PENDING: состояние esc=1 переносится между вызовами, и
+ * следующий чанк продолжает последовательность из того же состояния (`ESC` + `[ 3 ~` в двух
+ * чтениях stdin — `delete`, а не печатные `[`, `3`, `~`). Прежний разбор отдавал `esc`
+ * сразу, поэтому разрезанная пара рассыпалась: автомат сбрасывался в состояние 0, и хвост
+ * становился мусором в поле. Если байтов не пришло за escape delay (`ESCAPE_TIMEOUT_MS`),
+ * pending разрешается как клавиша `esc` таймером слоя `Term` (`flushEsc`) — сама функция
+ * ждать не умеет и таймера не содержит.
  *
  * CSI читается целиком, до финального байта. Раньше после `ESC [` разбирались только
  * стрелки `A`..`D`, а всё остальное распадалось на печатные символы: `Delete` (`ESC [ 3 ~`)
@@ -122,11 +136,26 @@ export function parseKeys(chunk: Buffer, prev: PrevState): KeyParse {
     csi = [];
     i--; // тот же байт разбирается заново, уже как обычный ввод (ветка esc === 0)
   }
-  if (esc === 1) {
-    keys.push('esc');
-    esc = 0;
-  }
+  // ESC в конце чанка НЕ отдаётся клавишей: esc=1 остаётся pending (см. документацию),
+  // следующий чанк продолжает последовательность, а таймер слоя `Term` разрешает pending
+  // как `esc` по таймауту escape delay (`flushEsc`).
   return { keys, prev: { esc, utf8, csi } };
+}
+
+/**
+ * Escape delay: если за pending-ESC не пришло байтов за это время, ESC и была клавишей Esc,
+ * а не началом последовательности (как `escape-time` у readline/terminfo, 25–50 мс). Таймер
+ * живёт в слое `Term` — чистая `parseKeys` ждать не может.
+ */
+export const ESCAPE_TIMEOUT_MS = 30;
+
+/**
+ * Разрешение pending-ESC по таймауту: клавиша — `esc`, автомат сбрасывается. Вызывается
+ * таймером слоя `Term`; если pending-ESC нет (`prev.esc !== 1`) — no-op.
+ */
+export function flushEsc(prev: PrevState): KeyParse {
+  if (prev.esc !== 1) return { keys: [], prev };
+  return { keys: ['esc'], prev: { esc: 0, utf8: [], csi: [] } };
 }
 
 /**
@@ -161,6 +190,8 @@ export function createTerm(): Term {
   const queue: string[] = [];
   let waiter: ((k: string) => void) | null = null;
   let prev: PrevState = { esc: 0, utf8: [], csi: [] };
+  /** Таймер pending-ESC (escape delay): срабатывает, если за ESC не пришло байтов. */
+  let escTimer: NodeJS.Timeout | null = null;
   /** Терминал сейчас в raw/alt-screen: повторный start()/stop() не действуют. */
   let running = false;
   /** Экран неизвестен: сразу и после каждого start() (свежий alt-буфер) — дозапись строк запрещена. */
@@ -176,9 +207,27 @@ export function createTerm(): Term {
   }
 
   function onData(chunk: Buffer): void {
+    // Новый чанк разрешает pending-ESC сам (или перевзводит таймер, если ESC снова на
+    // границе чанка): старый таймер не должен выдать лишний `esc`.
+    if (escTimer !== null) {
+      clearTimeout(escTimer);
+      escTimer = null;
+    }
     const parsed = parseKeys(chunk, prev);
     prev = parsed.prev;
     for (const k of parsed.keys) queue.push(k);
+    if (prev.esc === 1) {
+      // ESC на границе чанка: ждём продолжение, по таймауту — клавиша `esc`.
+      // unref: висящий таймер не держит процесс на выходе.
+      escTimer = setTimeout(() => {
+        escTimer = null;
+        const flushed = flushEsc(prev);
+        prev = flushed.prev;
+        for (const k of flushed.keys) queue.push(k);
+        emit();
+      }, ESCAPE_TIMEOUT_MS);
+      escTimer.unref();
+    }
     emit();
   }
 
@@ -201,6 +250,11 @@ export function createTerm(): Term {
     stop() {
       if (!running) return;
       running = false;
+      // pending-ESC не должен выдать `esc` после разбора терминала
+      if (escTimer !== null) {
+        clearTimeout(escTimer);
+        escTimer = null;
+      }
       input.setRawMode(false);
       input.pause();
       input.removeListener('data', onData);

@@ -72,8 +72,15 @@ M_CLONE_NAME = f"{ENV_NAME}-copy{TYPED}"  # кадр: напечатанное �
 CSI_DELETE = "\x1b[3~"
 CSI_SHIFT_RIGHT = "\x1b[1;5C"
 CSI_PAGE_UP = "\x1b[5~"
-# Мусор сразу за напечатанным именем: эти клавиши вставляли его в конец значения.
-JUNK_AFTER_NAME_RE = re.compile(re.escape(M_CLONE_NAME) + r"[~;5C]")
+# Хвост Delete, разрезанный на границе ESC: `ESC` — отдельная запись stdin, а `[3~` приходит
+# следующим чтением (карточка «Одиночная ESC на границе чанка»). Пауза между записями короче
+# escape delay (`ESCAPE_TIMEOUT_MS` = 30 мс в `src/terminal.ts`) и достаточна, чтобы
+# приложение прочитало первую запись отдельно.
+CSI_DELETE_TAIL = "[3~"
+SPLIT_GAP = 0.005
+# Мусор сразу за напечатанным именем: эти клавиши вставляли его в конец значения;
+# `[` — хвост разрезанной на ESC Delete, если pending-состояние не разрешено.
+JUNK_AFTER_NAME_RE = re.compile(re.escape(M_CLONE_NAME) + r"[\[~;5C]")
 
 CUP_RE = re.compile(r"\x1b\[(\d+);(\d+)[Hf]")
 FINGERPRINT_FILES = ("settings.json", "models.json", "models-store.json", "mcp.json")
@@ -201,6 +208,13 @@ def steps_on() -> list[Step]:
         # меняет (проверка `csi_checks`), неразобранная дописала бы к нему `~;5C~`.
         Step(keys=(CSI_DELETE, CSI_SHIFT_RIGHT, CSI_PAGE_UP), wait_for=M_CLONE_NAME,
              per_key=0.08, after=0.4),
+        # Одиночная ESC на границе чанка: `ESC` — отдельная запись stdin, хвост `[ 3 ~` приходит
+        # следующим чтением. Escape delay обязан склеить пару в `delete` (действие ни к одному
+        # экрану не привязано — кадр не меняется, поэтому wait_for=None); без pending-состояния
+        # ESC вернулся бы клавишей (суб-экран «Клонирование» закрылся бы), а `[3~` просочился бы
+        # в поле. Проверка — следующий шаг Enter: `M_NAME_INVALID` появляется, только если
+        # суб-экран всё ещё открыт (мутация «вернуть прежний выброс esc» валит прогон здесь).
+        Step(keys=(ESC, CSI_DELETE_TAIL), wait_for=None, per_key=SPLIT_GAP, after=0.4),
         # Enter без маркера: разобранная CSI не перерисовывает кадр, поэтому нового вывода между
         # шагами нет и ждать в нём нечего (имя проверяет `csi_checks` по всему потоку).
         Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
@@ -279,12 +293,14 @@ def csi_checks(checks: list[tuple[bool, str]], text: str) -> None:
 
     Проверка отрицательная: позитивный маркер `M_CLONE_NAME` мусора не ловит — имя
     `e0-copyхплохо~;5C~` содержит маркер как подстроку, поэтому шаг проходил бы и с
-    неразобранной CSI.
+    неразобранной CSI. В набор мусора входит и `[` — хвост Delete, разрезанного на ESC
+    (карточка «Одиночная ESC на границе чанка»): без pending-состояния пара дала бы
+    `esc` + печатные `[`, `3`, `~`.
     """
 
     hit = JUNK_AFTER_NAME_RE.search(text)
     expect(checks, hit is None,
-           "CSI (Delete/Shift+Right/PageUp) не напечатала мусора в имени копии"
+           "CSI (Delete/Shift+Right/PageUp и хвост разрезанной на ESC Delete) не напечатала мусора в имени копии"
            + ("" if hit is None else f": кадр показывает «{hit.group(0)}»"))
 
 

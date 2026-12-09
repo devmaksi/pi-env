@@ -12,8 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON
-from demo.ptycheck import (CSI_DELETE, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT, M_CLONE,
+from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, ESC
+from demo.ptycheck import (CSI_DELETE, CSI_DELETE_TAIL, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT,
+                           M_CLONE,
                            M_CLONE_NAME, M_EXT, M_LIST, M_MCP, M_NAME_INVALID,
                            M_SETTINGS, M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_OFF, M_STORE_ON,
                            M_TRASH, PHASES, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
@@ -118,11 +119,28 @@ class CsiChecksTest(unittest.TestCase):
         csi_checks(checks, f"{M_CLONE} │ {M_CLONE_NAME}~;5C~ │")
         self.assertEqual(len(failures(checks)), 1)
 
+    def test_split_csi_junk_fails(self):
+        # карточка «Одиночная ESC на границе чанка»: без pending-состояния хвост разрезанной
+        # на ESC Delete (`[`, `3`, `~`) просочился бы в поле — `[` сразу за именем обязан её валить
+        checks: list[tuple[bool, str]] = []
+        csi_checks(checks, f"{M_CLONE} │ {M_CLONE_NAME}[3~ │")
+        self.assertEqual(len(failures(checks)), 1)
+
     def test_clone_step_sends_csi_bytes(self):
         # без шага с этими байтами проверка была бы вакуумной
         keys = [k for step in steps_on() for k in step.keys]
         for seq in (CSI_DELETE, CSI_SHIFT_RIGHT, CSI_PAGE_UP):
             self.assertIn(seq, keys, "шаг CSI не набирается в PTY")
+
+    def test_split_esc_step_shape(self):
+        # хвост `[3~` обязан идти ОТДЕЛЬНОЙ записью сразу за ESC (иначе шаг не проверял бы
+        # pending-состояние, а просто печатал CSI в одном чанке), пауза — короче escape delay,
+        # и шаг не может ждать маркер: `delete` кадр не перерисовывает
+        split = [s for s in steps_on() if s.keys == (ESC, CSI_DELETE_TAIL)]
+        self.assertEqual(len(split), 1, "шаг «ESC + хвост `[3~` двумя записями» не найден")
+        self.assertIsNone(split[0].wait_for, "шаг без перерисовки кадра обязан идти без wait_for")
+        # 0.030 — escape delay из `src/terminal.ts` (`ESCAPE_TIMEOUT_MS`, 30 мс)
+        self.assertLess(split[0].per_key, 0.030, "пауза между записями не короче escape delay")
 
 
 class FingerprintTest(unittest.TestCase):
