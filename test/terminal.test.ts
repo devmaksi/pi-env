@@ -351,6 +351,47 @@ test('parseKeys: ESC обрывает незавершённый UTF-8-побе�
   assert.deepEqual(parseKeys(Buffer.from([0x8f]), a.prev).keys, [], 'из обрезанного побега вырос символ');
 });
 
+// Карточка «SS3 (ESC O …) всё ещё печатает буквы»: после `ESC` разбирались только `[` (CSI),
+// поэтому F1 (`ESC O P`) давал `esc` + `P` ('O' съедалось правилом ESC+символ), а стрелки
+// application cursor mode — `esc` + `A`: в суб-экране `esc` закрывал его, а буква доходила
+// до следующего экрана; там, где суб-экрана нет, — тот же мусор в значении.
+// Теперь SS3 съедается: `A`..`D` — навигация, прочие финальные байты (0x40..0x7e) — ничего.
+test('parseKeys: SS3 — стрелки application-режима и F1..F4', () => {
+  const matrix: Array<[string, number[], string[]]> = [
+    ['Up (ESC O A)', [0x1b, 0x4f, 0x41], ['up']],
+    ['Down (ESC O B)', [0x1b, 0x4f, 0x42], ['down']],
+    ['Right (ESC O C)', [0x1b, 0x4f, 0x43], ['right']],
+    ['Left (ESC O D)', [0x1b, 0x4f, 0x44], ['left']],
+    ['F1 (ESC O P)', [0x1b, 0x4f, 0x50], []],
+    ['F2 (ESC O Q)', [0x1b, 0x4f, 0x51], []],
+    ['F3 (ESC O R)', [0x1b, 0x4f, 0x52], []],
+    ['F4 (ESC O S)', [0x1b, 0x4f, 0x53], []],
+  ];
+  for (const [name, bytes, want] of matrix) {
+    const got = parseKeys(Buffer.from(bytes), initialPrev);
+    assert.deepEqual(got.keys, want, name);
+    assert.deepEqual(got.prev, initialPrev, `${name}: автомат завис после SS3`);
+  }
+});
+
+// Граница Alt: Alt-клавиша шлётся как ESC + символ, поэтому SS3 принимается только когда
+// `ESC`, `O` и один финальный байт идут подряд, и больше финального байта ничего не съедается.
+test('parseKeys: граница SS3 — Alt-клавиши и байты после финального не затронуты', () => {
+  // ESC + символ (Alt): как прежде — esc отдан, символ съедается правилом ESC+символ
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x78]), initialPrev).keys, ['esc']);
+  // ESC O без финального байта подряд — не SS3: прежний разбор (esc), pending-состояния нет
+  const pend = parseKeys(Buffer.from([0x1b, 0x4f]), initialPrev);
+  assert.deepEqual(pend.keys, ['esc']);
+  assert.equal(pend.prev.esc, 0, 'после ESC O автомат остался pending — следующая клавиша была бы съедена');
+  // байт после `ESC O` без финала разбирается в состоянии 0 (клавиша не теряется)
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x4f, 0x0d]), initialPrev).keys, ['esc', 'enter']);
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x4f, 0x20]), initialPrev).keys, ['esc', 'space']);
+  // больше финального байта ничего не съедается: следующий байт — уже состояние 0
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x4f, 0x50, 0x78]), initialPrev).keys, ['x']);
+  // после съеденного SS3 автомат чист: следующая последовательность разбирается обычно
+  assert.deepEqual(parseKeys(Buffer.from([0x1b, 0x4f, 0x41, 0x1b, 0x5b, 0x41]), initialPrev).keys, ['up', 'up']);
+});
+
 test('copyToClipboard: OSC 52 с base64 UTF-8', () => {
   const w: string[] = [];
   copyToClipboard('npm i -g @devmaksi/pi-env@latest', (s) => w.push(s));

@@ -28,6 +28,19 @@ export const JUNK_SEQUENCES: Array<[string, number[]]> = [
   ['Ответ терминала DA (ESC [ ? 1 ; 2 c)', [0x1b, 0x5b, 0x3f, 0x31, 0x3b, 0x32, 0x63]],
   ['kitty-флаги (ESC [ ? u)', [0x1b, 0x5b, 0x3f, 0x75]],
   ['CSI u (ESC [ 27 ; 5 ; 13 ~)', [0x1b, 0x5b, 0x32, 0x37, 0x3b, 0x35, 0x3b, 0x31, 0x33, 0x7e]],
+  // Карточка «SS3 (ESC O …) всё ещё печатает буквы»: `ESC O` + финальный байт — SS3
+  // (стрелки application cursor mode и F1..F4). После `ESC` разбирались только `[`, поэтому
+  // F1 давал `esc` + `P`, а стрелки application-режима — `esc` + `A`: `esc` в суб-экране
+  // закрывал его, а буква доходила до значения поля. Пара Left→Right (как и Home→End выше)
+  // оставляет каретку на конце значения: тесты полей сверяют и значение, и каретку.
+  ['F1 (ESC O P)', [0x1b, 0x4f, 0x50]],
+  ['F2 (ESC O Q)', [0x1b, 0x4f, 0x51]],
+  ['F3 (ESC O R)', [0x1b, 0x4f, 0x52]],
+  ['F4 (ESC O S)', [0x1b, 0x4f, 0x53]],
+  ['Application Up (ESC O A)', [0x1b, 0x4f, 0x41]],
+  ['Application Down (ESC O B)', [0x1b, 0x4f, 0x42]],
+  ['Application Left (ESC O D)', [0x1b, 0x4f, 0x44]],
+  ['Application Right (ESC O C)', [0x1b, 0x4f, 0x43]],
 ];
 
 /** Как действие попадает в приложение: байты → `parseKeys` → очередь клавиш цикла. */

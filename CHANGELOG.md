@@ -443,6 +443,21 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   and fails the PTY run (the clone screen closes and Enter launches pi), while «do not arm the
   timer» drops the timeout test.
 
+### SS3: application-mode arrows and F1..F4 no longer type letters
+
+- **F1 no longer types `P`.** After `ESC`, `parseKeys` (`src/terminal.ts`) recognized only `[`
+  (CSI), so SS3 — `ESC O` plus a final byte — fell apart: F1 (`ESC O P`) gave `esc` + `P` (the
+  `O` was swallowed by the ESC+character rule), and application cursor mode arrows (`ESC O A`,
+  `ESC O B`, …) gave `esc` + `A`. In a sub-screen the `esc` closed it and the letter reached the
+  next screen; where there is no sub-screen it was the same junk in a field value that the
+  escape-sequences card fixed.
+- **SS3 is consumed like CSI.** `ESC O A`..`D` give `up`/`down`/`right`/`left`; any other final
+  byte (`P`..`S`, F1..F4 and the rest of 0x40..0x7e) gives nothing. Parameters do not accumulate
+  and no byte of the sequence becomes printable. Alt keys are sent as ESC + character, so SS3 is
+  accepted only when `ESC`, `O` and a single final byte come one after another: `ESC O` without a
+  following final byte is handled as before (esc, the character swallowed by the ESC+character
+  rule), and nothing past the final byte is eaten.
+
 ### Bound keys: Delete, Home, End, PgUp, PgDn
 
 - **Named escape actions now do something.** `parseKeys` already emitted `delete`/`home`/`end`/

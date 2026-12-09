@@ -47,6 +47,15 @@ const CSI_FINAL: Record<number, string> = {
   0x41: 'up', 0x42: 'down', 0x43: 'right', 0x44: 'left', 0x46: 'end', 0x48: 'home',
 };
 
+/**
+ * SS3 (`ESC O` + финальный байт): стрелки в application cursor mode и F1..F4. Параметры не
+ * копятся, финальный байт один (0x40..0x7e). `A`..`D` — клавиши навигации; прочие финальные
+ * (`P`..`S` и т.п.) действия не дают.
+ */
+const SS3_FINAL: Record<number, string> = {
+  0x41: 'up', 0x42: 'down', 0x43: 'right', 0x44: 'left',
+};
+
 /** Разобрать накопленные параметры CSI и её финальный байт; `null` — действия нет. */
 function csiKey(params: number[], final: number): string | null {
   if (params.length === 0) return CSI_FINAL[final] ?? null;
@@ -75,6 +84,12 @@ function csiKey(params: number[], final: number): string | null {
  * поиск каталога, форма MCP) появлялся мусор, а отказ валидации на Enter выглядел
  * неправдой. Теперь CSI даёт именованное действие либо ничего — печатным не становится
  * ни один её байт.
+ *
+ * SS3 (`ESC O` + финальный байт) разбирается так же: стрелки application cursor mode
+ * (`A`..`D` → up/down/right/left) и F1..F4 (действия нет). Alt-клавиша шлётся как ESC +
+ * символ, поэтому SS3 принимается только когда `ESC`, `O` и один финальный байт идут подряд:
+ * `ESC O` без финального байта подряд обрабатывается как прежде (esc, символ съедается
+ * правилом ESC+символ), и больше финального байта ничего не съедается.
  */
 export function parseKeys(chunk: Buffer, prev: PrevState): KeyParse {
   const keys: string[] = [];
@@ -111,6 +126,20 @@ export function parseKeys(chunk: Buffer, prev: PrevState): KeyParse {
     if (esc === 1) {
       if (b === 0x1b) { keys.push('esc'); esc = 0; continue; }
       if (b === 0x5b) { esc = 2; csi = []; continue; }
+      // SS3: `ESC O` + финальный байт (0x40..0x7e) подряд. Alt-клавиша шлётся как ESC +
+      // символ, поэтому SS3 принимается только когда все три байта подряд (взгляд вперёд по
+      // чанку, без pending-состояния): иначе `ESC O` обрабатывается как прежде (esc, 'O'
+      // съедается правилом ESC+символ), а следующий байт разбирается в состоянии 0.
+      if (b === 0x4f && i + 1 < chunk.length) {
+        const next = chunk[i + 1]!;
+        if (next >= 0x40 && next <= 0x7e) {
+          const key = SS3_FINAL[next] ?? null;
+          if (key !== null) keys.push(key);
+          esc = 0;
+          i++;
+          continue;
+        }
+      }
       keys.push('esc');
       esc = 0;
       continue;
