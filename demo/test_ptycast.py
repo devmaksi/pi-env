@@ -315,10 +315,62 @@ class EnsureAggTest(unittest.TestCase):
             self.assertIn("оборванное", message)
             self.assertNotIn("не-бинарный ответ", message)
 
+    def test_download_goes_to_temp_file_not_dest(self):
+        # атомарная запись: urlretrieve получает НЕ рабочий путь, а временный
+        # файл того же каталога (rename внутри одной ФС атомарен), и лишь
+        # после валидации os.replace атомарно заменяет dest
+        seen: list[Path] = []
+
+        def fake(url, filename):
+            seen.append(Path(filename))
+            Path(filename).write_bytes(FAKE_ELF)
+
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "bin" / "agg"
+            with mock.patch("urllib.request.urlretrieve", side_effect=fake):
+                got = ensure_agg(dest)
+            self.assertEqual(got, dest)
+            self.assertEqual(len(seen), 1)
+            self.assertNotEqual(seen[0], dest)
+            self.assertEqual(seen[0].parent, dest.parent)
+            self.assertEqual(dest.read_bytes(), FAKE_ELF)
+
+    def test_interrupted_download_leaves_no_partial_file_at_work_path(self):
+        # Ctrl+C / обрыв сети посреди скачивания: urlretrieve пишет частичное
+        # содержимое и прерывается. При прямой записи в filename частичный
+        # файл остался бы ПРЯМО по рабочему пути (мусор на диске + окно,
+        # где частичное содержимое лежит по рабочему пути); атомарная запись
+        # обязана удалить временный файл: рабочий путь не видит ничего,
+        # каталог чист — следующий вызов качает заново
+        def fake(url, filename):
+            Path(filename).write_bytes(FAKE_ELF[:100_000])  # частичный файл
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "bin" / "agg"
+            with mock.patch("urllib.request.urlretrieve", side_effect=fake):
+                with self.assertRaises(KeyboardInterrupt):
+                    ensure_agg(dest)
+            self.assertFalse(dest.exists())
+            self.assertEqual(list((Path(d) / "bin").iterdir()), [])
+
+    def test_rejected_download_leaves_no_temp_file(self):
+        # отказ валидации (RuntimeError) тоже обязан удалить временный файл:
+        # рабочий путь не получает ни частичного содержимого, ни мусора
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "bin" / "agg"
+            with self._patched_download(calls, payload=b"<html>portal</html>"):
+                with self.assertRaises(RuntimeError):
+                    ensure_agg(dest)
+            self.assertFalse(dest.exists())
+            self.assertEqual(list((Path(d) / "bin").iterdir()), [])
+
     def test_rejected_download_is_retried_on_the_next_run(self):
-        # отказ не тупик: негодный файл остаётся на диске, но следующий
-        # вызов отбраковывает его agg_binary_ok и перекачивает заново —
-        # прогон лечится сам после восстановления источника
+        # отказ не тупик: рабочий путь остаётся чистым (временный файл
+        # удалён), но следующий вызов находит dest отсутствующим/негодным
+        # через agg_binary_ok и перекачивает заново — прогон лечится сам
+        # после восстановления источника
         payloads = [b"<html>portal</html>", FAKE_ELF]
         calls = []
 

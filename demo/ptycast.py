@@ -19,6 +19,7 @@ import signal
 import shutil
 import struct
 import subprocess
+import tempfile
 import termios
 import threading
 import time
@@ -530,43 +531,65 @@ def ensure_agg(dest: Path) -> Path:
     следующий `npm run demo` падал на subprocess вместо перекачки.
     Негодный файл удаляется и скачивается заново.
 
+    Скачивание атомарное: `urlretrieve` пишет напрямую в filename, и обрыв
+    (Ctrl+C, обрыв сети) оставил бы частичный файл ПРЯМО по рабочему пути —
+    мусор на диске и окно, где частичное содержимое лежит по рабочему пути.
+    Поэтому скачивание идёт во временный файл ТОГО ЖЕ каталога (rename внутри
+    одной ФС атомарен), результат проверяется `agg_binary_ok`, и лишь затем
+    `os.replace` атомарно заменяет рабочий путь; при ЛЮБОМ отказе —
+    KeyboardInterrupt, обрыв сети, отказ валидации — временный файл удаляется,
+    и рабочий путь никогда не видит частичное содержимое.
+
     Результат скачивания тоже не доверям: `urlretrieve` бросает исключение
     только на HTTP-ошибке статуса, и 200-ответ с HTML-страницей (корпоративный
-    прокси, captive portal, зеркало) записывает в dest не-ELF файл с +x —
-    `render_agg` упал бы на нём с непонятной ошибкой exec. Обрыв посреди тела
-    (прокси оборвал соединение, сеть) оставляет частичный ELF: магия цела,
-    файл короче минимума — `agg_binary_ok` отбракует и его. После скачивания
-    файл перепроверяется `agg_binary_ok`; при отказе — RuntimeError с URL,
-    размером и ЧЕСТНОЙ причиной (магия цела и файл мал — «обрыв скачивания»,
-    магии нет — «не-бинарный ответ») вместо молчаливой выдачи файла в рендер.
-    Негодный файл на диске остаётся: следующий вызов отбракует его
-    `agg_binary_ok` и перекачает заново — прогон лечится сам.
+    прокси, captive portal, зеркало) — не-ELF файл; обрыв посреди тела (прокси
+    оборвал соединение, сеть) оставляет частичный ELF: магия цела, файл
+    короче минимума. Порог AGG_MIN_SIZE нужен и при атомарной записи: такой
+    200-ответ «успешен» с точки зрения urlretrieve. После скачивания файл
+    перепроверяется `agg_binary_ok`; при отказе — RuntimeError с URL, размером
+    и ЧЕСТНОЙ причиной (магия цела и файл мал — «обрыв скачивания», магии нет
+    — «не-бинарный ответ») вместо молчаливой выдачи файла в рендер. Отказ
+    удаляет временный файл: рабочий путь остаётся чистым, а следующий вызов
+    отбракует его состояние `agg_binary_ok` и перекачает заново — прогон
+    лечится сам.
     """
 
     dest = Path(dest)
     if not agg_binary_ok(dest):
         dest.unlink(missing_ok=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        urllib.request.urlretrieve(AGG_URL, dest)
-        dest.chmod(0o755)
-        if not agg_binary_ok(dest):
-            data = dest.read_bytes()
-            if len(data) < AGG_MIN_SIZE and data.startswith(_AGG_ELF_MAGIC):
-                # магия цела, файл мал: частичный файл (обрыв посреди тела)
-                reason = (f"ELF-магия цела, но файл короче минимального размера "
-                          f"{AGG_MIN_SIZE} байт — оборванное скачивание")
-            elif not data.startswith(_AGG_ELF_MAGIC):
-                reason = (f"начало файла {data[:_AGG_HEAD_LIMIT]!r} — не ELF-бинарник; "
-                          "вместо бинарника пришёл не-бинарный ответ (прокси, зеркало, "
-                          "captive portal)")
-            else:
-                # магия цела и размер в норме, а предикат отказал: после
-                # chmod(0o755) остаётся только бит исполнения — noexec-монтирование
-                reason = ("ELF-магия и размер в норме, но файл не исполняемый — "
-                          "проверьте монтирование каталога (noexec) и права")
-            raise RuntimeError(
-                f"скачивание agg отклонено ({AGG_URL}): получено {len(data)} байт; {reason}"
-            )
+        fd, tmp_name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".part",
+                                        dir=dest.parent)
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            urllib.request.urlretrieve(AGG_URL, tmp)
+            os.chmod(tmp, 0o755)
+            if not agg_binary_ok(tmp):
+                data = tmp.read_bytes()
+                if len(data) < AGG_MIN_SIZE and data.startswith(_AGG_ELF_MAGIC):
+                    # магия цела, файл мал: частичный файл (обрыв посреди тела)
+                    reason = (f"ELF-магия цела, но файл короче минимального размера "
+                              f"{AGG_MIN_SIZE} байт — оборванное скачивание")
+                elif not data.startswith(_AGG_ELF_MAGIC):
+                    reason = (f"начало файла {data[:_AGG_HEAD_LIMIT]!r} — не ELF-бинарник; "
+                              "вместо бинарника пришёл не-бинарный ответ (прокси, зеркало, "
+                              "captive portal)")
+                else:
+                    # магия цела и размер в норме, а предикат отказал: после
+                    # chmod(0o755) остаётся только бит исполнения — noexec-монтирование
+                    reason = ("ELF-магия и размер в норме, но файл не исполняемый — "
+                              "проверьте монтирование каталога (noexec) и права")
+                raise RuntimeError(
+                    f"скачивание agg отклонено ({AGG_URL}): получено {len(data)} байт; {reason}"
+                )
+            os.replace(tmp, dest)
+        except BaseException:
+            # Ctrl+C, обрыв сети, отказ валидации: рабочий путь не обязан
+            # видеть частичное содержимое — временный файл удаляется,
+            # исключение уходит наверх без изменений
+            tmp.unlink(missing_ok=True)
+            raise
     return dest
 
 
