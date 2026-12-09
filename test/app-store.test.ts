@@ -1174,6 +1174,61 @@ test('сквозной: Enter по строке без файлов переус
   assert.ok(painted.some((f) => f.includes(t('ru', 'busy.installing', { name: 'npm:pi-gone' }))), painted.join('\n').slice(-2500));
 });
 
+// Установка в хранилище (переустановка «нет файлов», установка из каталога) на реестре,
+// который pi не разберёт (trailing commas): `pi install` выходит кодом 0 «Installed» и файл
+// НЕ перезаписывает (ложный успех, эмпирика pi 1.8.0) — объявление не записано в реестр.
+// Guard отказывает до pi-команд, причина — в статусе; повтор идемпотентен после починки файла.
+test('сквозной: переустановка строки без файлов при реестре, который pi не разберёт — ноль pi install, причина в статусе', async () => {
+  const { rt, store } = noFilesRoot();
+  // Терпимый парсер видит объявление (строка «нет файлов» есть), pi файл не разбирает вовсе.
+  const raw = '{\n  "packages": ["npm:pi-gone"],\n}\n';
+  writeFileSync(join(store, 'settings.json'), raw);
+  const { launches, painted } = await driveAt(rt, ['tab', 'enter', 'ctrlc'], agentWithPackage());
+  const inst = launches.filter((l) => piLaunch(l) && l.args[0] === 'install');
+  assert.deepEqual(inst, [], 'pi install в хранилище, которое pi не разберёт, не запускается: ' + JSON.stringify(launches));
+  const frames = painted.join('\n');
+  // Кадр режет статус-строку по ширине: проверяется шаблон отказа с видимым началом причины
+  // (до «—»), как у guard'а разрешения конфликта.
+  const reasonHead = t('ru', 'err.store-registry-unparsable').split(' — ')[0];
+  assert.ok(frames.includes(t('ru', 'status.install-refused', { name: 'npm:pi-gone', reason: reasonHead })), frames.slice(-3000));
+  assert.ok(!frames.includes(t('ru', 'status.installed', { name: 'npm:pi-gone' })), 'ложный рапорт установки: ' + frames.slice(-3000));
+  assert.equal(readFileSync(join(store, 'settings.json'), 'utf8'), raw, 'файл реестра не тронут');
+});
+
+// Тот же guard на нечитаемом реестре (права): pi на недоступном пути завершается кодом 0
+// с «Installed» и ничего не пишет — ложный рапорт был бы тем же классом. Строка вкладки
+// берётся из снимка: реестр становится нечитаемым ПОСЛЕ загрузки списка ('tab' → reloadCatalog)
+// и до нажатия Enter — тот же внешний chmod между нажатиями, что у guard'а конфликта.
+// Под root права не работают — такой прогон там не выполняется.
+test('сквозной: переустановка строки без файлов при нечитаемом реестре — ноль pi install, причина в статусе', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const { rt, store } = noFilesRoot();
+  const regFile = join(store, 'settings.json');
+  const launches: Launch[] = [];
+  let chmodDone = false;
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    // Внешний chmod в окне между загрузкой списка и нажатием Enter: первый вызов —
+    // `npm outdated` нажатия 'tab' (список уже перечитан, реестр ещё читается).
+    if (!chmodDone) { chmodDone = true; chmodSync(regFile, 0o000); }
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  try {
+    const { painted } = await driveAt(rt, ['tab', 'enter', 'ctrlc'], agentWithPackage(), cmd);
+    assert.ok(chmodDone, 'внешний chmod обязан состояться в ходе прогона');
+    const inst = launches.filter((l) => piLaunch(l) && l.args[0] === 'install');
+    assert.deepEqual(inst, [], 'pi install в нечитаемое хранилище не запускается: ' + JSON.stringify(launches));
+    const frames = painted.join('\n');
+    const reasonHead = t('ru', 'err.store-registry-unreadable').split(' — ')[0];
+    assert.ok(frames.includes(t('ru', 'status.install-refused', { name: 'npm:pi-gone', reason: reasonHead })), frames.slice(-3000));
+    assert.ok(!frames.includes(t('ru', 'status.installed', { name: 'npm:pi-gone' })), 'ложный рапорт установки: ' + frames.slice(-3000));
+  } finally {
+    chmodSync(regFile, 0o644);
+  }
+});
+
 test('сквозной: X по строке без файлов убирает объявление из реестра хранилища', async () => {
   const { rt, store } = noFilesRoot();
   const { launches, painted } = await driveAt(rt, ['tab', 'x', 'enter', 'ctrlc'], agentWithPackage());

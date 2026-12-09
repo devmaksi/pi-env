@@ -281,6 +281,7 @@
   "status.remove-error": "removal error",
   "status.updated": "Updated: {name}",
   "status.installed": "Installed: {name}",
+  "status.install-refused": "Install \"{name}\" was not performed: {reason}",
   "status.install-error": "install error",
   "status.mcp-added": "MCP added: {name}",
   "status.mcp-removed": "MCP removed: {name}",

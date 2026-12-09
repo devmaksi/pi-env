@@ -281,6 +281,7 @@
   "status.remove-error": "ошибка удаления",
   "status.updated": "Обновлено: {name}",
   "status.installed": "Установлено: {name}",
+  "status.install-refused": "Установка «{name}» не выполнена: {reason}",
   "status.install-error": "ошибка установки",
   "status.mcp-added": "MCP добавлен: {name}",
   "status.mcp-removed": "MCP удалён: {name}",

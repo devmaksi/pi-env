@@ -470,6 +470,25 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   }
 
   async function doInstall(installDir: string, source: string, envName: string | null): Promise<void> {
+    const lang = state.language;
+    // Установка в хранилище: реестр, который pi не прочтёт (права) или не разберёт
+    // (содержимое — trailing commas, битый JSON), даёт `pi install` коду 0 «Installed» и
+    // файл НЕ перезаписывает (ложный успех, эмпирика pi 1.7.0/1.8.0): объявление не
+    // записано в реестр. Команды не запускаем, причину говорим: объявление остаётся
+    // видимым (строка «нет файлов»/каталог), повтор операции идемпотентен после починки
+    // файла или восстановления доступа (тот же класс, что guard докачки реестра).
+    // Установка в каталог окружения реестр хранилища не трогает — guard не тот.
+    if (installDir === storeDir) {
+      const reason = storeRegistryUnreadable(installDir)
+        ? t(lang, 'err.store-registry-unreadable')
+        : storeRegistryUnparsable(installDir) ? t(lang, 'err.store-registry-unparsable') : null;
+      if (reason !== null) {
+        statusMsg = t(lang, 'status.install-refused', { name: source, reason });
+        state = reducer(state, { type: 'install-result', ok: false, message: statusMsg }, rctx());
+        repaint();
+        return;
+      }
+    }
     const got = await storeLock.attempt(installDir, () => startOp((signal) => piInstall(installDir, source, signal, runCmdFn), 'busy'));
     if (!got.ran) return;
     const r = got.value;
