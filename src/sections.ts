@@ -733,10 +733,11 @@ function nameOfSourceIn(pkgs: PkgItem[], src: string): string {
  * `{"packages": []}` после удаления последнего пакета (`X` по последнему пакету, чистка
  * осиротевших), и прежняя одна ветка называла это «хранилище не подключено» с подсказкой
  * «включите хранилище» — пользователь шёл включать уже включённое.
+ * Битое содержимое — не «реестр пуст» тоже: та же функция отдаёт строку, путь и причину.
  * `line` и `hint` отдаются одной функцией: строка списка и подсказка обязаны описывать одно
  * состояние, иначе метка и совет разойдутся.
  */
-function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean; path: string | null } {
+function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean; path: string | null; reason: string | null } {
   // `present` — файл реестра на месте и читается; `broken` — симлинк на отсутствующую цель либо
   // запись-не-файл на пути реестра; `absent` — файла нет вовсе.
   const reg = ctx.state.storeRegistryFile;
@@ -754,6 +755,7 @@ function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean;
       hint: 'ext.store.registry-broken.hint-unreadable',
       warn: true,
       path: ctx.state.storeRegistryBroken.target ?? null,
+      reason: null,
     };
   }
   // Хранилище подключено, если окружение смотрит в общие пакетные корни (живая связь `linked`
@@ -765,14 +767,14 @@ function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean;
   const brokenLinks = ctx.envs.some((e) => hasBrokenRoot(e.details));
   const storeOn = linked || brokenLinks || reg === 'present';
   // Ни связи, ни читаемого реестра: хранилище пакетов правда не подключено — лечится формой
-  if (!storeOn) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false, path: null };
+  if (!storeOn) return { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false, path: null, reason: null };
   // Хранилище подключено, а общего каталога пакетов нет. `R` на окружении восстанавливает связь,
   // поэтому он и подсказка про него честны только там, где связь есть (живая или битая); если
   // окружение с корнями ни одно, чинить нечего и ответ — про включение.
   if (ctx.state.storeNpmRoot === false) {
     return linked || brokenLinks
-      ? { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true, path: null }
-      : { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false, path: null };
+      ? { line: 'ext.store.noroot', hint: 'ext.store.noroot.hint', warn: true, path: null, reason: null }
+      : { line: 'ext.store.empty', hint: 'ext.hint.store-off', warn: false, path: null, reason: null };
   }
   // Реестр на месте, но не читается: висячая симлинк-ссылка либо каталог (иная запись-не-файл)
   // на пути `<store>/settings.json`. «Реестр пуст» было бы неправдой: объявлений нет не потому,
@@ -784,10 +786,19 @@ function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean;
     // установкой не лечится. Нет деталей (`null`) — тоже самая осторожная ветка: ручная починка.
     const info = ctx.state.storeRegistryBroken;
     const hint: StrKey = info?.installRepairs === true ? 'ext.store.registry-empty.hint' : 'ext.store.registry-broken.hint';
-    return { line: 'ext.store.registry-broken', hint, warn: true, path: info?.target ?? null };
+    return { line: 'ext.store.registry-broken', hint, warn: true, path: info?.target ?? null, reason: null };
+  }
+  // Реестр на месте и читается, но содержимое не разбирается: «реестр пуст» было бы неправдой —
+  // объявлений нет не потому, что реестр пуст, а потому что его не разобрать. Строка та же, что
+  // у нечитаемого реестра; путь — сам файл реестра, причина — текст сбоя разбора. Подсказка —
+  // ручная починка: `pi install` битый settings.json не чинит (проверено на pi 1.8.0: код 0,
+  // «Installed», предупреждение о файле и ноль перезаписей), поэтому «＋ Установить» было бы ложью.
+  const corrupt = ctx.state.storeRegistryCorrupt;
+  if (corrupt !== null) {
+    return { line: 'ext.store.registry-broken', hint: 'ext.store.registry-broken.hint', warn: true, path: corrupt.path, reason: corrupt.error };
   }
   // Реестр и корень на месте, объявлений нет: это не поломка, так ставить `⚠` нельзя
-  return { line: 'ext.store.registry-empty', hint: 'ext.store.registry-empty.hint', warn: false, path: null };
+  return { line: 'ext.store.registry-empty', hint: 'ext.store.registry-empty.hint', warn: false, path: null, reason: null };
 }
 
 // Вкладка «Расширения»: список пакетов main-агента + кнопки
@@ -911,6 +922,10 @@ function extList(ctx: Ctx): Section {
     // Нечитаемый реестр: цель ссылки показывается рядом с подсказкой — чинить путь хранилища
     // пользователю руками, и без пути подсказка была бы бесполезной подсказкой.
     if (empty.path !== null) right.push('  ' + t(ctx.lang, 'ext.store.registry-broken.path', { v: empty.path }));
+    // Причина — текст сбоя разбора битого содержимого: диагностика это данные (та же строка,
+    // что у битого settings.json окружения); без неё подсказка вела бы к файлу,
+    // который на вид исправен
+    if (empty.reason !== null) right.push('  ' + t(ctx.lang, 'envs.problem.settings', { v: empty.reason }));
     // Подсказка — та же самая ветка, что и строка списка: «включите хранилище» здесь звучит
     // только когда реестра действительно нет
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, empty.hint) + c(ANSI.reset, ctx.useColor));

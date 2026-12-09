@@ -8,6 +8,7 @@ import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, 
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { t } from './i18n.js';
 import { copyRecursive } from './fscopy.js';
+import { readJsonFileDetailed } from './mcp.js';
 
 /** Каталог хранилища по умолчанию — служебная папка внутри корня окружений. */
 export const STORE_DIR = '.store';
@@ -587,8 +588,9 @@ export function mergeRootContents(
  * Как выглядит файл реестра `<store>/settings.json` на диске. Двух значений тут не хватает:
  * `statSync` идёт по симлинку, поэтому висячая ссылка (перенесли `<store>`, удалили цель)
  * выглядела бы как «файла нет», а это другое дело — хранилище подключено, но реестр
- * не читается. Битый JSON остаётся `present`: это содержимое, а не отсутствие файла
- * (его диагностика — отдельная задача).
+ * не читается. Битый JSON остаётся `present`: это содержимое, а не отсутствие файла —
+ * диагностика неразобранного содержимого живёт отдельно (`storeRegistryCorruptInfo`):
+ * «реестр пуст» про неразобранное было бы неправдой.
  * Каталог (или любая другая запись-не-файл) на этом пути — тоже `broken`, а не `absent`:
  * «реестра нет» про каталог было бы неправдой так же, как «реестр пуст».
  * Отказ в доступе (EACCES/EPERM на пути хранилища ИЛИ на самом файле реестра) — это тоже не
@@ -749,19 +751,48 @@ export function storeRegistryUnreadable(storeDir: string): boolean {
 }
 
 /**
+ * Битое СОДЕРЖИМОЕ реестра: `<store>/settings.json` на месте и читается, но не разбирается.
+ * Это диагностика содержимого — факт уровня файла (`absent`/`present`/`broken`) остаётся
+ * делом `storeRegistryFileState`, битый JSON по-прежнему `present`; по образцу того, как
+ * битый `settings.json` окружения — это `settingsError`, а не «файла нет». Возвращает `null`,
+ * когда файл разбирается (в том числе с trailing commas — терпимый парсер `readJsonFileDetailed`:
+ * иначе файл с запятой был бы «битым» здесь и разобранным в списке `listRegistryPackages`,
+ * и два слоя читали бы реестр по-разному) либо когда файл не `present` (отсутствие,
+ * висячая ссылка, каталог, отсутствие прав — это дела `broken`/`absent`, не содержимое).
+ *
+ * `error` — текст сбоя разбора, очищенный для кадра: выжимка `JSON.parse` может содержать
+ * содержимое файла (переносы строк, управляющие символы), а кадр обязан оставаться ровно
+ * `height` строк фиксированной видимой ширины. `path` — сам файл реестра: подсказку
+ * «пересоздайте» без пути было бы некуда применить.
+ */
+export type StoreRegistryCorrupt = { path: string; error: string };
+
+/** Текст для строки кадра: управляющие символы (включая ESC) и переводы строк → пробел, повторы → один. */
+function frameSafeText(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function storeRegistryCorruptInfo(storeDir: string): StoreRegistryCorrupt | null {
+  if (storeRegistryFileState(storeDir) !== 'present') return null;
+  const file = storeSettingsFile(storeDir);
+  const read = readJsonFileDetailed(file);
+  return read.error === null ? null : { path: file, error: frameSafeText(read.error) };
+}
+
+/**
  * Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища.
- * Пустой список — не «реестр пуст», пока не проверена читаемость: сбой чтения (в том числе
- * EACCES) гасится в `[]` без признака ошибки. Слои операций обязаны спрашивать
- * `storeRegistryUnreadable` прежде, чем доверять этому списку.
+ * Разбор — тот же терпимый, что у `readJsonFileDetailed` (trailing commas допускаются —
+ * особенность файлов пи): список вкладки (`listRegistryPackages`) читает объявления им же,
+ * и два слоя обязаны разбирать один и тот же файл одинаково.
+ * Пустой список — не «реестр пуст»: сбой чтения (в том числе EACCES) гасится в `[]` без
+ * признака ошибки, и битое содержимое — тоже (факт даёт `storeRegistryCorruptInfo`).
+ * Слои операций обязаны спрашивать `storeRegistryUnreadable`/`storeRegistryCorruptInfo`
+ * прежде, чем доверять этому списку.
  */
 export function storeRegistrySources(storeDir: string): string[] {
-  try {
-    const value: unknown = JSON.parse(readFileSync(storeSettingsFile(storeDir), 'utf8'));
-    const packages = (value as { packages?: unknown })?.packages;
-    return Array.isArray(packages) ? packages.filter((s): s is string => typeof s === 'string') : [];
-  } catch {
-    return [];
-  }
+  const read = readJsonFileDetailed(storeSettingsFile(storeDir));
+  const packages = (read.value as { packages?: unknown } | null)?.packages;
+  return Array.isArray(packages) ? packages.filter((s): s is string => typeof s === 'string') : [];
 }
 
 /** Снимок общего файла: `models.json.bak-<мс>`, рядом с оригиналом. */

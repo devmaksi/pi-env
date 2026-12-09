@@ -4,7 +4,7 @@ import { pkgIdentity, type PackageConflict, type RegistryGap } from './environme
 import { hotkey } from './keys.js';
 import { localeCodes } from './i18n.js';
 import { mergeLive } from './mcp.js';
-import type { StoreRegistryBroken, StoreRegistryFile } from './store.js';
+import type { StoreRegistryBroken, StoreRegistryCorrupt, StoreRegistryFile } from './store.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { mcpMachine, freshMcpForm, freshMcpTab, applyMcpLiveMain, onRefreshMcp } from './state-mcp.js';
 import { extMachine, freshExt } from './state-ext.js';
@@ -91,7 +91,8 @@ export interface AppState {
   /**
    * Файл реестра `<store>/settings.json`: `absent` — его нет (вкладка говорит «хранилище не
    * подключено»), `present` — на месте, и пустой список это «реестр пуст», а не «хранилище
-   * выключено» (pi оставляет `{"packages": []}` после последнего `pi remove`), `broken` —
+   * выключено» (pi оставляет `{"packages": []}` после последнего `pi remove`; битое содержимое
+   * тоже остаётся `present` — этот факт несёт `storeRegistryCorrupt`), `broken` —
    * симлинк на отсутствующую цель: хранилище подключено, реестр не читается.
    * Поле обязательное: третьего значения вроде `undefined` у него нет, а молчаливый выбор
    * ветки «не подключено» уже сбивал фикстуры с чужой причиной прохождения.
@@ -104,6 +105,15 @@ export interface AppState {
    * ручную починку, а не обещание установки.
    */
   storeRegistryBroken: StoreRegistryBroken | null;
+  /**
+   * Битое содержимое реестра: `<store>/settings.json` на месте и читается, но не разбирается
+   * (`storeRegistryCorruptInfo`) — путь файла и текст сбоя разбора (очищен для кадра).
+   * `null` — содержимое разбирается либо снимок не читался. При ненулевом значении вкладка
+   * печатает не «реестр пуст», а «реестр не читается» (та же `ext.store.registry-broken`)
+   * с путём и причиной: объявлений нет не потому, что реестр пуст, а потому что его не разобрать.
+   * Поле обязательное: `null` — честное «факта нет», а не молчаливый выбор ветки «реестр пуст».
+   */
+  storeRegistryCorrupt: StoreRegistryCorrupt | null;
   /**
    * Есть ли общий пакетный корень `<store>/npm` как каталог. `false` — корень пропал,
    * и «нет файлов» у всех пакетов объясняется одной причиной (вкладка говорит о корне,
@@ -141,11 +151,12 @@ export function initialState(
   catalog: Catalog = emptyCatalog(), storePackages: PkgItem[] = catalog.packages, storeGaps: RegistryGap[] = [],
   storeRegistry: string[] = [], storeOrphans: string[] = [], storeRegistryFile: StoreRegistryFile = 'absent',
   storeRegistryBroken: StoreRegistryBroken | null = null,
+  storeRegistryCorrupt: StoreRegistryCorrupt | null = null,
 ): AppState {
   return {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
     // `absent` — честное значение «по умолчанию»: каталога хранилища, чей реестр не читался, нет
-    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, storeRegistryFile, storeRegistryBroken, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, storeRegistryFile, storeRegistryBroken, storeRegistryCorrupt, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   };
 }
 

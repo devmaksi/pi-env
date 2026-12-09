@@ -382,6 +382,55 @@ test('сквозной: нечитаемый реестр — разрывы н�
   assert.ok(!painted.some((f) => f.includes(t('ru', 'status.registry-repaired', { winner: 'npm:probe-ext', name: 'npm:probe-ext' }))), frames.slice(-2500));
 });
 
+// Битое СОДЕРЖИМОЕ реестра (читаемый файл, но неразобранное) — не «реестр пуст» и не повод
+// для разрывов: absence объявлений недоказуема, а `pi install` в `<store>` по битому файлу
+// выходит кодом 0 с «Installed» и ничего не перезаписывает (проверено на pi 1.8.0). Вкладка
+// говорит «не читается» с путём и причиной, разрывы не публикуются, приведение не запускается.
+test('сквозной: битый реестр — вкладка говорит «не читается» с причиной, разрывы не публикуются', async () => {
+  const agent = tmpDir();
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({}));
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { p: { models: { m: {} } } } }));
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  // файлы пакета в хранилище есть, объявление у окружения тоже — то есть при разобранном
+  // реестре получился бы ровно один разрыв
+  const pkg = join(store, 'npm', 'node_modules', 'probe-ext');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'probe-ext', version: '1.0.0' }));
+  const dir = join(rt, 'e0');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ packages: ['npm:probe-ext'] }));
+  symlinkSync(join(store, 'npm'), join(dir, 'npm'), 'dir');
+  // реестр читается как файл, но не разбирается
+  writeFileSync(join(store, 'settings.json'), '{ не json');
+
+  const launches: Launch[] = [];
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  // ↓ — выбрать e0 (инфо-панель окружения: ложный «пропавший» пакет был бы виден здесь),
+  // TAB — вкладка, S — попытка открыть приведение, два Enter — подтверждение
+  const { painted } = await driveAt(rt, ['down', 'tab', 'S', 'enter', 'enter', 'down', 'down', 'ctrlc'], agent, cmd);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes('⚠ ' + t('ru', 'ext.store.registry-broken'))), frames.slice(-2500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken.path', { v: join(store, 'settings.json') }))), frames.slice(-2500));
+  // причина — текст сбоя разбора под существующей подписью (словарная строка целиком с {v}
+  // в кадре не встречается: подстановка делает t())
+  assert.ok(painted.some((f) => f.includes(t('ru', 'envs.problem.settings').split('{')[0].trim())), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.gaps', { n: 1 }))), frames.slice(-2500));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.gap.title', { n: 1 }))), 'вход S не открывается: ' + frames.slice(-2500));
+  assert.equal(launches.filter((l) => piLaunch(l) && l.args[0] === 'install').length, 0,
+    'в хранилище не запускается установка, которую нечем довести: ' + JSON.stringify(launches));
+  assert.ok(!painted.some((f) => f.includes(t('ru', 'status.registry-repaired', { winner: 'npm:probe-ext', name: 'npm:probe-ext' }))), frames.slice(-2500));
+  // битый реестр не доказывает, что пакет «не в хранилище»: ложного ⚠ у окружения нет
+  assert.ok(!painted.slice(0, 2).some((f) => f.includes(t('ru', 'envs.problem.missing', { v: 'npm:probe-ext' }))),
+    'ложный «пропавший пакет»: ' + painted.slice(0, 2).join('\n').slice(-2500));
+});
+
 // Факт о файле реестра обязан перечитываться вместе с каталогом, а не только на старте: иначе
 // после операции, которая убирает <store>/settings.json, вкладка продолжала бы говорить
 // «реестр пуст» про несуществующий реестр. Фейковый `cmd` убирает файл следом за `pi remove` —

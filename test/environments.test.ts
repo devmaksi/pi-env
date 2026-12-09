@@ -431,6 +431,31 @@ test('scan: нечитаемый реестр не объявляет пакет
   }
 });
 
+// Битое содержимое реестра тоже не доказывает отсутствие: разбор не состоялся — пустой
+// список объявлений не потому, что в реестре их нет, а потому что реестр не разобрать, и
+// пакеты окружения выглядели бы пропавшими (⚠) ложно. Терпимый парсер (trailing commas —
+// особенность файлов pi) «битым» такой файл не считает: два слоя читают реестр одинаково.
+test('scan: битый реестр не объявляет пакеты окружения пропавшими', () => {
+  const root = mkEnvRoot([['dev', ['npm:pi-zentui']]]);
+  try {
+    const store = join(root, '.store');
+    mkdirSync(join(store, 'npm'), { recursive: true });
+    const settings = join(store, 'settings.json');
+    symlinkSync(join(store, 'npm'), join(root, 'dev', 'npm'), 'dir');
+    writeFileSync(settings, '{ не json');
+    const env = scan(root, store)!.find((e) => e.name === 'dev')!;
+    assert.deepEqual(env.details.missingPackages, [], 'битый реестр не доказывает отсутствие');
+    // trailing commas — терпимый парсер: ни ложных «пропавших», ни «битого» файла
+    writeFileSync(settings, '{"packages": ["npm:pi-zentui",]}');
+    assert.deepEqual(scan(root, store)!.find((e) => e.name === 'dev')!.details.missingPackages, []);
+    // контроль фикстуры: читаемый реестр с другим пакетом — пропуск настоящий
+    writeFileSync(settings, JSON.stringify({ packages: ['npm:other'] }));
+    assert.deepEqual(scan(root, store)!.find((e) => e.name === 'dev')!.details.missingPackages, ['npm:pi-zentui']);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
 // Связь цела, но путь хранилища не читается (chmod 000): снимок обязан различать это и
 // «связь оборвана» — от этого зависит, пошлёт ли UI пользователя к `R` (права он не чинит).
 // Под root права не работают — такой прогон там не выполняется.

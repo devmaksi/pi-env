@@ -233,6 +233,60 @@ test('читаемый пустой реестр без связанного о�
   assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
 });
 
+// Битое СОДЕРЖИМОЕ реестра (читаемый файл, но неразобранное): «реестр пуст» было бы неправдой —
+// объявлений нет не потому, что реестр пуст, а потому что его не разобрать. Строка та же, что
+// у нечитаемого реестра; путь — к самому файлу реестра, причина — текст сбоя разбора; подсказка —
+// ручная починка: `pi install` битый settings.json не чинит (проверено на pi 1.8.0: код 0,
+// «Installed», предупреждение о файле и ноль перезаписей), поэтому «＋ Установить» было бы ложью.
+test('битое содержимое реестра: «реестр не читается» с путём и причиной, а не «реестр пуст»', () => {
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true,
+    storeRegistryCorrupt: { path: '/root/.store/settings.json', error: 'Unexpected token h' },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 110, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.path', { v: '/root/.store/settings.json' })), s);
+  assert.ok(s.includes(t('ru', 'envs.problem.settings', { v: 'Unexpected token h' })), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint-unreadable')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Длинный путь и длинная причина — самый вероятный способ порвать рамку в правой колонке.
+test('битый реестр с длинным путём и причиной: кадр ровно height строк фиксированной ширины', () => {
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true,
+    storeRegistryCorrupt: { path: '/store/' + 'a-b-c/'.repeat(30) + 'settings.json', error: 'x'.repeat(300) },
+  };
+  for (const lang of ['ru', 'en']) {
+    for (const width of [40, 62, 90]) {
+      const s = render({ state: { ...state, language: lang }, envs: [env('dev-supo', [])], width, height: 20, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 20, `${lang} w=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `${lang} 1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `${lang} 2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      }
+    }
+  }
+});
+
+// Порядок при битом содержимом и пропавшем общем пакетном корне: первой звучит строка про корень —
+// `R` единственный автоматический ремонт из TUI (тот же порядок, что у broken-ссылки).
+test('битый реестр и нет общего корня: сначала про корень', () => {
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: false,
+    storeRegistryCorrupt: { path: '/root/.store/settings.json', error: 'boom' },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty')), s);
+});
+
 // Нечитаемость файла реестра сама по себе хранилище не подключает. Если ни одно окружение не
 // связано с общими корнями и общего пакетного корня нет, советовать `R` нельзя: обработчик `R`
 // (src/run.ts) требует битой связи либо битого `models.json` и на такой строке не делает ничего,

@@ -16,7 +16,7 @@ const envs = (n: number) => Array.from({ length: n }, (_, i) => `env${i}`);
 test('initialState', () => {
   assert.deepEqual(initialState(), {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], storeRegistryFile: 'absent', storeRegistryBroken: null, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], storeRegistryFile: 'absent', storeRegistryBroken: null, storeRegistryCorrupt: null, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   });
   // У состояния файла реестра нет третьего значения вроде `undefined`: значение по умолчанию —
   // `absent` («реестра нет»), а снимок хранилища задаётся параметром целиком.
@@ -28,6 +28,13 @@ test('initialState', () => {
   assert.equal(initialState().storeRegistryBroken, null);
   assert.equal(initialState(emptyCatalog(), [], [], [], [], 'broken', { target: '/s/x.json', installRepairs: true, unreadable: false }).storeRegistryBroken
     ?.installRepairs, true);
+  // Битое содержимое реестра — третьим обязательным полем: `null` («содержимое разбирается»)
+  // без параметра, значение задаётся параметром — иначе фикстура молча выбирала бы ветку
+  // «реестр пуст» для неразобранного файла.
+  assert.ok('storeRegistryCorrupt' in initialState(), 'ключ обязан быть в снимке, а не появляться позже');
+  assert.equal(initialState().storeRegistryCorrupt, null);
+  assert.deepEqual(initialState(emptyCatalog(), [], [], [], [], 'present', null, { path: '/s/x.json', error: 'boom' }).storeRegistryCorrupt,
+    { path: '/s/x.json', error: 'boom' });
 });
 
 test('listLength', () => {

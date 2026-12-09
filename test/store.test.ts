@@ -9,7 +9,7 @@ import {
   enableModelsStorage, restoreFromStoreSnapshot,
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryFileState,
-  storeRegistryBrokenInfo, storeRegistryUnreadable,
+  storeRegistryBrokenInfo, storeRegistryUnreadable, storeRegistryCorruptInfo,
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
@@ -387,6 +387,66 @@ test('storeRegistrySources: packages из реестра, [] если файла
   assert.deepEqual(storeRegistrySources(store), []);
   writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: ['npm:pi-zentui', 5, 'git:github.com/obra/superpowers'] }));
   assert.deepEqual(storeRegistrySources(store), ['npm:pi-zentui', 'git:github.com/obra/superpowers']);
+});
+
+// Trailing commas допускаются как особенность файлов pi: список вкладки (`listRegistryPackages`)
+// и источники обязаны разбирать один и тот же файл одинаково, иначе слои gaps/missing считали
+// бы список, отличный от нарисованного.
+test('storeRegistrySources: trailing commas — тот же терпимый парсер, что у списка', () => {
+  const store = tmpDir();
+  writeFileSync(storeSettingsFile(store), '{"packages": ["npm:pi-zentui",]}');
+  assert.deepEqual(storeRegistrySources(store), ['npm:pi-zentui'], 'запятая в конце — не битый реестр');
+});
+
+// Диагностика битого содержимого: файл на месте и читается, но не разбирается. Факт уровня
+// файла (`present`) остаётся делом `storeRegistryFileState`; эта функция отдаёт путь к самому
+// файлу реестра и текст сбоя разбора, очищенный для кадра: выжимка `JSON.parse` содержит
+// содержимое файла (переносы строк), а кадр обязан оставаться ровно `height` строк
+// фиксированной видимой ширины.
+test('storeRegistryCorruptInfo: битое содержимое — {path, error}, разборчивое — null', () => {
+  const store = tmpDir();
+  assert.equal(storeRegistryCorruptInfo(store), null, 'файла нет — не битое содержимое');
+  writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: [] }));
+  assert.equal(storeRegistryCorruptInfo(store), null, 'разбирается — не битое');
+  writeFileSync(storeSettingsFile(store), '{"packages": ["npm:pi-zentui",]}');
+  assert.equal(storeRegistryCorruptInfo(store), null, 'trailing comma — терпимый парсер, не битое содержимое');
+  // выжимка ошибки содержит переносы строк из содержимого файла — в кадр они идти не должны
+  writeFileSync(storeSettingsFile(store), '{\n  "packages": tru\n}');
+  const info = storeRegistryCorruptInfo(store);
+  assert.ok(info !== null, 'неразобранное содержимое диагностируется');
+  assert.equal(info!.path, storeSettingsFile(store), 'путь — к файлу реестра');
+  assert.ok(info!.error.length > 0, 'причина непустая');
+  assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(info!.error), 'в причине нет управляющих символов: ' + JSON.stringify(info!.error));
+});
+
+// Границы: диагностика битого содержимого — дело ЧИТАЕМОГО файла. Висячая ссылка и файл без
+// прав — факты уровня файла (`broken`), у кадра для них свои ветки и свои подсказки.
+test('storeRegistryCorruptInfo: не present — null (висячая ссылка, файл без прав)', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  const settings = storeSettingsFile(store);
+  // висячая ссылка: реестра как читаемого файла нет, «нет в реестре» правда
+  symlinkSync(join(store, 'gone.json'), settings, 'file');
+  assert.equal(storeRegistryCorruptInfo(store), null, 'висячая ссылка — broken, а не содержимое');
+  // ссылка на битую цель: файл читается сквозь ссылку — диагностика содержимого работает,
+  // путь остаётся путём реестра (чинить пользователь должен его, а не таргет)
+  unlinkSync(settings);
+  writeFileSync(join(store, 'real.json'), '{ не json');
+  symlinkSync(join(store, 'real.json'), settings, 'file');
+  const info = storeRegistryCorruptInfo(store);
+  assert.ok(info !== null, 'битая цель, читаемая сквозь ссылку, — всё ещё битое содержимое');
+  assert.equal(info!.path, settings, 'путь — к файлу реестра, а не к цели ссылки');
+  // файл без прав на чтение: это нечитаемость (broken+unreadable), а не битое содержимое
+  unlinkSync(settings);
+  writeFileSync(settings, '{ не json');
+  chmodSync(settings, 0o000);
+  try {
+    assert.equal(storeRegistryFileState(store), 'broken', 'контроль: файл есть, но не читается');
+    assert.equal(storeRegistryCorruptInfo(store), null, 'нечитаемый — не битое содержимое');
+  } finally {
+    chmodSync(settings, 0o644);
+  }
 });
 
 // Пустой список вкладки обязан отличать «реестра нет» от «реестр пуст», а оборванную ссылку —

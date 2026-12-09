@@ -3,7 +3,8 @@ import { basename, join, resolve } from 'node:path';
 import { readJsonFileDetailed, readMcpServersDetailed } from './mcp.js';
 import {
   ARTIFACT_ROOTS, modelsLinkState, pkgIdentity, rootLinkState, storeModelsFile, storeRegistryBrokenInfo,
-  storeRegistrySources, storeAgentKey, storeRootConflicts, STORE_ROOTS, type ArtifactRoot, type ModelsLink, type StoreRoot,
+  storeRegistryCorruptInfo, storeRegistrySources, storeAgentKey, storeRootConflicts, STORE_ROOTS,
+  type ArtifactRoot, type ModelsLink, type StoreRoot,
 } from './store.js';
 
 export interface EnvDetails {
@@ -161,6 +162,9 @@ function readMissingPackages(dir: string, storeDir: string | null, packages: str
   // (EACCES/EPERM) — список объявлений пуст не потому, что реестра нет, а потому, что его не
   // прочесть, и каждый пакет окружения выглядел бы пропавшим (⚠) ложно
   if (storeRegistryBrokenInfo(storeDir).unreadable === true) return [];
+  // Битое содержимое — тот же класс: разбор не состоялся, и пустой список объявлений не
+  // доказывает, что в реестре их нет, — пропавшими выглядели бы все пакеты окружения ложно
+  if (storeRegistryCorruptInfo(storeDir) !== null) return [];
   const registered = new Set(storeRegistrySources(storeDir).map(pkgIdentity));
   return packages.map(pkgIdentity).filter((identity) => !registered.has(identity));
 }

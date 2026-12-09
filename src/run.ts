@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache, type ScanCacheDeps } from './env-cache.js';
-import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryFileState, storeRegistrySources, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -216,7 +216,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   // Разрывы читаются по снимку и журналу,
   // поэтому после создания кэша и журнала.
   const reg0 = registrySnapshot();
-  storeGaps = readStoreGaps(reg0.storeRegistryFile);
+  storeGaps = readStoreGaps(reg0);
   state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(), ...reg0 };
 
   function load(): { envs: Environment[]; status: string | null } {
@@ -274,15 +274,17 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
    * Разрывы реестра (окружения согласны, а в хранилище этого объявления нет).
    * `storeRegistrySources` отдаёт `string[]` (пусто — когда файла нет или в нём нет
    * `packages`): отдельного состояния «реестра нет» здесь нет и ветки `null` быть не должно.
-   * Когда же реестр НЕ ЧИТАЕТСЯ (`broken`: висячая ссылка, каталог вместо файла), пустой
-   * список — не «реестр пуст», а «мы не знаем»: разрыв утверждает, что в хранилище объявления
-   * нет, чего по нечитаемому реестру утверждать нельзя. Вход `S` на таких разрывах обещал бы
-   * приведение, а `pi install` в `<store>` по оборванной ссылке пишет только когда каталог цели
-   * на месте (проверено на pi 1.7.0: иначе код 0, «Installed» и ноль файлов) — то есть операция
-   * рапортовала бы «Реестр приведён», оставив тот же нечитаемый файл. Поэтому разрывов ноль.
+   * Когда же реестр НЕ ЧИТАЕТСЯ (`broken`: висячая ссылка, каталог вместо файла) или его
+   * содержимое НЕ РАЗБОРАНО (`corrupt`), пустой список — не «реестр пуст», а «мы не знаем»:
+   * разрыв утверждает, что в хранилище объявления нет, чего по неразобранному реестру утверждать
+   * нельзя. Вход `S` на таких разрывах обещал бы приведение, а `pi install` в `<store>` по
+   * оборванной ссылке пишет только когда каталог цели на месте (проверено на pi 1.7.0: иначе
+   * код 0, «Installed» и ноль файлов), а по битому файлу pi вообще выходит кодом 0 с
+   * «Installed», ничего не перезаписав (проверено на pi 1.8.0) — то есть операция рапортовала
+   * бы «Реестр приведён», оставив тот же битый файл. Поэтому разрывов ноль.
    */
-  function readStoreGaps(fileState: StoreRegistryFile): RegistryGap[] {
-    if (fileState === 'broken') {
+  function readStoreGaps(reg: { storeRegistryFile: StoreRegistryFile; storeRegistryCorrupt: StoreRegistryCorrupt | null }): RegistryGap[] {
+    if (reg.storeRegistryFile === 'broken' || reg.storeRegistryCorrupt !== null) {
       storeRegistry = [];
       return [];
     }
@@ -298,14 +300,20 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
 
   /**
    * Факт о файле реестра одним блоком: состояние и (когда оно `broken`) цель ссылки с ответом,
-   * сможет ли установка восстановить файл. Два поля читаются вместе и обязаны приходить в кадр
-   * вместе: подсказка «＋ Установить» без второго поля обещала бы то, что pi не делает.
+   * сможет ли установка восстановить файл, (когда оно `present`) битое содержимое — путь и причину.
+   * Поля читаются вместе и обязаны приходить в кадр вместе: подсказка «＋ Установить» без второго
+   * поля обещала бы то, что pi не делает, а «реестр пуст» без третьего назвало бы неразобранный
+   * файл пустым.
    */
-  function registrySnapshot(): { storeRegistryFile: StoreRegistryFile; storeRegistryBroken: StoreRegistryBroken | null } {
+  function registrySnapshot(): {
+    storeRegistryFile: StoreRegistryFile; storeRegistryBroken: StoreRegistryBroken | null;
+    storeRegistryCorrupt: StoreRegistryCorrupt | null;
+  } {
     const fileState = storeRegistryFileState(storeDir);
     return {
       storeRegistryFile: fileState,
       storeRegistryBroken: fileState === 'broken' ? storeRegistryBrokenInfo(storeDir) : null,
+      storeRegistryCorrupt: fileState === 'present' ? storeRegistryCorruptInfo(storeDir) : null,
     };
   }
 
@@ -326,7 +334,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
       log('catalog', `${storeDir}: ${errText(err)}`);
     }
     const reg = registrySnapshot();
-    storeGaps = readStoreGaps(reg.storeRegistryFile);
+    storeGaps = readStoreGaps(reg);
     state = {
       ...state, catalog, storePackages, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(),
       storeNpmRoot: storeRootExists(storeDir, 'npm'),
