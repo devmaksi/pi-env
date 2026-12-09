@@ -7,6 +7,11 @@
  * замены и неинтерпретация `$` в --new, сигнал SIGTERM/SIGINT во время долгого --run (код 130,
  * restore вне finally, ребёнок снят; без exec — снимается ГРУППА: внук не переживает сигнал)
  * и ошибка запуска — заведомо несуществующая команда.
+ * Ядра хелперов pidAlive/fileHasContent (разбор /proc-строки, непустота pid-файла) вынесены
+ * в helpers-mutate.ts и покрыты прямыми юнит-тестами синтетическими данными: их ветки
+ * недетерминированны для интеграционных тестов (зомби пожинает init в среде с systemd,
+ * окно пустого pid-файла — гонка), и мутации «зомби считается живым» и «fileHasContent
+ * всегда true» на инлайн-коде выживали.
  *
  * Граница ветки child.on('error') в runCommand: при shell:true она практически недостижима на POSIX —
  * несуществующая команда даёт exit 127 от самого shell (проверено экспериментом), а NUL-байт
@@ -18,10 +23,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fileHasContent, procStatZombie } from './helpers-mutate.js';
 
 const scriptPath = fileURLToPath(new URL('../scripts/mutate.mjs', import.meta.url));
 
@@ -66,25 +72,15 @@ function pidAlive(pid: number): boolean {
   }
   // kill(pid, 0) успешен и для unreaped зомби: когда mutate умер, а новый родитель
   // (PID 1) не пожинает, ребёнок висит зомби навсегда, и тест считал бы его живым,
-  // хотя сигнал свою работу сделал. На Linux состояние проверяется напрямую; там,
-  // где /proc нет, полагаемся на пожинание init'а (systemd пожинает).
+  // хотя сигнал свою работу сделал. На Linux состояние проверяется напрямую — разбор
+  // строки и сравнение с 'Z' живут в helpers-mutate.ts (procStatZombie): ветка
+  // недетерминированна (настоящего зомби без init-реaping не создать), поэтому её
+  // ядро закреплено юнит-тестом синтетическими данными там же; где /proc нет,
+  // полагаемся на пожинание init'а (systemd пожинает).
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    // формат «pid (comm) state ...»: comm может содержать пробелы и скобки —
-    // состояние стоит после ЗАКРЫВАЮЩЕЙ скобки
-    const close = stat.lastIndexOf(')');
-    return stat[close + 2] !== 'Z';
+    return !procStatZombie(readFileSync(`/proc/${pid}/stat`, 'utf8'));
   } catch {
     return true; // нет /proc или процесс успел сменить pid — считаем живым, опрос повторится
-  }
-}
-
-/** Пид-файл готов, когда НЕПУСТ: existsSync истинно и между созданием файла и его записью. */
-function fileHasContent(path: string): boolean {
-  try {
-    return statSync(path).size > 0;
-  } catch {
-    return false;
   }
 }
 
@@ -340,4 +336,32 @@ test('mutate: замена ровно один раз, $ в --new не инте�
   assert.match(r.stdout, /\$&Y/); // литерал, не подстановка
   assert.doesNotMatch(r.stdout, /const X = 1;/); // оригинал в файле заменён
   assert.equal(read(fx.file), fx.original);
+});
+
+// --- Ядра хелперов: прямой юнит-тест синтетическими данными -------------------------------
+// Ветки «зомби» и «пустой pid-файл» детерминированно из интеграционных тестов выше
+// недостижимы: зомби в среде с systemd пожинает init, а окно «pid-файл создан, но ещё
+// пуст» — гонка. Мутации «зомби считается живым» (сравнение 'Z' → 'X') и «fileHasContent
+// всегда true» на инлайн-коде выживали; ядра в helpers-mutate.ts закреплены здесь.
+
+test('helpers-mutate: procStatZombie — состояние после ЗАКРЫВАЮЩЕЙ скобки, comm со скобками и пробелами', () => {
+  // формат «pid (comm) state ...»: comm может содержать пробелы и скобки.
+  assert.equal(procStatZombie('1234 (bash) Z 1 1234 0 -1 -1 0 0 0 0'), true); // зомби
+  assert.equal(procStatZombie('4242 (node (worker)) Z 1'), true); // закрывающая скобка внутри comm
+  assert.equal(procStatZombie('999 (my long proc name) S 1'), false);
+  for (const state of ['R', 'S', 'D', 'I', 'T']) {
+    assert.equal(procStatZombie(`7 (proc name) ${state} 1 7 0 -1`), false, `состояние ${state} — не зомби`);
+  }
+});
+
+test('helpers-mutate: fileHasContent — пустой файл false, содержимое true, отсутствие false', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-env-helpers-mutate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const empty = join(dir, 'empty.pid');
+  writeFileSync(empty, '', 'utf8');
+  assert.equal(fileHasContent(empty), false); // создан, но ещё не записан — опрос не готов
+  const full = join(dir, 'run.pid');
+  writeFileSync(full, '4242', 'utf8');
+  assert.equal(fileHasContent(full), true);
+  assert.equal(fileHasContent(join(dir, 'no-such.pid')), false);
 });
