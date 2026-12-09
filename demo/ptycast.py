@@ -469,15 +469,30 @@ def write_cast(
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# Цель скачивания — linux-gnu бинарник (AGG_URL): настоящий agg всегда ELF.
+_AGG_ELF_MAGIC = b"\x7fELF"
+
+
 def agg_binary_ok(agg: Path) -> bool:
-    """Годен ли бинарник agg: файл, непустой и исполняемый.
+    """Годен ли бинарник agg: файл, непустой, исполняемый и НАСТОЯЩИЙ бинарник.
 
     Один предикат на два места — гард рендера (`agg_ready`) и перекачку
-    (`ensure_agg`): «файл лежит» ≠ «годен», обрубленное скачивание оставляет
-    0-байтовый файл или файл без бита исполнения.
+    (`ensure_agg`): «файл лежит» ≠ «годен» — обрубленное скачивание оставляет
+    0-байтовый файл или файл без бита исполнения, а скрипт-заглушка
+    («#!/bin/sh» с парой десятков байт и +x) проходит проверки файла и бита,
+    но не agg: без проверки ELF-магии гард пропускал её и RenderAggTest падал
+    на render_agg вместо штатного skipUnless — ложное падение по состоянию
+    среды. Размер как признак не годится: заглушка может быть любой длины,
+    а обрубленный бинарник — любым, магия — единственный точный признак.
     """
-    return (agg.is_file() and agg.stat().st_size > 0
-            and os.access(agg, os.X_OK))
+    if not (agg.is_file() and agg.stat().st_size > 0
+            and os.access(agg, os.X_OK)):
+        return False
+    try:
+        with agg.open("rb") as f:
+            return f.read(4) == _AGG_ELF_MAGIC
+    except OSError:
+        return False
 
 
 def agg_ready(agg: Path, font_dir: Path) -> bool:

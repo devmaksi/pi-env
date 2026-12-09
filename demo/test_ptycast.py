@@ -28,6 +28,10 @@ AGG = REPO / "demo" / "bin" / "agg"
 FONT_DIR = Path.home() / ".local" / "share" / "fonts" / "NerdFonts"
 FONT_FAMILY = "JetBrainsMono Nerd Font"
 
+# «Годный» agg для предикатных тестов: ELF-магия (agg_binary_ok), сам файл
+# никто не запускает — предикат читает только первые байты.
+FAKE_ELF = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 60
+
 
 class CastWriterTest(unittest.TestCase):
     def test_header_is_cast_v2_and_events_are_output_tuples(self):
@@ -156,7 +160,13 @@ class AggReadyTest(unittest.TestCase):
             agg.chmod(0o644)
             self.assertFalse(agg_ready(agg, fonts))
 
+            # исполняемый скрипт-заглушка: файл + размер + +x — все прежние
+            # проверки пройдены, гард обязан отказать по ELF-магии
+            agg.chmod(0o755)
+            self.assertFalse(agg_ready(agg, fonts))
+
             # исполняемый agg, но identify не в PATH
+            agg.write_bytes(FAKE_ELF)
             agg.chmod(0o755)
             bindir = tmp / "bin"
             bindir.mkdir()
@@ -194,17 +204,20 @@ class EnsureAggTest(unittest.TestCase):
         calls = []
         with tempfile.TemporaryDirectory() as d:
             dest = Path(d) / "bin" / "agg"
-            with self._patched_download(calls):
+            with self._patched_download(calls, payload=FAKE_ELF):
                 got = ensure_agg(dest)
             self.assertEqual(got, dest)
             self.assertEqual(calls, [AGG_URL])
-            self.assertEqual(dest.read_bytes(), b"#!/bin/sh\nexit 0\n")
+            self.assertEqual(dest.read_bytes(), FAKE_ELF)
             self.assertTrue(os.access(dest, os.X_OK))
 
     def test_truncated_binary_is_removed_and_redownloaded(self):
-        # 0 байт (с +x и без — размер решает) и файл без бита исполнения
+        # 0 байт (с +x и без — размер решает), файл без бита исполнения
+        # и исполняемая заглушка (баг карточки: прежние проверки файла её
+        # пропускали, и ensure_agg держал заглушку как «годный» бинарник)
         for broken, mode in ((b"", 0o755), (b"", 0o644),
-                             (b"#!/bin/sh\nexit 0\n", 0o644)):
+                             (b"#!/bin/sh\nexit 0\n", 0o644),
+                             (b"#!/bin/sh\nexit 0\n", 0o755)):
             with self.subTest(size=len(broken), mode=oct(mode)):
                 calls = []
                 with tempfile.TemporaryDirectory() as d:
@@ -221,14 +234,14 @@ class EnsureAggTest(unittest.TestCase):
         calls = []
         with tempfile.TemporaryDirectory() as d:
             dest = Path(d) / "agg"
-            dest.write_bytes(b"valid")
+            dest.write_bytes(FAKE_ELF)
             # режим не 0o755: «ни chmod» — ensure_agg не трогает режим годного файла
             dest.chmod(0o700)
             with self._patched_download(calls):
                 got = ensure_agg(dest)
             self.assertEqual(got, dest)
             self.assertEqual(calls, [])
-            self.assertEqual(dest.read_bytes(), b"valid")
+            self.assertEqual(dest.read_bytes(), FAKE_ELF)
             self.assertEqual(dest.stat().st_mode & 0o777, 0o700)
 
 
