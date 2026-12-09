@@ -4,7 +4,7 @@
  * временный файл в tmpdir, --run — короткие команды вида `node -e "process.exit(1)"`.
  * Покрываются: ошибки аргументов (выход 2, файл не тронут), восстановление из копии байт
  * в байт после успешного и упавшего --run, проброс кода выхода, --expect pass, однократность
- * замены и неинтерпретация `$` в --new, сигнал SIGTERM/SIGINT во время долгого --run (код 130,
+ * замены и неинтерпретация `$` в --new, сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run (код 130,
  * restore вне finally, ребёнок снят; без exec — снимается ГРУППА: внук не переживает сигнал)
  * и ошибка запуска — заведомо несуществующая команда.
  * Ядра хелперов pidAlive/fileHasContent (разбор /proc-строки, непустота pid-файла) вынесены
@@ -191,7 +191,7 @@ test('mutate: --expect pass, но --run упал — «ожидание НЕ п�
 
 // --- Сигнал во время долгого --run: restore вне finally, код 130, ребёнок снят ----------
 
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
   test(`mutate: ${signal} во время долгого --run — код 130, файл восстановлен байт в байт, ребёнок снят`, async (t) => {
     const fx = fixture(t);
     const pidFile = join(fx.dir, 'run.pid');
@@ -249,7 +249,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 
 // --- Сигнал во время долгого --run БЕЗ exec: снимается группа, внук не переживает --------
 
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
   test(`mutate: ${signal} во время долгого --run без exec — handler убивает ГРУППУ: внук не переживает`, async (t) => {
     const fx = fixture(t);
     const pidFile = join(fx.dir, 'grandchild.pid');

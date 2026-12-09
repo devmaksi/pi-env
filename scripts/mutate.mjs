@@ -106,23 +106,23 @@ function restore() {
 
 /**
  * Снять команду целиком: сигналом по ГРУППЕ процессов ребёнка (внуки переживают kill
- * прямого sh). Группа ребёнка = child.pid (лидер при detached: true); группа имеет
- * смысл, только если она НЕ своя: kill(-pgid) шлёт сигнал всем членам группы, а в свою
- * группу mutate'а может входить сам mutate. Совпадение возможно лишь при переиспользовании
- * pid умершим лидером группы mutate'а — при нём откат на прямой kill ребёнка. Отказ
- * kill(-pid) (ESRCH, платформа без групп) — тот же откат.
+ * прямого sh). Группа ребёнка = child.pid — при detached: true ребёнок ВСЕГДА лидер
+ * своей новой группы, и члены этой группы — команда --run и её потомки.
+ * Проверки «своя ли это группа» нет: process.getpgrp в Node не существует (прежний
+ * check с ним был мёртвым кодом и никогда не исполнялся), а чтобы группа ребёнка
+ * совпала с собственной группой mutate'а, ядру пришлось бы переиспользовать pid
+ * умершего лидера группы mutate'а под ребёнка — mutate жив, выдача pid последовательная,
+ * случай практически недостижим. Отказ kill(-pid) (ESRCH — группы уже нет,
+ * платформа без групп) — откат на прямой kill ребёнка.
  */
 function killRunGroup(signal) {
   const c = child;
   if (!c || c.pid === undefined) return;
-  const own = typeof process.getpgrp === 'function' ? process.getpgrp() : undefined;
-  if (c.pid !== own) {
-    try {
-      process.kill(-c.pid, signal);
-      return;
-    } catch {
-      // ESRCH (группы уже нет) или платформа без групп — падаем на прямой kill.
-    }
+  try {
+    process.kill(-c.pid, signal);
+    return;
+  } catch {
+    // ESRCH (группы уже нет) или платформа без групп — падаем на прямой kill.
   }
   try {
     c.kill(signal);
@@ -131,8 +131,10 @@ function killRunGroup(signal) {
   }
 }
 
-// Сигнал во время прогона: снять группу команды, восстановить файл, уйти.
-for (const signal of ['SIGINT', 'SIGTERM']) {
+// Сигнал во время прогона (SIGHUP — закрытие терминала: при detached дерево --run живёт
+// в своей сессии и fg-сигнал группы не получает — осталось бы сиротой, handler обязан
+// ловить и его): снять группу команды, восстановить файл, уйти.
+for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     killRunGroup(signal);
     restore();
