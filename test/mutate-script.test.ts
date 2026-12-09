@@ -5,7 +5,8 @@
  * Покрываются: ошибки аргументов (выход 2, файл не тронут), восстановление из копии байт
  * в байт после успешного и упавшего --run, проброс кода выхода, --expect pass, однократность
  * замены и неинтерпретация `$` в --new, сигнал SIGTERM/SIGINT во время долгого --run (код 130,
- * restore вне finally, ребёнок снят) и ошибка запуска — заведомо несуществующая команда.
+ * restore вне finally, ребёнок снят; без exec — снимается ГРУППА: внук не переживает сигнал)
+ * и ошибка запуска — заведомо несуществующая команда.
  *
  * Граница ветки child.on('error') в runCommand: при shell:true она практически недостижима на POSIX —
  * несуществующая команда даёт exit 127 от самого shell (проверено экспериментом), а NUL-байт
@@ -200,8 +201,9 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     const pidFile = join(fx.dir, 'run.pid');
     // --run сам пишет свой pid и живёт 5 с: по pid-файлу видно, что ребёнок запущен,
     // и по смерти pid — что handler снял именно его, а не только mutate.
-    // `exec` обязателен: dash не подменяет процесс для одиночной команды, и без него
-    // pid-файл записал бы внука, а handler убивает ПРЯМОГО ребёнка (sh).
+    // `exec` делает прямым ребёнком сам процесс под измерением: dash не подменяет
+    // процесс для одиночной команды, и без `exec` pid-файл записал бы внука — форму
+    // внука закрепляет следующий тест (там работает group-kill).
     const child: ChildProcess = spawn(
       process.execPath,
       [
@@ -246,6 +248,65 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     assert.match(stderr, /файл восстановлен из копии/);
     assert.equal(read(fx.file), fx.original); // restore вне finally: процесс ушёл через process.exit
     await waitFor(() => !pidAlive(runPid), 3000, `ребёнок --run (pid ${runPid}) снят сигналом`);
+  });
+}
+
+// --- Сигнал во время долгого --run БЕЗ exec: снимается группа, внук не переживает --------
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  test(`mutate: ${signal} во время долгого --run без exec — handler убивает ГРУППУ: внук не переживает`, async (t) => {
+    const fx = fixture(t);
+    const pidFile = join(fx.dir, 'grandchild.pid');
+    // БЕЗ `exec`: sh порождает node Внуком — та же форма, что у реального
+    // `npm test -- test/x.test.ts` (npm → node). Внук пишет свой pid и живёт 5 с;
+    // pid-файл принадлежит внуку, а не прямому ребёнку (sh). Прежний child.kill(signal)
+    // снимал только sh — внук переживал сигнал и работал до конца; на префиксе этот
+    // тест падает на последнем waitFor (внук жив). С group-kill (detached + kill(-pid))
+    // сигнал достаёт всех членов группы sh.
+    const child: ChildProcess = spawn(
+      process.execPath,
+      [
+        scriptPath,
+        '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+        '--run',
+        `${process.execPath} -e "require('fs').writeFileSync('${pidFile}', String(process.pid)); setTimeout(() => {}, 5000)"`,
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (existsSync(pidFile)) rmSync(pidFile, { force: true });
+    });
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout!.on('data', (d) => { stdout += d; });
+    child.stderr!.on('data', (d) => { stderr += d; });
+
+    const exited = new Promise<{ code: number | null }>((res) => {
+      child.on('exit', (code) => res({ code }));
+    });
+
+    await waitFor(
+      () => stdout.includes('мутация применена') && fileHasContent(pidFile),
+      5000,
+      'mutate запустил --run и внук записал pid',
+    );
+    const grandchildPid = Number(readFileSync(pidFile, 'utf8'));
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0, `pid-файл содержит не pid: ${readFileSync(pidFile, 'utf8')}`);
+    assert.notEqual(grandchildPid, child.pid, 'внук — не сам процесс mutate');
+
+    const t0 = Date.now();
+    child.kill(signal);
+    const { code } = await exited;
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 130, `ожидался код 130 от сигнального handler'а`);
+    assert.ok(elapsed < 4000, `выход затянулся на ${elapsed} мс — handler не снял группу сразу`);
+    assert.match(stderr, new RegExp(`получен ${signal}`));
+    assert.match(stderr, /файл восстановлен из копии/);
+    assert.equal(read(fx.file), fx.original);
+    await waitFor(() => !pidAlive(grandchildPid), 3000, `внук --run (pid ${grandchildPid}) снят сигналом по группе`);
   });
 }
 

@@ -55,7 +55,11 @@ function countOccurrences(content, needle) {
 function runCommand(command) {
   return new Promise((resolvePromise) => {
     // Внешняя переменная `child` (не локальная): сигнальный handler убивает именно её.
-    child = spawn(command, { shell: true, stdio: 'inherit', cwd: process.cwd() });
+    // detached: true — на POSIX ребёнок становится лидером СВОЕЙ группы процессов
+    // (pgid = pid), поэтому внуки команды (npm → node в реальном `--run`) живут в той же
+    // группе, и handler снимает её kill(-pid), а не только sh: child.kill(signal) убивал
+    // прямой ребёнок, а внуки переживали сигнал и работали до конца.
+    child = spawn(command, { shell: true, stdio: 'inherit', cwd: process.cwd(), detached: true });
     child.on('exit', (code, signal) => resolvePromise({ code, signal }));
     child.on('error', (err) => {
       console.error(`mutate: не удалось запустить команду: ${err.message}`);
@@ -100,10 +104,37 @@ function restore() {
   rmSync(backupDir, { recursive: true, force: true });
 }
 
-// Сигнал во время прогона: снять ребёнка, восстановить файл, уйти.
+/**
+ * Снять команду целиком: сигналом по ГРУППЕ процессов ребёнка (внуки переживают kill
+ * прямого sh). Группа ребёнка = child.pid (лидер при detached: true); группа имеет
+ * смысл, только если она НЕ своя: kill(-pgid) шлёт сигнал всем членам группы, а в свою
+ * группу mutate'а может входить сам mutate. Совпадение возможно лишь при переиспользовании
+ * pid умершим лидером группы mutate'а — при нём откат на прямой kill ребёнка. Отказ
+ * kill(-pid) (ESRCH, платформа без групп) — тот же откат.
+ */
+function killRunGroup(signal) {
+  const c = child;
+  if (!c || c.pid === undefined) return;
+  const own = typeof process.getpgrp === 'function' ? process.getpgrp() : undefined;
+  if (c.pid !== own) {
+    try {
+      process.kill(-c.pid, signal);
+      return;
+    } catch {
+      // ESRCH (группы уже нет) или платформа без групп — падаем на прямой kill.
+    }
+  }
+  try {
+    c.kill(signal);
+  } catch {
+    // Ребёнок уже мёртв — signal некому доставить.
+  }
+}
+
+// Сигнал во время прогона: снять группу команды, восстановить файл, уйти.
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    child?.kill(signal);
+    killRunGroup(signal);
     restore();
     console.error(`\nmutate: получен ${signal}, файл восстановлен из копии`);
     process.exit(130);
