@@ -25,6 +25,11 @@ import { parseChangelog } from '../src/selfupdate.js';
 const DOCS = ['README.md', 'README.ru.md', 'docs/installation.md', 'docs/installation.ru.md',
   'docs/development.md', 'docs/development.ru.md'];
 
+// Рабочие файлы сессий агента в каталоге проекта: Paseo (`.paseo/`, `paseo.json`),
+// Claude Code (`.claude/`), скиллы агентов (`.agents/`). Перечень общий для проверок
+// ниже — и строка в `.gitignore`, и опрос git берут из одного массива.
+const SESSION_ARTIFACTS = ['.paseo/', '.agents/', '.claude/', 'paseo.json'];
+
 test('витрина: README.md — английский, русский текст — в README.ru.md', () => {
   const switchLine = '[English](README.md) | [Русский](README.ru.md)';
   assert.ok(repo('README.md').includes(switchLine), 'README.md: нет строки переключения языка');
@@ -154,6 +159,35 @@ test('спеки и план-доки карточек не версиониру
   // в коммит — индекс проверяется напрямую.
   assert.equal(git(['ls-files', '--', 'docs/superpowers']).stdout.trim(), '',
     'в индексе есть файлы из docs/superpowers/ — они не должны версионироваться');
+});
+
+test('артефакты сессий агента не версионируются: .gitignore ↔ git', () => {
+  // В рабочем каталоге проекта живут файлы сессий агента, и в `git status` они выглядят
+  // как обычные untracked: снятая строка `.gitignore` не даёт ни одного падения, пока
+  // кто-нибудь не сделает `git add -A` (или не закоммитит по списку файлов редактора) —
+  // и артефакт сессии уезжает в коммит пакета молча. Поэтому проверяется и строка, и
+  // фактическое поведение git.
+  const ignored = repo('.gitignore').split('\n').map((line) => line.trim());
+  for (const artifact of SESSION_ARTIFACTS) {
+    assert.ok(ignored.includes(artifact),
+      `'.gitignore' больше не исключает ${artifact} — git add -A утащит артефакт сессии в коммит`);
+    assert.equal(git(['check-ignore', artifact]).status, 0,
+      `git check-ignore ${artifact}: артефакт сессии перестал игнорироваться`);
+  }
+  // Правило каталога обязано закрывать и содержимое: важен не только сам каталог.
+  assert.equal(git(['check-ignore', '.paseo/sessions/2099-01-01-agent.json']).status, 0,
+    'git check-ignore .paseo/…: содержимое каталога артефактов перестало игнорироваться');
+  // Контроль, что git спрашивается правильно: версионируемый файл игнорируемым не
+  // считается. Без него проверка выше проходит впустую и когда git не в репозитории,
+  // и когда игнорируется всё подряд.
+  assert.equal(git(['check-ignore', 'package.json']).status, 1,
+    'git check-ignore package.json: контроль не сработал, проверка артефактов ничего не доказывает');
+  // `git add -f` делает путь отслеживаемым, и правило игнорирования его больше не
+  // спасает — индекс проверяется напрямую (как у спек в тесте выше).
+  for (const artifact of SESSION_ARTIFACTS) {
+    assert.equal(git(['ls-files', '--', artifact]).stdout.trim(), '',
+      `в индексе есть ${artifact} — артефакты сессий агента не должны версионироваться`);
+  }
 });
 
 test('доки: число проверок PTY-регрессии не зашито текстом — счётчик печатает сам прогон', () => {

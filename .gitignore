@@ -4,6 +4,11 @@ dist/
 # superpowers-артефакты (планы/спеки) — не коммитим
 docs/superpowers/
 .superpowers/
+# артефакты сессий агента (Paseo, Claude Code, скиллы агентов) — не коммитим
+.paseo/
+.agents/
+.claude/
+paseo.json
 # съёмка демо-GIF: скачанный agg, рабочие cast/кадры, кэш Python
 demo/bin/
 demo/out/
