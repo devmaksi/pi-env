@@ -947,7 +947,9 @@
   («Расширения» — `storePackages`, формы — `catalog.packages`); ре-экспортирует всё из
   `state-*.ts` (внешние импорты `./state.js` не менялись) (чистые)
 - `src/state-form.ts` — `CreateState`/`freshCreate`/`freshEdit` (+`modelsSel`,
-  `modelCatalog`, `modelsTouched`, `store`), строки формы
+  `modelCatalog`, `modelsTouched`, `store`, `ArtifactMarks` — отметки и предметы общего корня
+  — источники пикеров «Инструменты»/«Скиллы»/«Промпты»/«Темы»; `toolItems`/`skillItems`
+  только у связанных корней, `undefined` — список из каталога main-агента), строки формы
   (`ROW_*`, `formRows(mode, main)` — у основного агента строки «Удалить» нет),
   `formReducer` (имя основного агента нередактируемое), `listViewReducer`,
   `packageListSources`, `clampToLen` (чистые)
@@ -1735,6 +1737,13 @@
   `marks.skills` остаются `undefined` — `freshEdit` откатывает предзаполнение к файловой семантике
   (каталог main-агента по записям `settings.extensions`/`skills`). Пустая отметка здесь означала бы
   удаление файлов расширений при «Сохранить» — находка ревью 1.
+- Готов: пикеры «Инструменты»/«Скиллы» формы связанного окружения рисуют те же предметы общего
+  корня, по которым считались отметки (`ArtifactMarks.toolItems`/`skillItems` — `artifactItems`
+  связанного корня, как у «Промпты»/«Темы»): предмет общего корня вне каталога main-агента
+  (принесённый при слиянии, вложенный скилл `a/b`, расширение-каталог `pkg/index.ts`) виден и
+  переключается; без связи и в create-режиме — прежний каталог main-агента. Сохранение не менялось:
+  отметки уходят в `buildCreateRequest.artifactMarks` (`compositionOf` + `outsideEntries`),
+  общий каталог не трогается.
 - Этап 3 (готов): буквенные горячие клавиши не чувствительны к регистру — `hotkey` в
   `src/keys.ts` заменил 11 разбросанных сравнений (`run.ts`, `state.ts`, `state-create.ts`,
   `state-trash.ts`, `state-update.ts`), поэтому `Shift+E` из терминала открывает правку, как и

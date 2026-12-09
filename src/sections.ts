@@ -357,8 +357,8 @@ function createSelects(cr: CreateState, ctx: Ctx): Section {
   const items: string[] =
     cr.view === 'providers' ? ctx.state.catalog.providers.map((p) => p.name)
     : cr.view === 'models' ? (ctx.state.catalog.providers.find((p) => p.name === cr.provider)?.models ?? []).map((m) => m.id)
-    : cr.view === 'tools' ? ctx.state.catalog.tools.map((t) => t.name)
-    : cr.view === 'skills' ? ctx.state.catalog.skills.map((sk) => sk.name)
+    : cr.view === 'tools' ? cr.toolItems ?? ctx.state.catalog.tools.map((t) => t.name)
+    : cr.view === 'skills' ? cr.skillItems ?? ctx.state.catalog.skills.map((sk) => sk.name)
     : cr.view === 'prompts' ? cr.promptItems
     : cr.themeItems;
   const titles = {

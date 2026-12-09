@@ -98,9 +98,11 @@ const viewToolsSkills: ViewHandler = (c, action, catalog) => {
     : field === 'skills' ? ROW_SKILLS
     : field === 'prompts' ? rowPrompts(c) ?? ROW_PROMPTS
     : rowThemes(c) ?? ROW_THEMES;
+  // Связанный корень — предметы общего каталога (`toolItems`/`skillItems`): пикер рисует
+  // тот же список, по которому считались отметки; не связанный — каталог main-агента.
   const items =
-    field === 'tools' ? catalog.tools.map((t) => t.name)
-    : field === 'skills' ? catalog.skills.map((s) => s.name)
+    field === 'tools' ? c.toolItems ?? catalog.tools.map((t) => t.name)
+    : field === 'skills' ? c.skillItems ?? catalog.skills.map((s) => s.name)
     : field === 'prompts' ? c.promptItems
     : c.themeItems;
   return listViewReducer(c, action, items, 'form', row, (name) => {

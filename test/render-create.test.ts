@@ -427,3 +427,20 @@ test('форма: пикер промптов показывает предме�
   assert.ok(withPrompts.includes('✓ deploy.md'), withPrompts);
   assert.ok(withPrompts.includes('old-deploy.md'), withPrompts);
 });
+
+test('форма: пикеры инструментов/скиллов связанного режима рисуют предметы общего корня', () => {
+  // Предмет «pkg/foreign.ts» в каталоге main-агента отсутствует — пикер всё равно его рисует.
+  const tools = render({ state: createState({ toolItems: ['searxng-search.ts', 'pkg/foreign.ts'], tools: ['pkg/foreign.ts'], view: 'tools', cursor: 1 }), envs, width: 62, height: 12, root: '/root', useColor: false, status: null });
+  assert.ok(tools.includes(t('ru', 'sel.tools')), tools);
+  assert.ok(tools.includes('✓ pkg/foreign.ts'), tools);
+  assert.ok(tools.includes('searxng-search.ts'), tools);
+  const skills = render({ state: createState({ skillItems: ['own-skill', 'nested/inner'], skills: ['nested/inner'], view: 'skills', cursor: 1 }), envs, width: 62, height: 12, root: '/root', useColor: false, status: null });
+  assert.ok(skills.includes('✓ nested/inner'), skills);
+  assert.ok(skills.includes('own-skill'), skills);
+});
+
+test('форма: пикер инструментов без связи — каталог main-агента, не общий корень', () => {
+  const plain = render({ state: createState({ view: 'tools', cursor: 0 }), envs, width: 62, height: 12, root: '/root', useColor: false, status: null });
+  assert.ok(plain.includes('searxng-search.ts'), plain);
+  assert.ok(!plain.includes('pkg/foreign.ts'), plain);
+});

@@ -750,9 +750,15 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     const linked = (root: ArtifactRoot) => row.details.rootLinks[root] === 'linked';
     const linkedOf = ARTIFACT_ROOTS.filter(linked);
     if (linkedOf.length === 0) return undefined;
+    // Предметы общего корня для пикеров «Инструменты»/«Скиллы»: пикер рисует тот же список,
+    // по которому считались отметки (общий предмет вне каталога main-агента должен быть виден).
+    const itemsOf = (root: ArtifactRoot): string[] | undefined =>
+      linked(root) ? artifactItems(join(storeDir, root), root) : undefined;
     return {
       tools: linked('extensions') ? on('extensions') : undefined,
       skills: linked('skills') ? on('skills') : undefined,
+      toolItems: itemsOf('extensions'),
+      skillItems: itemsOf('skills'),
       prompts: linked('prompts') ? on('prompts') : [],
       themes: linked('themes') ? on('themes') : [],
       promptItems: linked('prompts') ? artifactItems(join(storeDir, 'prompts'), 'prompts') : [],

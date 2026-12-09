@@ -1264,6 +1264,34 @@ test('сквозной: строки Промпты/Темы в форме св�
   assert.ok((env.themes ?? []).includes('-themes/dark.json'), `dark.json снят как и до сохранения: ${JSON.stringify(env.themes)}`);
 });
 
+test('сквозной: пикер инструментов связанного окружения рисует предмет общего корня, которого в каталоге main-агента нет', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  await driveAt(rt, ENABLE, agent);                       // все семь корней e0 и main связаны
+  // Расширение-каталог, принесённый в общий каталог другим окружением: каталог main-агента
+  // перечисляет только файлы верхнего уровня extensions/, поэтому этот предмет ему не виден.
+  file(join(rt, '.store', 'extensions', 'pkg', 'index.ts'), 'f');
+
+  // E на e0 (строка 1 списка), 4 ↓ → «Свои инструменты», Enter — пикер: предмет общего корня виден.
+  const { painted } = await driveAt(rt, ['down', 'e', ...Array(4).fill('down'), 'enter', 'ctrlc'], agent);
+  assert.ok(paintedHas(painted, '✓ pkg/index.ts'), painted.join('\n').slice(-700));
+
+  // Снять отметку (Enter), Esc, 6 ↓ → «Сохранить» (строка 10), Enter: запись `-extensions/pkg/index.ts`.
+  const saved = await driveAt(rt, ['down', 'e', ...Array(4).fill('down'), 'enter', 'enter', 'esc', ...Array(6).fill('down'), 'enter', 'ctrlc'], agent);
+  const env = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  assert.deepEqual(env.extensions, ['-extensions/pkg/index.ts'], `снятый предмет общего корня записан: ${JSON.stringify(env)}`);
+});
+
+test('сквозной: пикер скиллов связанного окружения рисует вложенный предмет общего корня', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  await driveAt(rt, ENABLE, agent);
+  // Вложенный скилл: каталог main-агента видит только верхний уровень (`nested`),
+  // а предметы общего корня — каталоги, где прямо лежит SKILL.md (`nested/inner`).
+  file(join(rt, '.store', 'skills', 'nested', 'inner', 'SKILL.md'), 'n');
+
+  const { painted } = await driveAt(rt, ['down', 'e', ...Array(6).fill('down'), 'enter', 'ctrlc'], agent);
+  assert.ok(paintedHas(painted, 'nested/inner'), painted.join('\n').slice(-700));
+});
+
 function paintedHas(painted: string[], needle: string): boolean {
   return painted.some((f) => f.includes(needle));
 }

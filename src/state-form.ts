@@ -10,7 +10,8 @@ export type CreateView = 'form' | 'providers' | 'models' | 'model-list' | 'store
 
 /**
  * Отметки состава связанных артефактных корней: предметы общего каталога, которые
- * окружение видит. `promptItems`/`themeItems` — источники пикера «Промпты»/«Темы»;
+ * окружение видит. `toolItems`/`skillItems`/`promptItems`/`themeItems` — источники
+ * пикеров «Инструменты»/«Скиллы»/«Промпты»/«Темы»;
  * `promptsLinked`/`themesLinked` — есть ли у этих корней связь (строки показываются только так).
  */
 export interface ArtifactMarks {
@@ -21,6 +22,13 @@ export interface ArtifactMarks {
   tools?: string[];
   /** Предметы общего каталога skills — только для связанного корня (`undefined` — файловая семантика). */
   skills?: string[];
+  /**
+   * Предметы общего корня extensions — источник пикера «Инструменты» (только для связанного
+   * корня). `undefined` — корень не связан: пикер строится из каталога main-агента.
+   */
+  toolItems?: string[];
+  /** Предметы общего корня skills — источник пикера «Скиллы» (`undefined` — корень не связан). */
+  skillItems?: string[];
   /** Предметы общего каталога промптов (корень связан — непустой массив предметов). */
   prompts: string[];
   /** Предметы общего каталога тем (корень связан — непустой массив предметов). */
@@ -87,6 +95,12 @@ export interface CreateState {
   /** Предметы общего корня — источник пикера «Промпты»/«Темы». */
   promptItems: string[];
   themeItems: string[];
+  /**
+   * Предметы общего корня — источники пикеров «Инструменты»/«Скиллы».
+   * `undefined` — корень не связан: список из каталога main-агента (файловая семантика).
+   */
+  toolItems?: string[];
+  skillItems?: string[];
   /** Хотя бы одна связь хранилища оборвана — лечится `R` на окружении. */
   storeBroken: boolean;
   /** Хранилище в этой сессии формы переключали — каталог моделей при сохранении не перезаписываем. */
@@ -220,6 +234,8 @@ export function freshEdit(
     themes: marks ? [...marks.themes] : [],
     promptItems: marks ? [...marks.promptItems] : [],
     themeItems: marks ? [...marks.themeItems] : [],
+    toolItems: marks?.toolItems !== undefined ? [...marks.toolItems] : undefined,
+    skillItems: marks?.skillItems !== undefined ? [...marks.skillItems] : undefined,
     removing: null, installCatalog: [], installStatus: 'idle', installing: null, query: '',
     check: 'idle', latest: {},
     mcpAdd: null, envMcp, mcp: [], mcpOp: null, removingMcp: null, mcpCheck: 'idle', mcpLive: null,

@@ -845,3 +845,78 @@ test('freshEdit: не-связанные extensions/skills — файловое 
   assert.deepEqual(c.prompts, ['deploy.md'], 'отметки промптов сохранены');
   assert.deepEqual(c.promptItems, ['deploy.md']);
 });
+
+// --- пикеры «Инструменты»/«Скиллы»: связанные корни рисуют предметы общего корня ---
+
+const linkedToolMarks = {
+  ...linkedMarks,
+  toolItems: ['searxng-search.ts', 'pkg/foreign.ts'],
+  skillItems: ['own-skill', 'nested/inner'],
+};
+
+test('freshEdit: toolItems/skillItems связанных корней приходят из marks, без marks — undefined', () => {
+  const c = freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers, linkedToolMarks);
+  assert.deepEqual(c.toolItems, ['searxng-search.ts', 'pkg/foreign.ts']);
+  assert.deepEqual(c.skillItems, ['own-skill', 'nested/inner']);
+  const plain = freshEdit('dev', {}, catalog);
+  assert.equal(plain.toolItems, undefined, 'несвязанный корень — пикер из каталога main-агента');
+  assert.equal(plain.skillItems, undefined);
+});
+
+test('форма связанной: пикер инструментов рисует предметы общего корня — переключается предмет вне каталога', () => {
+  const s = {
+    ...initialState(catalog), sub: 'create' as const,
+    create: freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers,
+      { ...linkedToolMarks, tools: [], skills: [] }),
+  };
+  let t = toRow(s, ROW_TOOLS);
+  t = reducer(t, 'enter', rc([]));
+  assert.equal(t.create!.view, 'tools');
+  // Предмет общего корня «pkg/foreign.ts» в каталоге main-агента отсутствует — в пикере он виден.
+  t = reducer(t, 'down', rc([]));
+  assert.equal(t.create!.cursor, 1);
+  t = reducer(t, 'enter', rc([]));
+  assert.deepEqual(t.create!.tools, ['pkg/foreign.ts'], 'предмет вне каталога отмечается');
+  t = reducer(t, 'enter', rc([]));
+  assert.deepEqual(t.create!.tools, [], 'и снимается тем же списком');
+  t = reducer(t, 'esc', rc([]));
+  assert.equal(t.create!.view, 'form');
+  assert.equal(t.create!.cursor, ROW_TOOLS);
+});
+
+test('форма связанной: пикер скиллов рисует предметы общего корня (вложенный предмет включается)', () => {
+  const s = {
+    ...initialState(catalog), sub: 'create' as const,
+    create: freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers,
+      { ...linkedToolMarks, tools: [], skills: [] }),
+  };
+  let t = toRow(s, ROW_SKILLS);
+  t = reducer(t, 'enter', rc([]));
+  assert.equal(t.create!.view, 'skills');
+  t = reducer(t, 'down', rc([]));                                    // «nested/inner»
+  t = reducer(t, 'enter', rc([]));
+  assert.deepEqual(t.create!.skills, ['nested/inner'], 'путь предмета хранилища — как есть');
+});
+
+test('форма без marks: пикеры инструментов/скиллов по-прежнему из каталога main-агента', () => {
+  const cat: Catalog = {
+    ...catalog,
+    tools: [...catalog.tools, { name: 'other.ts', path: '/x/other.ts' }],
+    skills: [...catalog.skills, { name: 'second-skill', path: '/s/second' }],
+  };
+  const s = { ...initialState(cat), sub: 'create' as const, create: freshEdit('dev', {}, cat) };
+  let t = toRow(s, ROW_TOOLS);
+  t = reducer(t, 'enter', rc([]));
+  assert.equal(t.create!.view, 'tools');
+  t = reducer(t, 'enter', rc([]));
+  assert.deepEqual(t.create!.tools, ['searxng-search.ts']);
+  t = reducer(t, 'down', rc([]));
+  t = reducer(t, 'enter', rc([]));
+  assert.deepEqual(t.create!.tools, ['searxng-search.ts', 'other.ts'], 'список — каталог, а не общий корень');
+  t = reducer(t, 'esc', rc([]));
+  t = toRow(t, ROW_SKILLS);
+  t = reducer(t, 'enter', rc([]));
+  t = reducer(t, 'down', rc([]));
+  t = reducer(t, 'enter', rc([]));
+  assert.deepEqual(t.create!.skills, ['second-skill']);
+});
