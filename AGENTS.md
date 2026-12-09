@@ -880,7 +880,12 @@
   корнях файлы в общий каталог не пишутся, вместо этого `settings.<корень>` получает состав
   (`settingsListOf` — обычные `+path` вне хранилища + снятия непомянутых общих предметов),
   `writeResourceList` разделяет связанный и свой корень (связанный не пересоздаётся и не чистится,
-  снятие своего предмета не удаляет файл общего каталога), `CreateRequest.artifactMarks` — предзаполнение
+  снятие своего предмета не удаляет файл общего каталога); корни в состоянии `unreadable`/`broken`
+  (`EditOptions.unreadableRoots`/`brokenRoots` — `doSubmit` передаёт их из снимка `rootLinks`)
+  правка при «Сохранить» пропускает их ЦЕЛИКОМ: ни ресурс-синхронизации, ни перезаписи состава — запись
+  `settings.<root>` остаётся как есть («не linked» ≠ «корня нет»: `existsSync` сквозь висячую или
+  нечитаемую ссылку отвечает «нет», и `unset` стёр бы записи состава молча; `R` починит связь —
+  и запись снова будет валидна); `CreateRequest.artifactMarks` — предзаполнение
   состава из связи окружения (`freshEdit(..., marks)`, `buildCreateRequest`)
   `cloneEnvironment(root, srcPath, newName, existing, lang)` (копирование каталога
   окружения как есть через `copyRecursive`; при сбое неполная копия удаляется)
@@ -1101,6 +1106,9 @@
   `hooksExt` по переходу `confirm-orphans` → `removing-orphans` зовёт `doRemoveOrphans` — ровно
   один раз за подтверждение, а не на каждом репаке процесса),
   sync-копирование/удаление MCP (`copyMcpEntry`/`removeMcpEntry`),
+  `doSubmit` передаёт в `updateEnvironmentAt` `linkedRoots`/`unreadableRoots`/`brokenRoots` из снимка
+  `rootLinks` окружения (состояние корней на момент сохранения; «не linked» ≠ «корня нет» —
+  unreadable/broken-корни правка пропускает, см. секцию `src/create.ts`),
   `doSubmit`/`doRun` (create.js, launchPi) и `doDelete` — окружение переносится
   в корзину (`moveToTrash`), не `rm -rf`; `hooksTrash` по «удалить совсем» зовёт
   `pruneTrashSnapshots` (хроника снимков этого агента в `<store>` сегментом `minAt < at <= maxAt`
