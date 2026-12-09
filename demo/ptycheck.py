@@ -45,6 +45,12 @@
   «Реестр хранилища восстановлен», а кадр вкладки «Расширения» после TAB — без
   «не читается» и со строкой пакета из объявления (фаза `registry-repair`,
   `registry_repair_checks`);
+* `R` на строке окружения снимает и петлю ссылок реестра (ELOOP): `<store>/settings.json` —
+  петля из двух узлов (a→b→a) при связном хранилище, `stat` по цепи падает с ELOOP — тот же
+  класс dangling, что и висячая ссылка (`storeRegistryDanglingLink`: петля лечится снятием),
+  и та же починка `R` (`repairStoreRegistry`); маркеры и корпус проверок фазы те же, что у
+  `registry-repair` (фаза `registry-loop`, `registry_loop_checks`); root-гард не нужен —
+  ELOOP не зависит от прав (chmod в фикстуре нет);
 * `R` на строке окружения при chmod 000 на КАТАЛОГЕ хранилища говорит правду: связи целы,
   нечитаем лишь путь хранилища — рапорт «связь восстановлена» был бы ложным успехом,
   фаза ждёт статус «Хранилище не читается…» и проверяет, что `R` не тронул симлинки
@@ -823,6 +829,33 @@ def registry_repair_setup(fx: dict[str, Path]) -> None:
     truncate_pi_log(fx)
 
 
+def registry_loop_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой `registry-loop`: связанное хранилище + петля ссылок реестра.
+
+    Корень и объявления — как у `registry_repair_setup` (фаза зависит от «on», связи ЦЕЛЫ —
+    единственная починка `R` снова `repairStoreRegistry`). Отличие одно: реестр — петля
+    из двух узлов (`settings.json` → `loop-b` → `settings.json`), а не висячая ссылка:
+    `stat` по цепи падает с ELOOP, цель НЕ отсутствует (ENOENT дал бы тот же класс
+    dangling, но другой errno — фаза обязана проверять петлю, а не её более частный случай).
+    `repairStoreRegistry` петлю снимает unlink-ом (unlink по цепи не идёт). Журнал вызовов
+    `pi` обнуляется: починка — файловая операция, pi-команд быть не должно.
+    """
+
+    write_json(fx["env"] / "settings.json",
+               {"defaultProvider": "p1", "defaultModel": "m1", "packages": [ENV_PKG]})
+    agent_settings = read_json(fx["agent"] / "settings.json")
+    agent_settings["packages"] = [MAIN_PKG]
+    write_json(fx["agent"] / "settings.json", agent_settings)
+    reg = fx["store"] / "settings.json"
+    loopb = fx["store"] / "loop-b"
+    for path in (reg, loopb):
+        if path.is_symlink() or path.exists():
+            path.unlink()
+    reg.symlink_to("loop-b")
+    loopb.symlink_to("settings.json")
+    truncate_pi_log(fx)
+
+
 def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
     """Файловое состояние песочницы перед фазой (до запуска бинаря)."""
 
@@ -838,6 +871,8 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         enable_unreadable_setup(fx)
     elif name == "registry-repair":
         registry_repair_setup(fx)
+    elif name == "registry-loop":
+        registry_loop_setup(fx)
     elif name in ("store-unreadable", "store-unreadable-ext"):
         store_dir_setup_unreadable(fx)
     elif name in (HANGUP_DIR, SIGINT_DIR):
@@ -1565,22 +1600,28 @@ def repair_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
                f"R восстановил связь корня {name}: {env / name} → {link_target(env / name)}")
 
 
-def registry_repair_checks(checks: list[tuple[bool, str]], text: str,
-                           fx: dict[str, Path]) -> None:
-    """Итог фазы `registry-repair`: `R` снял висячую ссылку реестра, кадр и диск говорят правду.
+def _registry_repair_common(checks: list[tuple[bool, str]], text: str,
+                            fx: dict[str, Path], subject: str) -> None:
+    """Общий корпус фаз починки реестра (`registry-repair` / `registry-loop`): кадр
+    ПОСЛЕ починки и диск.
 
     Пара не декоративная: если `R` ничего не сделал, статус не появится, кадр вкладки
-    всё ещё говорит «не читается» и советует `R`, а на диске висит висячая ссылка без
-    дописанных объявлений; если `R` дорапортовал бы и починку связей — они целы
-    (setup вешает ссылку только на реестр), и «рапортим только починенное»
-    (`src/run.ts`) нарушено. Диск: реестр — обычный файл с дописанными объявлениями
-    (`mergeStoreRegistry` — те же источники, что при первом включении), связи пакетных
-    корней не тронуты, а починка — файловая операция (ноль pi-команд).
+    всё ещё говорит «не читается» и советует `R`, а на диске висит то самое состояние
+    (висячая ссылка или петля) без дописанных объявлений; если `R` дорапортовал бы
+    и починку связей — они целы (setup вешает состояние только на реестр), и
+    «рапортим только починенное» (`src/run.ts`) нарушено. Диск: реестр — обычный файл
+    с дописанными объявлениями (`mergeStoreRegistry` — те же источники, что при первом
+    включении), связи пакетных корней не тронуты, а починка — файловая операция
+    (ноль pi-команд).
+
+    `subject` — что именно снял `R`: подписи проверок обязаны называть состояние своей
+    фазы (починка одна — `repairStoreRegistry`, но состояния dangling разные: ENOENT
+    и ELOOP).
     """
 
     pairs: list[tuple[str, bool, str]] = [
         (M_REGISTRY_RESTORED, True,
-         "R починил висячую ссылку реестра: статус «Реестр хранилища восстановлен»"),
+         f"R починил {subject}: статус «Реестр хранилища восстановлен»"),
         (M_PKG_ROW, True, "кадр вкладки после TAB: строка пакета из объявления «demo-pkg  1 окр.»"),
         (M_REGISTRY_BROKEN, False, "после починки: «Реестр хранилища не читается» отсутствует"),
         (M_REPAIR_HINT, False, "после починки: подсказка про R отсутствует (состояние больше не битое)"),
@@ -1594,7 +1635,7 @@ def registry_repair_checks(checks: list[tuple[bool, str]], text: str,
                   (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
     reg = fx["store"] / "settings.json"
     expect(checks, reg.is_file() and not reg.is_symlink(),
-           f"R снял ссылку: реестр — обычный файл ({link_target(reg)})")
+           f"R снял {subject}: реестр — обычный файл ({link_target(reg)})")
     declared = read_json(reg).get("packages")
     expect(checks, isinstance(declared, list) and ENV_PKG in declared and MAIN_PKG in declared,
            f"реестр дописан объявлениями связанных агентов: {declared}")
@@ -1604,6 +1645,27 @@ def registry_repair_checks(checks: list[tuple[bool, str]], text: str,
                f"R не тронул связь корня {name}: {path} → {link_target(path)}")
     ops = _pi_ops(read_pi_log(fx))
     expect(checks, ops == [], f"починка — файловая операция: pi-команд не было: {ops}")
+
+
+def registry_repair_checks(checks: list[tuple[bool, str]], text: str,
+                           fx: dict[str, Path]) -> None:
+    """Итог фазы `registry-repair`: `R` снял висячую ссылку реестра, кадр и диск говорят правду."""
+
+    _registry_repair_common(checks, text, fx, "висячую ссылку реестра")
+
+
+def registry_loop_checks(checks: list[tuple[bool, str]], text: str,
+                         fx: dict[str, Path]) -> None:
+    """Итог фазы `registry-loop`: `R` снял петлю ссылок реестра (ELOOP), кадр и диск говорят правду.
+
+    Отрицательная сторона — setup `registry_loop_setup` (петля a→b→a при ЦЕЛЫХ связях):
+    мутация ELOOP-ветки `storeRegistryDanglingLink` («петля — не dangling») оставляла бы
+    петлю на диске без статуса и без дописанных объявлений — обе половины ловят это.
+    Корпус проверок общий с `registry-repair` (починка одна — `repairStoreRegistry`),
+    подписи называют состояние этой фазы.
+    """
+
+    _registry_repair_common(checks, text, fx, "петлю ссылок реестра (ELOOP)")
 
 
 def store_unreadable_checks(checks: list[tuple[bool, str]], text: str,
@@ -2369,6 +2431,8 @@ PHASES = (
      (M_REGISTRY_BROKEN, M_CORRUPT_REASON, M_MANUAL_HINT)),
     ("registry-repair", "R чинит висячую ссылку реестра",
      (M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW)),
+    ("registry-loop", "R снимает петлю ссылок реестра (ELOOP)",
+     (M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW)),
     ("store-unreadable", "хранилище без прав (R)", (M_STORE_UNREADABLE,)),
     ("store-unreadable-ext", "хранилище без прав (вкладка «Расширения»)",
      (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
@@ -2428,6 +2492,7 @@ PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "registry-unreadable": ("on",),
     "registry-corrupt": ("on",),
     "registry-repair": ("on",),
+    "registry-loop": ("on",),
     "store-unreadable": ("on",),
     "store-unreadable-ext": ("on",),
     "page": ("off",),
@@ -2473,6 +2538,10 @@ def steps_of(name: str, fx: dict[str, Path] | None = None) -> list[Step]:
     if name == "repair":
         return steps_repair()
     if name == "registry-repair":
+        return steps_registry_repair()
+    if name == "registry-loop":
+        # Путь идентичен `registry-repair` (↓ + R, статус, TAB): состояние другое —
+        # петля ссылок вместо висячей (setup `registry_loop_setup`), а не клавиши.
         return steps_registry_repair()
     if name == "conflict":
         return steps_conflict()
@@ -2655,6 +2724,12 @@ def main(argv: Sequence[str]) -> int:
             # не PHASE_SETUPS): хук проверяет кадр ПОСЛЕ починки и диск (реестр — обычный
             # файл с дописанными объявлениями, связи целы, pi-команд нет).
             registry_repair_checks(checks, text, fx)
+        elif name == "registry-loop":
+            # Setup фазы — петля ссылок реестра (ELOOP) при ЦЕЛЫХ связях
+            # (registry_loop_setup, не PHASE_SETUPS): хук проверяет кадр ПОСЛЕ починки
+            # и диск (петля снята — реестр обычный файл с объявлениями, связи целы,
+            # pi-команд нет; root-гард не нужен — ELOOP не зависит от прав).
+            registry_loop_checks(checks, text, fx)
         elif name == "conflict":
             conflict_checks(checks, fx, read_pi_log(fx))
         elif name == "gap":
