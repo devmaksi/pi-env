@@ -36,6 +36,10 @@
 * `R` на строке окружения чинит оборванные связи: между фазами симлинки `models.json` и
   всех семи корней становятся висячими, клавиша обязана восстановить их и сказать об этом
   (фаза `repair`, `repair_checks`);
+* `R` на строке окружения при chmod 000 на КАТАЛОГЕ хранилища говорит правду: связи целы,
+  нечитаем лишь путь хранилища — рапорт «связь восстановлена» был бы ложным успехом,
+  фаза ждёт статус «Хранилище не читается…» и проверяет, что `R` не тронул симлинки
+  (фаза `store-unreadable`, `store_unreadable_checks`);
 * `S` во вкладке «Расширения» приводит хранилище к объявлениям: конфликт источников
   (суб-экран выбора победителя с подтверждением и предпросмотром жертв) и разрыв реестра
   (`view gap`) — `pi remove` проигравшего и `pi install` победителя в `<store>` с
@@ -179,6 +183,14 @@ M_REGISTRY_PATH = "Реестр: "  # префикс ext.store.registry-broken.p
 # Фаза `repair`: статус починки связей (начало status.store-repaired — полный текст с
 # «(модели, пакеты и артефакты)» в футер влезает, но префикс не зависит от его длины).
 M_STORE_REPAIRED = "Связь с хранилищем восстановлена"
+# Фаза `store-unreadable` (карточка «PTY-фаза «хранилище без прав»»): chmod 000 на КАТАЛОГЕ
+# <store> — путь не читается (EACCES при обходе), связи целы (`unreadable` в `linkStateTo`):
+# `R` обязан сказать status.store-unreadable, рапорт починки (M_STORE_REPAIRED) — ложный
+# успех. Строки инфо-панели — из того же снимка: envs.problem.models-unreadable и начало
+# envs.problem.store-unreadable («{v}» — список корней, строка длинная и режется колонкой).
+M_STORE_UNREADABLE = "Хранилище не читается"  # начало status.store-unreadable
+M_MODELS_UNREADABLE = "каталог моделей не читается"  # envs.problem.models-unreadable
+M_NO_ACCESS_STORE = "нет прав на хранилище"  # начало envs.problem.store-unreadable
 # Фазы `conflict`/`gap`: кадры суб-экранов выбора и приведения (ext.conflict.*, busy.resolving,
 # ext.gap.*, статусы status.conflict-resolved / status.registry-repaired — по префиксу).
 # Предпросмотр жертв (in-store / will-remove / will-install) — обязанность разрушительной
@@ -472,6 +484,15 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     снимок внутри хранилища.
     """
 
+    # Прежний (в т.ч. сорванный) прогон мог оставить хранилище без прав (фаза
+    # `store-unreadable`): rmtree с ignore_errors молча проскочил бы такой каталог, и
+    # старое содержимое хранилища испортило бы новую фикстуру — режим возвращаем до сноса.
+    leftover_store = sandbox / "root" / ".store"
+    try:
+        if leftover_store.is_dir() and not leftover_store.is_symlink():
+            leftover_store.chmod(0o755)
+    except OSError:
+        pass
     shutil.rmtree(sandbox, ignore_errors=True)
     root = sandbox / "root"
     agent = sandbox / "agent"
@@ -636,6 +657,8 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         conflict_setup(fx)
     elif name == "gap":
         gap_setup(fx)
+    elif name == "store-unreadable":
+        store_dir_setup_unreadable(fx)
     elif name in (HANGUP_DIR, SIGINT_DIR):
         mutate_setup(fx, name)
     else:
@@ -682,10 +705,27 @@ def apply_registry_state(fx: dict[str, Path], kind: str) -> None:
         raise ValueError(f"неизвестное состояние реестра: {kind}")
 
 
+def store_dir_setup_unreadable(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой `store-unreadable`: каталог хранилища без прав (chmod 000).
+
+    В отличие от `registry-unreadable` (права на САМОМ файле реестра) здесь закрыт путь:
+    обход дерева падает в EACCES (`isNoAccess` в `src/store.ts`), поэтому связи корней и
+    models.json читаются как `unreadable` — цель симлинка цела, а stat на последнем
+    компоненте прав на цель не требует. `R` обязан сообщить status.store-unreadable и не
+    имеет права пересоздавать связи: пересоздание на нечитаемом пути вернуло бы им
+    видимость «прочитано» ложным рапортом починки. Режим возвращает cleanup
+    (`restore_registry_mode`) после фазы. Фаза требует включённого хранилища (зависимость
+    `on` создаёт каталог; mkdir здесь — защита от запуска без зависимости).
+    """
+
+    fx["store"].mkdir(parents=True, exist_ok=True)
+    fx["store"].chmod(0o000)
+
+
 # Фазы, которые под root вакуумны или ложны: root не слушает права, поэтому chmod 000 не
 # создаёт нечитаемого состояния — фаза упала бы на далёком маркере вместо чистого пропуска.
 # Прогон обычно не под root (раннеры CI — не root), но фикстура обязана быть защищена.
-ROOT_SENSITIVE_PHASES = ("registry-unreadable",)
+ROOT_SENSITIVE_PHASES = ("registry-unreadable", "store-unreadable")
 
 
 def current_euid() -> int | None:
@@ -706,13 +746,24 @@ def phase_skip_reason(name: str, euid: int | None = None) -> str | None:
 
 
 def restore_registry_mode(fx: dict[str, Path], name: str) -> None:
-    """Cleanup фазы реестра без прав: вернуть режим файлу реестра.
+    """Cleanup фаз без прав: вернуть режим файлу реестра или каталогу хранилища.
 
     chmod 000 ставит setup фазы; если прогон оборвался (таймаут) или фаза была последней
-    в поднаборе (--only), файл остался бы без прав — следующий setup и разборка песочницы
-    спотыкались бы о них (полный прогон песочницу пересоздаёт, а --keep и постмортем — нет).
+    в поднаборе (--only), файл/каталог остался бы без прав — следующий setup и разборка
+    песочницы спотыкались бы о них (полный прогон песочницу пересоздаёт, а --keep и
+    постмортем — нет). Фаза `store-unreadable` закрывает не файл, а каталог хранилища:
+    без возврата режима `shutil.rmtree` в `make_fixture` (ignore_errors) молча оставил
+    бы старое хранилище.
     """
 
+    if name == "store-unreadable":
+        store = fx["store"]
+        try:
+            if store.is_dir() and not store.is_symlink():
+                store.chmod(0o755)
+        except OSError:
+            pass
+        return
     if PHASE_SETUPS.get(name) != "unreadable":
         return
     reg = fx["store"] / "settings.json"
@@ -857,6 +908,28 @@ def steps_repair() -> list[Step]:
         Step(keys=(DOWN,), wait_for=None, per_key=0.08, after=0.3),
         Step(keys=("R",), wait_for=None, per_key=0.0, after=0.5),
         Step(keys=(), wait_for=M_STORE_REPAIRED, per_key=0.0, after=0.4),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
+def steps_store_unreadable() -> list[Step]:
+    """Фаза `store-unreadable`: `R` на строке окружения при chmod 000 на каталоге <store>.
+
+    Как у `repair` — `R` на строку окружения, но setup другой: там связи оборваны
+    (`break_links`) и `R` их чинит (статус store-repaired), здесь связи ЦЕЛЫ и нечитаем
+    лишь путь хранилища — `R` обязан сказать status.store-unreadable, рапорт починки
+    был бы ложным успехом. Гейты — следующим шагом без клавиш: `wait_for` шага читается
+    ДО его клавиш, поэтому маркер панели ждёт шаг после «↓» (курсор уже на окружении),
+    а статус — шаг после «R» (кадр появляется после нажатия).
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(DOWN,), wait_for=None, per_key=0.08, after=0.4),
+        Step(keys=(), wait_for=M_MODELS_UNREADABLE, per_key=0.0, after=0.4),
+        Step(keys=("R",), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_STORE_UNREADABLE, per_key=0.0, after=0.4),
         Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
         Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
     ]
@@ -1214,6 +1287,48 @@ def repair_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
                and (store / name).is_dir() and not (store / name).is_symlink()
                and (store / name).resolve() == (env / name).resolve(),
                f"R восстановил связь корня {name}: {env / name} → {link_target(env / name)}")
+
+
+def store_unreadable_checks(checks: list[tuple[bool, str]], text: str,
+                            fx: dict[str, Path]) -> None:
+    """Кадр и диск фазы `store-unreadable`: состояние видно до R, `R` говорит правду,
+    связи целы, cleanup вернул режим.
+
+    Отрицательная половина не декоративная: мутация, читающая нечитаемый путь как
+    `broken` (или позволяющая `R` пересоздать связи), рапортует ложный успех — статус
+    store-repaired и подменённые симлинки, — и обе половины ловят это здесь. Гейт
+    статуса в потоке (`M_STORE_UNREADABLE`, игла фазы) и эти проверки ловят разные
+    половины дефекта. Диск-проверки идут после cleanup: состояние симлинков от режима
+    не зависит, а проверка режима фиксирует, что cleanup в живом прогоне отработал.
+    """
+
+    pairs: list[tuple[str, bool, str]] = [
+        (M_STORE_UNREADABLE, True, "R на нечитаемом пути: статус «Хранилище не читается…»"),
+        (M_STORE_REPAIRED, False, "R не рапортует починку: «Связь с хранилищем восстановлена» отсутствует"),
+        (M_MODELS_UNREADABLE, True, "инфо-панель: «каталог моделей не читается»"),
+        (M_NO_ACCESS_STORE, True, "инфо-панель: «нет прав на хранилище: …»"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
+    store, env = fx["store"], fx["env"]
+    expect(checks, (env / "models.json").is_symlink()
+           and os.readlink(env / "models.json") == str(store / "models" / "models.json"),
+           f"R не тронул связь models.json: {env / 'models.json'} → {link_target(env / 'models.json')}")
+    for name in ALL_ROOTS:
+        expect(checks, (env / name).is_symlink() and os.readlink(env / name) == str(store / name),
+               f"R не тронул связь корня {name}: {env / name} → {link_target(env / name)}")
+    # Режим каталога проверяется через доступ: stat на `<store>/npm` при chmod 000 на
+    # <store> бросает PermissionError (pathlib не гасит EACCES), и это как раз состояние
+    # «cleanup не отработал» — оно обязано уронить проверку, а не прогон.
+    try:
+        store_readable = (store / "npm").is_dir()
+    except OSError:
+        store_readable = False
+    expect(checks, store_readable,
+           "cleanup вернул режим каталогу хранилища (следующая фаза его читает)")
 
 
 def _pi_ops(invocations: list[tuple[str, list[str]]]) -> list[tuple[str, str, str]]:
@@ -1774,6 +1889,7 @@ PHASES = (
     ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
     ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
     ("registry-unreadable", "нечитаемый реестр: нет прав", (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
+    ("store-unreadable", "хранилище без прав (R)", (M_STORE_UNREADABLE,)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
@@ -1805,9 +1921,9 @@ REGISTRY_MARKERS = {
 }
 
 # Зависимости фаз: песочница общая, фаза стартует с состояния, которое создаёт зависимая.
-# repair/conflict/gap/off/registry-* требуют включённого хранилища (фаза «on»): без ссылок
-# на общие корни кадр реестра и проверки конфликта/разрыва вакуумны или падают на далёкой
-# проверке; «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
+# repair/conflict/gap/off/registry-*/store-unreadable требуют включённого хранилища
+# (фаза «on»): без ссылок на общие корни кадр реестра, проверки конфликта/разрыва и
+# состояние «путь не читается» вакуумны или падают на далёкой проверке; «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
 # (окружение со своими копиями, основной агент в хранилище). Фазы с собственными корнями
 # (page_root/pgsub_root) и раскладочная «narrow» ни от чего не зависят.
 PHASE_DEPS: dict[str, tuple[str, ...]] = {
@@ -1820,6 +1936,7 @@ PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "registry-dangling-gone": ("on",),
     "registry-dir": ("on",),
     "registry-unreadable": ("on",),
+    "store-unreadable": ("on",),
     "page": ("off",),
 }
 
@@ -1872,6 +1989,8 @@ def steps_of(name: str) -> list[Step]:
         return steps_pgsub()
     if name == "pgform":
         return steps_pgform()
+    if name == "store-unreadable":
+        return steps_store_unreadable()
     return steps_registry(REGISTRY_MARKERS[name])
 
 
@@ -1923,7 +2042,10 @@ def main(argv: Sequence[str]) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    sandbox = Path(args.sandbox)
+    # resolve — защита от относительного --sandbox: --root уходит в бинарь как есть, и
+    # относительный корень заставляет pi-env ставить симлинки с относительной целью —
+    # они висячие (цель резолвится от каталога ссылки, а не от CWD прогона).
+    sandbox = Path(args.sandbox).resolve()
     (REPO / "demo" / "out").mkdir(parents=True, exist_ok=True)
     if args.keep:
         sandbox.mkdir(parents=True, exist_ok=True)
@@ -2027,6 +2149,8 @@ def main(argv: Sequence[str]) -> int:
             sub_page_checks(checks, text)
         elif name == "pgform":
             form_page_checks(checks, text)
+        elif name == "store-unreadable":
+            store_unreadable_checks(checks, text, fx)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
             # файл, хук проверяет кадр этого же состояния)

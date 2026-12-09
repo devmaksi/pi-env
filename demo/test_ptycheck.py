@@ -9,7 +9,9 @@
 (chmod 000 — подсказка про восстановление доступа, root-гард фазы и cleanup режима),
 обвязка фаз и файловые состояния `apply_registry_state`), непустоту фаз `repair`/`conflict`/`gap` (каждая связь
 после `R`, объявления и порядок `pi remove`/`pi install` после `S`, отрицательная
-проверка каталога команд) и узкого кадра (короткий таб-бар и футер, отсутствие правой
+проверка каталога команд), не-вакуумность фазы `store-unreadable` (chmod 000 на
+каталоге `<store>`: `R` сообщает status.store-unreadable и не пересоздаёт связи,
+cleanup возвращает режим, root-гард фазы) и узкого кадра (короткий таб-бар и футер, отсутствие правой
 колонки, каждая мутация роняет свой check), не выходить зелёным при списке проверок ниже порога
 `MIN_CHECKS` (порог непустоты прогона), не быть вакуумным passing-тесту группы проверок
 (каждая группа хуков держит свой счётчик `*_CHECKS`: хук, ставший no-op, роняет свой тест,
@@ -51,12 +53,13 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            M_FT01, M_FT11, M_FT21, M_FT30, M_FTUP, M_GAP_BUSY,
                            M_GAP_CONFIRM, M_GAP_DECLARED, M_GAP_DONE, M_GAP_TITLE,
                            M_GAP_WILL_INSTALL, M_GAP_WILL_REMOVE, M_HOME_SPLIT, M_INSTALL_BTN,
-                           M_INSTALL_HINT, M_LEFT_MID, M_LIST, M_MANUAL_HINT, M_MCP, M_NAME_INVALID, M_NARROW_ABOUT, M_NARROW_ENVS,
-                           M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_SETTINGS, M_NO_INFO_PATH,
+                           M_INSTALL_HINT, M_LEFT_MID, M_LIST, M_MANUAL_HINT, M_MCP, M_MODELS_UNREADABLE, M_NAME_INVALID, M_NARROW_ABOUT, M_NARROW_ENVS,
+                           M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_SETTINGS, M_NO_ACCESS_STORE, M_NO_INFO_PATH,
                            M_NO_SPACE_HINT, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2,
                            M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_SETTINGS,
                            M_SP1, M_SP2, M_SP3, M_SPUP, M_STORE_CONFIRM, M_STORE_LINKED,
                            M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_STORE_REPAIRED,
+                           M_STORE_UNREADABLE,
                            M_T01, M_TRASH, M_TYPE_ABC, M_UNREADABLE_HINT, NARROW_COLS,
                            NARROW_MIN_CUPS,
                            NARROW_ROWS, PAGE_ENVS, PGSUB_ENVS, PGSUB_TRASH, PHASES, PHASE_DEPS,
@@ -75,7 +78,8 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            steps_conflict, steps_gap,
                            steps_narrow, steps_of, steps_on, steps_page, steps_pgform,
                            steps_pgsub,
-                           steps_repair, store_linked_checks, store_off_checks, stream_checks,
+                           steps_repair, steps_store_unreadable, store_linked_checks, store_off_checks,
+                           store_unreadable_checks, stream_checks,
                            sub_page_checks, tab_checks, too_few_checks, write_json, child_env)
 
 COLS, ROWS = 100, 32
@@ -97,6 +101,7 @@ OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых 
 REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5, "unreadable": 6}
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
+STORE_UNREADABLE_CHECKS = 13  # store_unreadable_checks: 4 пары кадра + models.json + 7 корней + режим cleanup
 CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
 GAP_CHECKS = 5      # gap_checks: реестр + объявления не перезаписаны + порядок + каталог
 NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
@@ -525,6 +530,131 @@ class RepairChecksTest(unittest.TestCase):
         down_step = next(s for s in steps if DOWN in s.keys)
         self.assertLess(steps.index(down_step), steps.index(r_step),
                         "курсор обязан встать на окружение до R")
+
+
+class StoreUnreadableChecksTest(unittest.TestCase):
+    """Фаза `store-unreadable` не вакуумна: ложный рапорт починки (R), подменённые связи
+    и незакрытый cleanup обязаны ронять проверки, целое состояние — проходить."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)
+        return fx
+
+    def healthy_text(self) -> str:
+        return fake_stream(markers=(M_STORE_UNREADABLE, M_MODELS_UNREADABLE, M_NO_ACCESS_STORE))
+
+    def check(self, fx: dict[str, Path], text: str) -> list[tuple[bool, str]]:
+        checks: list[tuple[bool, str]] = []
+        store_unreadable_checks(checks, text, fx)
+        return checks
+
+    def test_healthy_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), STORE_UNREADABLE_CHECKS)
+
+    def test_repaired_report_fails(self):
+        # мутация: R рапортует починку вместо нечитаемости (ложный успех: пересоздание
+        # связей на нечитаемом пути вернуло бы им видимость «прочитано») — статус и
+        # негативная половина падают
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_STORE_REPAIRED, M_MODELS_UNREADABLE,
+                                                         M_NO_ACCESS_STORE)))
+            self.assertEqual(len(failures(checks)), 2)
+            self.assertIn(M_STORE_UNREADABLE, failures(checks)[0])
+            self.assertIn(M_STORE_REPAIRED, failures(checks)[1])
+
+    def test_status_missing_fails_own_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_MODELS_UNREADABLE, M_NO_ACCESS_STORE)))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn(M_STORE_UNREADABLE, failures(checks)[0])
+
+    def test_panel_lines_missing_fail(self):
+        # состояние обязано быть видно до R: строки панели — из того же снимка, мутация,
+        # читающая нечитаемый путь как `broken`, лишила бы их (и R ушёл бы чинить)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_STORE_UNREADABLE,)))
+            self.assertEqual(len(failures(checks)), 2)
+
+    def test_replaced_links_fail_disk_checks(self):
+        # мутация: R пересоздал связи вместо рапорта о состоянии — у окружения свои
+        # файлы/каталоги вместо симлинков: все 8 проверок связей падают
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            env = fx["env"]
+            (env / "models.json").unlink()
+            (env / "models.json").write_text('{"providers": {}}', encoding="utf-8")
+            for name in ALL_ROOTS:
+                (env / name).unlink()
+                (env / name).mkdir()
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(len(failures(checks)), 8)
+
+    def test_store_left_unreadable_fails_cleanup_check(self):
+        # cleanup не отработал: каталог оставлен без прав — следующая фаза и разборка
+        # спотыкались бы о него
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            fx["store"].chmod(0o000)
+            try:
+                checks = self.check(fx, self.healthy_text())
+                self.assertEqual(len(failures(checks)), 1)
+                self.assertIn("cleanup", failures(checks)[0])
+            finally:
+                fx["store"].chmod(0o755)
+
+    def test_setup_chmods_store_dir_and_cleanup_restores(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            store = fx["store"]
+            apply_phase_setup(fx, "store-unreadable")
+            self.assertEqual(store.stat().st_mode & 0o777, 0)
+            restore_registry_mode(fx, "store-unreadable")
+            self.assertEqual(store.stat().st_mode & 0o777, 0o755)
+            # фаза без этого setup режим каталога не трогает
+            restore_registry_mode(fx, "on")
+            self.assertEqual(store.stat().st_mode & 0o777, 0o755)
+
+    def test_root_guard_skips_store_unreadable_under_root(self):
+        # root не слушает права: chmod 000 на каталоге не создаёт нечитаемого состояния —
+        # фаза под root обязана пропускаться
+        self.assertIsNotNone(phase_skip_reason("store-unreadable", euid=0))
+        self.assertIsNone(phase_skip_reason("store-unreadable", euid=1000))
+        self.assertIn("store-unreadable", ROOT_SENSITIVE_PHASES)
+
+    def test_steps_gate_panel_then_status(self):
+        # без клавиш и гейтов фаза была бы вакуумной: «↓» ставит курсор на окружение
+        # (панель показывает состояние), статус говорит R после нажатия
+        steps = steps_store_unreadable()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_MODELS_UNREADABLE, None, M_STORE_UNREADABLE,
+                          None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertIn("R", keys)
+        self.assertIn(DOWN, keys)
+        down_step = next(s for s in steps if DOWN in s.keys)
+        r_step = next(s for s in steps if "R" in s.keys)
+        self.assertLess(steps.index(down_step), steps.index(r_step),
+                        "курсор обязан встать на окружение до R")
+
+    def test_phase_wired(self):
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("store-unreadable", names)
+        self.assertLess(names.index("registry-unreadable"), names.index("store-unreadable"))
+        self.assertLess(names.index("store-unreadable"), names.index("off"))
+        self.assertEqual(PHASE_DEPS["store-unreadable"], ("on",))
+        needles = next(ns for name, _, ns in PHASES if name == "store-unreadable")
+        self.assertIn(M_STORE_UNREADABLE, needles)
+        steps = steps_of("store-unreadable")
+        self.assertEqual(steps[2].wait_for, M_MODELS_UNREADABLE)
+        self.assertEqual(steps[4].wait_for, M_STORE_UNREADABLE)
 
 
 class ConflictChecksTest(unittest.TestCase):
@@ -1698,7 +1828,7 @@ class RegistryChecksTest(unittest.TestCase):
         # → «пагинация» → «узкий кадр». Иглы каждой новой фазы — её ключевые маркеры.
         names = [name for name, _, _ in PHASES]
         order = ("on", "repair", "conflict", "gap", "registry-empty", "registry-dir",
-                 "registry-unreadable", "off", "page", "narrow")
+                 "registry-unreadable", "store-unreadable", "off", "page", "narrow")
         for a, b in zip(order, order[1:]):
             self.assertLess(names.index(a), names.index(b), f"{a} обязана идти раньше {b}")
         needles = {name: ns for name, _, ns in PHASES}
@@ -1709,6 +1839,7 @@ class RegistryChecksTest(unittest.TestCase):
             self.assertIn(marker, needles["gap"])
         self.assertIn(M_LIST, needles["narrow"])
         self.assertIn(M_UNREADABLE_HINT, needles["registry-unreadable"])
+        self.assertIn(M_STORE_UNREADABLE, needles["store-unreadable"])
 
     def test_phase_setup_dispatch(self):
         # apply_phase_setup обязан ставить файловое состояние каждой новой фазы:
@@ -1772,6 +1903,12 @@ class MarkerLocaleTest(unittest.TestCase):
         # маркеры фаз «починка связи» и «S» — тоже из словаря (статусы — по префиксу:
         # полный текст в футер влезает, но маркер не обязан нести его всю длину)
         self.assertTrue(ru["status.store-repaired"].startswith(M_STORE_REPAIRED))
+        # фаза «хранилище без прав»: статус и строки инфо-панели — тоже из словаря
+        # (по префиксу: строка со списком корней длинная и режется колонкой, а полный
+        # текст статуса в футер не влезает)
+        self.assertTrue(ru["status.store-unreadable"].startswith(M_STORE_UNREADABLE))
+        self.assertEqual(M_MODELS_UNREADABLE, ru["envs.problem.models-unreadable"])
+        self.assertTrue(ru["envs.problem.store-unreadable"].startswith(M_NO_ACCESS_STORE))
         self.assertEqual(M_CONFLICT_TITLE, ru["ext.conflict.title"].replace("{name}", PI_UNPINNED))
         self.assertEqual(M_CONFLICT_IN_STORE, ru["ext.conflict.in-store"].replace("{v}", MAIN_PKG))
         self.assertEqual(M_CONFLICT_WILL_REMOVE,
@@ -1833,6 +1970,7 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_INSTALL_HINT, M_MANUAL_HINT, M_UNREADABLE_HINT, M_STORE_NOT_CONNECTED,
                    M_REGISTRY_PATH,
                    M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2, M_STORE_REPAIRED,
+                   M_STORE_UNREADABLE, M_MODELS_UNREADABLE, M_NO_ACCESS_STORE,
                    M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
                    M_CONFLICT_WILL_INSTALL, M_CONFLICT_CONFIRM, M_CONFLICT_BUSY,
                    M_CONFLICT_DONE, M_GAP_TITLE, M_GAP_DECLARED, M_GAP_CONFIRM,
@@ -1887,7 +2025,8 @@ class ThresholdTest(unittest.TestCase):
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
                    "page_checks", "sub_page_checks", "form_page_checks",
                    "store_linked_checks", "store_off_checks",
-                   "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
+                   "registry_frame_checks", "repair_checks", "store_unreadable_checks",
+                   "conflict_checks", "gap_checks",
                    "narrow_layout_checks", "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
@@ -1934,6 +2073,12 @@ class ThresholdTest(unittest.TestCase):
             stream_checks(checks, fake_stream(markers=(M_STORE_REPAIRED,)), COLS, ROWS,
                           needles["repair"])
             repair_checks(checks, fx)
+            # фаза «хранилище без прав»: состояние видно до R (панель), честный рапорт,
+            # связи целы, режим cleanup (фикстура в состоянии link_store — как после «on»)
+            unreadable_text = fake_stream(markers=(M_STORE_UNREADABLE, M_MODELS_UNREADABLE,
+                                                   M_NO_ACCESS_STORE))
+            stream_checks(checks, unreadable_text, COLS, ROWS, needles["store-unreadable"])
+            store_unreadable_checks(checks, unreadable_text, fx)
             # фаза «конфликт»: setup + итог работы подставки pi + журнал вызовов
             conflict_setup(fx)
             write_json(fx["env"] / "settings.json",
