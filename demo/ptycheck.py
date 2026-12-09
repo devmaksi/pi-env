@@ -8,6 +8,9 @@
   полной перерисовки каждого кадра;
 * клавиши работают — TAB по вкладкам, ↓+Enter в суб-экран «Корзина», Esc назад,
   печатные клавиши не-ASCII доходят до текстового поля и попадают в кадр;
+* именованные клавиши привязки (карточка «Привязать delete/home/end/pageup/pagedown в
+  текстовых полях») меняют значение в настоящем TUI: Home/End двигают каретку, Delete
+  стирает символ после неё — позитивная сторона, `caret_checks` (отрицательная — `csi_checks`);
 * текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
   строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
@@ -70,7 +73,21 @@ M_NAME_INVALID = "Имя: только латинские буквы, цифры
 # (ASCII 0x21..0x7e) эти клавиши исчезали молча: имя осталось бы «e0-copy», Enter
 # скопировал бы окружение, и ни `M_CLONE_NAME`, ни `M_NAME_INVALID` в потоке не появились бы.
 TYPED = "хплохо"
-M_CLONE_NAME = f"{ENV_NAME}-copy{TYPED}"  # кадр: напечатанное имя целиком в левой колонке
+COPY_BASE = f"{ENV_NAME}-copy"  # имя копии по умолчанию: `clone.name-default` с подставленным именем
+M_CLONE_NAME = f"{COPY_BASE}{TYPED}"  # кадр: напечатанное имя целиком в левой колонке
+# Позитивная сторона привязки именованных клавиш (карточка «Привязать delete/home/end…»):
+# строка имени рисуется глифом каретки `▌` на месте каретки (`sections.ts`), поэтому маркер —
+# непрерывный участок строки: в нём видно и значение, и положение каретки на момент репака.
+# Вторая сессия «Клонирования» набирает в поле: Home+X, End, «abc», ←, Delete, End+z.
+CARET = "▌"
+M_HOME_SPLIT = f"X{CARET}{COPY_BASE}"   # X напечатан в НАЧАЛЕ имени (Home двигает каретку)
+M_END_CONTIG = f"X{COPY_BASE}{CARET}"   # End вернул каретку в конец: имя непрерывно
+M_TYPE_ABC = f"{COPY_BASE}abc{CARET}"   # «abc» набраны в конец имени
+M_LEFT_MID = f"{COPY_BASE}ab{CARET}c"   # ← поставил каретку между «b» и «c»
+# Итог «abc»+←+Delete при верном Delete (стёр символ ПОСЛЕ каретки — «c»): имя «…copyab»,
+# набранный затем «z» даёт этот непрерывный участок. Мутации дают другие строки: привязка
+# Delete снята — «…copyabcz» («z» встаёт за «c» конца «…abc»), Delete==Backspace — «…copyacz».
+M_DELETE_Z = f"{COPY_BASE}abz"
 
 # CSI-клавиши, которые рассыпались на печатные символы (карточка про escape-последовательности):
 # `Delete` → `~`, `Shift+Right` → `;`, `5`, `C`, `PageUp` → `~`. В поле имени копии это мусор,
@@ -78,6 +95,11 @@ M_CLONE_NAME = f"{ENV_NAME}-copy{TYPED}"  # кадр: напечатанное �
 CSI_DELETE = "\x1b[3~"
 CSI_SHIFT_RIGHT = "\x1b[1;5C"
 CSI_PAGE_UP = "\x1b[5~"
+# Те же семейства последовательностей — но позитивно (карточка «Привязать delete/home/end…»):
+# Home/End/← обязаны двигать каретку поля имени копии, а не становиться мусором.
+CSI_HOME = "\x1b[1~"
+CSI_END = "\x1b[4~"
+CSI_LEFT = "\x1b[D"
 # Хвост Delete, разрезанный на границе ESC: `ESC` — отдельная запись stdin, а `[3~` приходит
 # следующим чтением (карточка «Одиночная ESC на границе чанка»). Пауза между записями короче
 # escape delay (`ESCAPE_TIMEOUT_MS` = 30 мс в `src/terminal.ts`) и достаточна, чтобы
@@ -225,6 +247,25 @@ def steps_on() -> list[Step]:
         # шагами нет и ждать в нём нечего (имя проверяет `csi_checks` по всему потоку).
         Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
         Step(keys=(ESC,), wait_for=M_NAME_INVALID, per_key=0.0, after=0.6),
+        # Вторая сессия «Клонирования» — позитивная сторона привязки именованных клавиш:
+        # первая проверила отрицательную (CSI не оставляет мусор в имени), здесь клавиши
+        # обязаны двигать каретку и менять значение; строку имени рисует глиф `▌` на месте
+        # каретки (`sections.ts`), итог проверяет `caret_checks` по всему потоку.
+        Step(keys=clamp + (DOWN, "C"), wait_for=M_LIST, per_key=0.08, after=0.6),
+        # Home — каретка в начало значения, X — печать в начале: кадр «X▌e0-copy».
+        Step(keys=(CSI_HOME, "X"), wait_for=None, per_key=0.08, after=0.4),
+        # End — каретка обратно в конец: имя непрерывно, «Xe0-copy▌».
+        Step(keys=(CSI_END,), wait_for=M_HOME_SPLIT, per_key=0.0, after=0.4),
+        # «abc» в конец имени (каретка после X — End уже поставил её на край значения).
+        Step(keys=("a", "b", "c"), wait_for=M_END_CONTIG, per_key=0.08, after=0.4),
+        # ← + Delete: Delete стирает символ ПОСЛЕ каретки — «c», имя становится «…copyab».
+        Step(keys=(CSI_LEFT, CSI_DELETE), wait_for=M_TYPE_ABC, per_key=0.08, after=0.4),
+        # End здесь no-op (каретка уже в конце), а «z» даёт unique-маркер верного Delete:
+        # «e0-copyabz». Мутации дают другие строки: привязка Delete снята — «…copyabcz»,
+        # Delete==Backspace — «…copyacz» (см. `caret_checks`).
+        Step(keys=(CSI_END, "z"), wait_for=M_LEFT_MID, per_key=0.08, after=0.4),
+        # Esc — закрыть суб-экран без копирования (Enter не нажимался): список перерисовывается.
+        Step(keys=(ESC,), wait_for=M_DELETE_Z, per_key=0.0, after=0.5),
         # E на окружении → форма (курсор на «Имя») → ↓×3 до строки «Хранилище».
         # Клавиша набирается ЗАГЛАВНОЙ, как её печатает подсказка «E — редактировать»:
         # со строчной этот шаг проходил и тогда, когда `Shift+E` ничего не открывал (дефект
@@ -319,6 +360,26 @@ def csi_checks(checks: list[tuple[bool, str]], text: str) -> None:
     expect(checks, hit is None,
            "CSI (Delete/Shift+Right/PageUp и хвост разрезанной на ESC Delete) не напечатала мусора в имени копии"
            + ("" if hit is None else f": кадр показывает «{hit.group(0)}»"))
+
+
+def caret_checks(checks: list[tuple[bool, str]], text: str) -> None:
+    """Позитивная сторона привязки именованных клавиш в поле имени копии.
+
+    `csi_checks` — отрицательная сторона: CSI не оставляет в имени мусора. Здесь клавиши
+    обязаны менять кадр. Имя рисуется глифом каретки `▌` на месте каретки (`sections.ts`),
+    поэтому каждый маркер — непрерывный участок строки с конкретной позицией каретки.
+    Проверка Delete — на итоговом значении: после «abc»+←+Delete имя «…copyab», а набранный
+    «z» даёт «e0-copyabz»; снятая привязка Delete оставила бы «…copyabcz» («z» за «c»
+    конца «…abc»), Delete==Backspace — «…copyacz» (стёр бы «b» до каретки).
+    """
+
+    expect(checks, M_HOME_SPLIT in text,
+           "Home двигает каретку в начало: символ «X» напечатан в НАЧАЛЕ имени")
+    expect(checks, M_END_CONTIG in text,
+           "End возвращает каретку в конец имени (имя непрерывно, каретка за ним)")
+    expect(checks, M_DELETE_Z in text,
+           "Delete стирает символ после каретки: после «abc»+←+Delete имя продолжается «z» "
+           "(не «copyabcz» — привязка снята, и не «copyacz» — это Backspace)")
 
 
 def tab_checks(checks: list[tuple[bool, str]], text: str) -> None:
@@ -570,6 +631,7 @@ def main(argv: Sequence[str]) -> int:
         if name == "on":
             tab_checks(checks, text)
             csi_checks(checks, text)
+            caret_checks(checks, text)
         (store_linked_checks if name == "on" else store_off_checks)(checks, fx)
         tag(checks, start, label)
 

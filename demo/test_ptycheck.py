@@ -3,8 +3,10 @@
 Настоящий прогон требует собранного `dist/` и настоящего PTY, поэтому в наборе он не
 участвует. Здесь проверяется сам аппарат проверок: он обязан падать на битом кадре,
 видеть разницу «хранилище включено / выключено» в дереве песочницы, не расходиться со
-словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса) и не выходить
-зелёным при списке проверок ниже порога `MIN_CHECKS` (порог непустоты прогона).
+словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса), не выходить
+зелёным при списке проверок ниже порога `MIN_CHECKS` (порог непустоты прогона) и не быть
+вакуумной позитивной проверке привязки клавиш (`caret_checks`: каждый маркер ловит свою
+мутацию — снятая привязка Home/End/Delete и Delete==Backspace).
 """
 
 import contextlib
@@ -16,15 +18,16 @@ import unittest
 from pathlib import Path
 
 from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, ESC
-from demo.ptycheck import (CSI_DELETE, CSI_DELETE_TAIL, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT,
-                           M_CLONE,
-                           M_CLONE_NAME, M_EXT, M_LIST, M_MCP, M_NAME_INVALID,
-                           M_SETTINGS, M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_OFF, M_STORE_ON,
-                           M_TRASH, PHASES, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
-                           MAIN_PKG, MIN_CHECKS, csi_checks, debug_log_check, expect, fingerprint,
-                           make_fixture, read_json, steps_on, store_linked_checks,
-                           store_off_checks, stream_checks, tab_checks, too_few_checks,
-                           write_json)
+from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_END, CSI_HOME,
+                           CSI_LEFT, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT, M_CLONE,
+                           M_CLONE_NAME, M_DELETE_Z, M_END_CONTIG, M_EXT, M_HOME_SPLIT,
+                           M_LEFT_MID, M_LIST, M_MCP, M_NAME_INVALID, M_SETTINGS,
+                           M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_OFF, M_STORE_ON, M_TRASH,
+                           M_TYPE_ABC, PHASES, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
+                           MAIN_PKG, MIN_CHECKS, caret_checks, csi_checks, debug_log_check,
+                           expect, fingerprint, make_fixture, read_json, steps_on,
+                           store_linked_checks, store_off_checks, stream_checks, tab_checks,
+                           too_few_checks, write_json)
 
 COLS, ROWS = 100, 32
 RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
@@ -190,6 +193,113 @@ class CsiChecksTest(unittest.TestCase):
         self.assertLess(split[0].per_key, 0.030, "пауза между записями не короче escape delay")
 
 
+def caret_frames() -> list[str]:
+    """Кадры строки имени копии healthy-прогона (каретка `▌` — как её рисует `sections.ts`)."""
+
+    return [
+        f"Имя: {ENV_NAME}-copy{CARET}",       # первый кадр суб-экрана: каретка в конце
+        f"Имя: {CARET}{ENV_NAME}-copy",       # Home — каретка в начало значения
+        f"Имя: X{CARET}{ENV_NAME}-copy",      # X напечатан в НАЧАЛЕ имени
+        f"Имя: X{ENV_NAME}-copy{CARET}",      # End — каретка в конец: имя непрерывно
+        f"Имя: X{ENV_NAME}-copya{CARET}",     # «abc» в конец имени
+        f"Имя: X{ENV_NAME}-copyab{CARET}",
+        f"Имя: X{ENV_NAME}-copyabc{CARET}",
+        f"Имя: X{ENV_NAME}-copyab{CARET}c",   # ← — каретка между «b» и «c»
+        f"Имя: X{ENV_NAME}-copyab{CARET}",    # Delete стёр «c» ПОСЛЕ каретки
+        f"Имя: X{ENV_NAME}-copyabz{CARET}",   # End (no-op) + «z»: итог «…copyabz»
+    ]
+
+
+class CaretChecksTest(unittest.TestCase):
+    """Позитивная сторона привязки не вакуумна: каждый маркер ловит свою мутацию.
+
+    Мутации берутся из карточки «Привязать delete/home/end…»: снятая привязка Home
+    оставила бы X в конце имени, снятая привязка End — разорванное «X▌e0-copy»,
+    снятая привязка Delete — «…copyabcz» после «z», а Delete==Backspace — «…copyacz».
+    """
+
+    def test_healthy_stream_passes(self):
+        checks: list[tuple[bool, str]] = []
+        caret_checks(checks, "│".join(caret_frames()))
+        self.assertEqual(failures(checks), [])
+
+    def test_home_binding_missing_fails(self):
+        # без кадров «▌e0-copy» и «X▌e0-copy» (мутация: Home не двигает каретку,
+        # X печатается в конец) падает только проверка Home
+        frames = caret_frames()
+        del frames[1:3]
+        checks: list[tuple[bool, str]] = []
+        caret_checks(checks, "│".join(frames))
+        self.assertEqual(len(failures(checks)), 1)
+        self.assertIn("Home", failures(checks)[0])
+
+    def test_end_binding_missing_fails(self):
+        # без кадра «Xe0-copy▌» (мутация: End не двигает каретку, имя осталось разорванным)
+        frames = caret_frames()
+        del frames[3]
+        checks: list[tuple[bool, str]] = []
+        caret_checks(checks, "│".join(frames))
+        self.assertEqual(len(failures(checks)), 1)
+        self.assertTrue(any("End" in f for f in failures(checks)))
+
+    def test_delete_unbound_mutation_fails(self):
+        # привязка Delete снята: «z» встал за «c» конца «…abc» — «copyabcz» не содержит маркер
+        frames = caret_frames()
+        frames[-1] = f"Имя: X{ENV_NAME}-copyabcz{CARET}"
+        checks: list[tuple[bool, str]] = []
+        caret_checks(checks, "│".join(frames))
+        self.assertEqual(len(failures(checks)), 1)
+        self.assertTrue(any("Delete" in f for f in failures(checks)))
+
+    def test_backspace_mutation_fails(self):
+        # Delete==Backspace: стёрт «b» ДО каретки — «copyacz» не содержит маркер
+        frames = caret_frames()
+        frames[-1] = f"Имя: X{ENV_NAME}-copyacz{CARET}"
+        checks: list[tuple[bool, str]] = []
+        caret_checks(checks, "│".join(frames))
+        self.assertEqual(len(failures(checks)), 1)
+        self.assertTrue(any("Delete" in f for f in failures(checks)))
+
+    def test_steps_send_named_keys(self):
+        # без шагов с этими байтами проверка была бы вакуумной (как `test_clone_step_sends_csi_bytes`)
+        keys = [k for step in steps_on() for k in step.keys]
+        for seq in (CSI_HOME, CSI_END, CSI_LEFT, CSI_DELETE):
+            self.assertIn(seq, keys, "шаг с именованной клавишей привязки не набирается в PTY")
+        for ch in ("X", "a", "b", "c", "z"):
+            self.assertIn(ch, keys)
+
+    def test_session_two_step_order_and_gates(self):
+        # порядок шагов второй сессии и её wait_for-гейты: сценарий «Home+X → End → abc →
+        # ←+Delete → End+z → Esc» обязан идти в этом порядке, а гейты обязаны ждать кадры
+        # ПРЕДЫДУЩЕГО шага (иначе шаг ждал бы перерисовки, которой ещё не было)
+        steps = steps_on()
+
+        def only(keys: tuple[str, ...]):
+            hits = [s for s in steps if s.keys == keys]
+            self.assertEqual(len(hits), 1, f"шаг {keys!r} не найден или неоднозначен")
+            return hits[0]
+
+        home = only((CSI_HOME, "X"))
+        end = only((CSI_END,))
+        abc = only(("a", "b", "c"))
+        dele = only((CSI_LEFT, CSI_DELETE))
+        zed = only((CSI_END, "z"))
+        ordered = [home, end, abc, dele, zed]
+        positions = [steps.index(s) for s in ordered]
+        self.assertEqual(positions, sorted(positions), "шаги второй сессии перепутаны")
+        self.assertIsNone(home.wait_for, "шаг Home+X не может ждать свой же кадр")
+        self.assertEqual(end.wait_for, M_HOME_SPLIT)
+        self.assertEqual(abc.wait_for, M_END_CONTIG)
+        self.assertEqual(dele.wait_for, M_TYPE_ABC)
+        self.assertEqual(zed.wait_for, M_LEFT_MID)
+
+    def test_caret_glyph_is_the_one_sections_draws(self):
+        sections = (Path(__file__).resolve().parent.parent / "src" / "sections.ts").read_text(
+            encoding="utf-8")
+        self.assertIn(f"'{CARET}'", sections,
+                      "глиф каретки маркеров не совпадает с тем, что рисует `sections.ts`")
+
+
 class FingerprintTest(unittest.TestCase):
     def test_symlink_dir_and_content_are_distinguished(self):
         with tempfile.TemporaryDirectory() as d:
@@ -266,6 +376,15 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_CLONE_NAME,
                          ru["clone.name-default"].replace("{name}", ENV_NAME) + TYPED)
 
+    def test_caret_markers_use_locale_default_name(self):
+        # маркеры позитивной стороны привязки живут на том же имени из словаря:
+        # правка `clone.name-default` обязана быть видна и им
+        ru = self.ru
+        base = ru["clone.name-default"].replace("{name}", ENV_NAME)
+        self.assertEqual(COPY_BASE, base)
+        for marker in (M_HOME_SPLIT, M_END_CONTIG, M_TYPE_ABC, M_LEFT_MID, M_DELETE_Z):
+            self.assertIn(base, marker)
+
     def test_markers_are_distinct(self):
         markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
@@ -314,7 +433,7 @@ class ThresholdTest(unittest.TestCase):
 
         import demo.ptycheck as pc
 
-        stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks",
+        stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
                    "store_linked_checks", "store_off_checks", "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
