@@ -40,6 +40,12 @@
   нечитаем лишь путь хранилища — рапорт «связь восстановлена» был бы ложным успехом,
   фаза ждёт статус «Хранилище не читается…» и проверяет, что `R` не тронул симлинки
   (фаза `store-unreadable`, `store_unreadable_checks`);
+* вкладка «Расширения» честно называет нечитаемый путь хранилища: chmod 000 на каталоге
+  `<store>` — кадр говорит «Реестр хранилища не читается» с подсказкой восстановить
+  доступ и НЕ говорит «Хранилище не подключено» (прежний дефект читал отказ в доступе
+  как отсутствие: совет включить уже включённое скрыл бы настоящую причину); фаза
+  пропускается под root — root не слушает права (фаза `store-unreadable-ext`,
+  `store_unreadable_ext_checks`);
 * `S` во вкладке «Расширения» приводит хранилище к объявлениям: конфликт источников
   (суб-экран выбора победителя с подтверждением и предпросмотром жертв) и разрыв реестра
   (`view gap`) — `pi remove` проигравшего и `pi install` победителя в `<store>` с
@@ -657,7 +663,7 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         conflict_setup(fx)
     elif name == "gap":
         gap_setup(fx)
-    elif name == "store-unreadable":
+    elif name in ("store-unreadable", "store-unreadable-ext"):
         store_dir_setup_unreadable(fx)
     elif name in (HANGUP_DIR, SIGINT_DIR):
         mutate_setup(fx, name)
@@ -716,6 +722,11 @@ def store_dir_setup_unreadable(fx: dict[str, Path]) -> None:
     видимость «прочитано» ложным рапортом починки. Режим возвращает cleanup
     (`restore_registry_mode`) после фазы. Фаза требует включённого хранилища (зависимость
     `on` создаёт каталог; mkdir здесь — защита от запуска без зависимости).
+
+    Тот же setup служит фазе `store-unreadable-ext`: там состояние читает не `R`, а кадр
+    вкладки «Расширения» — `storeRegistryFileState` на пути с закрытым промежуточным
+    компонентом даёт `broken`, `storeRegistryBrokenInfo` — `unreadable: true`, и вкладка
+    обязана назвать нечитаемость, а не «не подключено».
     """
 
     fx["store"].mkdir(parents=True, exist_ok=True)
@@ -725,7 +736,7 @@ def store_dir_setup_unreadable(fx: dict[str, Path]) -> None:
 # Фазы, которые под root вакуумны или ложны: root не слушает права, поэтому chmod 000 не
 # создаёт нечитаемого состояния — фаза упала бы на далёком маркере вместо чистого пропуска.
 # Прогон обычно не под root (раннеры CI — не root), но фикстура обязана быть защищена.
-ROOT_SENSITIVE_PHASES = ("registry-unreadable", "store-unreadable")
+ROOT_SENSITIVE_PHASES = ("registry-unreadable", "store-unreadable", "store-unreadable-ext")
 
 
 def current_euid() -> int | None:
@@ -751,12 +762,13 @@ def restore_registry_mode(fx: dict[str, Path], name: str) -> None:
     chmod 000 ставит setup фазы; если прогон оборвался (таймаут) или фаза была последней
     в поднаборе (--only), файл/каталог остался бы без прав — следующий setup и разборка
     песочницы спотыкались бы о них (полный прогон песочницу пересоздаёт, а --keep и
-    постмортем — нет). Фаза `store-unreadable` закрывает не файл, а каталог хранилища:
+    постмортем — нет). Фазы `store-unreadable`/`store-unreadable-ext` закрывают не файл,
+    а каталог хранилища:
     без возврата режима `shutil.rmtree` в `make_fixture` (ignore_errors) молча оставил
     бы старое хранилище.
     """
 
-    if name == "store-unreadable":
+    if name in ("store-unreadable", "store-unreadable-ext"):
         store = fx["store"]
         try:
             if store.is_dir() and not store.is_symlink():
@@ -1331,6 +1343,44 @@ def store_unreadable_checks(checks: list[tuple[bool, str]], text: str,
            "cleanup вернул режим каталогу хранилища (следующая фаза его читает)")
 
 
+def store_unreadable_ext_checks(checks: list[tuple[bool, str]], text: str,
+                                fx: dict[str, Path]) -> None:
+    """Кадр вкладки «Расширения» фазы `store-unreadable-ext`: chmod 000 на каталоге <store>.
+
+    Путь хранилища не читается: `storeRegistryFileState` на пути с закрытым
+    промежуточным компонентом даёт `broken`, `storeRegistryBrokenInfo` —
+    `unreadable: true`, и вкладка обязана назвать нечитаемость. Проверка в кадре стоит
+    ПЕРЕД веткой подключённости (`storeEmptyState`, `src/sections.ts`): «не подключено»
+    скрыло бы настоящую причину — каталог есть, его не прочесть. Отрицательная половина
+    не декоративная: прежний дефект (отказ в доступе как «отсутствует») показывал бы
+    «Хранилище не подключено» с советом включить уже включённое, а «пересоздайте
+    вручную» — средство не по причине (пересоздание без прав чтение не возвращает).
+    Диск-проверка — режим cleanup: следующая фаза и разборка песочницы обязаны найти
+    каталог читаемым.
+    """
+
+    pairs: list[tuple[str, bool, str]] = [
+        (M_REGISTRY_BROKEN, True, "хранилище без прав (вкладка): строка «Реестр хранилища не читается»"),
+        (M_UNREADABLE_HINT, True, "хранилище без прав (вкладка): подсказка «Восстановите доступ…»"),
+        (M_MANUAL_HINT, False, "хранилище без прав (вкладка): «Пересоздайте… вручную» исключена"),
+        (M_INSTALL_HINT, False, "хранилище без прав (вкладка): установка не обещается"),
+        (M_REGISTRY_PATH, False, "хранилище без прав (вкладка): цели записи нет — «Реестр: …» не появляется"),
+        (M_STORE_NOT_CONNECTED, False, "хранилище без прав (вкладка): «Хранилище не подключено» не появляется"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
+    store = fx["store"]
+    try:
+        store_readable = (store / "npm").is_dir()
+    except OSError:
+        store_readable = False
+    expect(checks, store_readable,
+           "cleanup вернул режим каталогу хранилища (следующая фаза его читает)")
+
+
 def _pi_ops(invocations: list[tuple[str, list[str]]]) -> list[tuple[str, str, str]]:
     """Записи журнала подставки `pi`, свёрнутые в (каталог агента, команда, источник).
 
@@ -1890,6 +1940,8 @@ PHASES = (
     ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
     ("registry-unreadable", "нечитаемый реестр: нет прав", (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
     ("store-unreadable", "хранилище без прав (R)", (M_STORE_UNREADABLE,)),
+    ("store-unreadable-ext", "хранилище без прав (вкладка «Расширения»)",
+     (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
@@ -1921,9 +1973,9 @@ REGISTRY_MARKERS = {
 }
 
 # Зависимости фаз: песочница общая, фаза стартует с состояния, которое создаёт зависимая.
-# repair/conflict/gap/off/registry-*/store-unreadable требуют включённого хранилища
-# (фаза «on»): без ссылок на общие корни кадр реестра, проверки конфликта/разрыва и
-# состояние «путь не читается» вакуумны или падают на далёкой проверке; «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
+# repair/conflict/gap/off/registry-*/store-unreadable/store-unreadable-ext требуют
+# включённого хранилища (фаза «on»): без ссылок на общие корни кадр реестра, проверки
+# конфликта/разрыва и состояние «путь не читается» вакуумны или падают на далёкой проверке; «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
 # (окружение со своими копиями, основной агент в хранилище). Фазы с собственными корнями
 # (page_root/pgsub_root) и раскладочная «narrow» ни от чего не зависят.
 PHASE_DEPS: dict[str, tuple[str, ...]] = {
@@ -1937,6 +1989,7 @@ PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "registry-dir": ("on",),
     "registry-unreadable": ("on",),
     "store-unreadable": ("on",),
+    "store-unreadable-ext": ("on",),
     "page": ("off",),
 }
 
@@ -1991,6 +2044,10 @@ def steps_of(name: str) -> list[Step]:
         return steps_pgform()
     if name == "store-unreadable":
         return steps_store_unreadable()
+    if name == "store-unreadable-ext":
+        # Тот же путь к вкладке, что у фаз реестра: список → TAB → «Расширения» → Esc.
+        # Гейт — строка состояния кадра; подсказку и отрицания проверяет хук фазы.
+        return steps_registry(M_REGISTRY_BROKEN)
     return steps_registry(REGISTRY_MARKERS[name])
 
 
@@ -2151,6 +2208,10 @@ def main(argv: Sequence[str]) -> int:
             form_page_checks(checks, text)
         elif name == "store-unreadable":
             store_unreadable_checks(checks, text, fx)
+        elif name == "store-unreadable-ext":
+            # Setup фазы — chmod 000 на каталоге хранилища, а не состояние файла реестра
+            # (PHASE_SETUPS сюда не входит): хук проверяет кадр этого же состояния.
+            store_unreadable_ext_checks(checks, text, fx)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
             # файл, хук проверяет кадр этого же состояния)

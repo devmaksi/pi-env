@@ -11,7 +11,9 @@
 после `R`, объявления и порядок `pi remove`/`pi install` после `S`, отрицательная
 проверка каталога команд), не-вакуумность фазы `store-unreadable` (chmod 000 на
 каталоге `<store>`: `R` сообщает status.store-unreadable и не пересоздаёт связи,
-cleanup возвращает режим, root-гард фазы) и узкого кадра (короткий таб-бар и футер, отсутствие правой
+cleanup возвращает режим, root-гард фазы), фазы `store-unreadable-ext` (то же
+состояние читает кадр вкладки «Расширения»: «Реестр хранилища не читается» без
+«Хранилище не подключено», свои мутации подсказок и cleanup) и узкого кадра (короткий таб-бар и футер, отсутствие правой
 колонки, каждая мутация роняет свой check), не выходить зелёным при списке проверок ниже порога
 `MIN_CHECKS` (порог непустоты прогона), не быть вакуумным passing-тесту группы проверок
 (каждая группа хуков держит свой счётчик `*_CHECKS`: хук, ставший no-op, роняет свой тест,
@@ -79,7 +81,7 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            steps_narrow, steps_of, steps_on, steps_page, steps_pgform,
                            steps_pgsub,
                            steps_repair, steps_store_unreadable, store_linked_checks, store_off_checks,
-                           store_unreadable_checks, stream_checks,
+                           store_unreadable_checks, store_unreadable_ext_checks, stream_checks,
                            sub_page_checks, tab_checks, too_few_checks, write_json, child_env)
 
 COLS, ROWS = 100, 32
@@ -102,6 +104,7 @@ REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5, "unr
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
 STORE_UNREADABLE_CHECKS = 13  # store_unreadable_checks: 4 пары кадра + models.json + 7 корней + режим cleanup
+STORE_UNREADABLE_EXT_CHECKS = 7  # store_unreadable_ext_checks: 6 пар кадра вкладки + режим cleanup
 CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
 GAP_CHECKS = 5      # gap_checks: реестр + объявления не перезаписаны + порядок + каталог
 NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
@@ -662,6 +665,122 @@ class StoreUnreadableChecksTest(unittest.TestCase):
         steps = steps_of("store-unreadable")
         self.assertEqual(steps[2].wait_for, M_MODELS_UNREADABLE)
         self.assertEqual(steps[4].wait_for, M_STORE_UNREADABLE)
+
+
+class StoreUnreadableExtChecksTest(unittest.TestCase):
+    """Фаза `store-unreadable-ext` не вакуумна: кадр вкладки «Расширения» при chmod 000 на
+    каталоге `<store>` обязан честно назвать нечитаемый путь — «не подключено», чужая
+    подсказка, обещание установки, утечка цели и невыполненный cleanup роняют свои проверки."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)
+        return fx
+
+    def healthy_text(self) -> str:
+        return fake_stream(markers=(M_REGISTRY_BROKEN, M_UNREADABLE_HINT))
+
+    def check(self, fx: dict[str, Path], text: str) -> list[tuple[bool, str]]:
+        checks: list[tuple[bool, str]] = []
+        store_unreadable_ext_checks(checks, text, fx)
+        return checks
+
+    def test_healthy_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), STORE_UNREADABLE_EXT_CHECKS)
+
+    def test_not_connected_lie_fails(self):
+        # мутация прежнего дефекта: отказ в доступе читается как отсутствие — вкладка
+        # говорит «Хранилище не подключено» и скрывает настоящую причину (каталог есть,
+        # его не прочесть); совет включить уже включённое — та же ложь
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_REGISTRY_BROKEN, M_UNREADABLE_HINT,
+                                                         M_STORE_NOT_CONNECTED)))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("не подключено", failures(checks)[0])
+
+    def test_manual_hint_fails(self):
+        # мутация: старая подсказка в unreadable-ветке — «пересоздайте вручную» без прав
+        # чтение не возвращает (средство не по причине)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_REGISTRY_BROKEN, M_MANUAL_HINT)))
+            self.assertEqual(len(failures(checks)), 2)
+
+    def test_install_promise_fails(self):
+        # мутация: установка обещана при нечитаемом пути — pi по недоступному пути
+        # ничего не создаст (код 0 и «Installed»), обещание было бы неправдой
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_REGISTRY_BROKEN, M_UNREADABLE_HINT,
+                                                         M_INSTALL_HINT)))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn(M_INSTALL_HINT, failures(checks)[0])
+
+    def test_path_leak_fails(self):
+        # у нечитаемого пути цели записи нет: строка «Реестр: …» обязана отсутствовать
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_REGISTRY_BROKEN, M_UNREADABLE_HINT,
+                                                         M_REGISTRY_PATH + "/some/path")))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("Реестр:", failures(checks)[0])
+
+    # Под root chmod 000 не ограничивает доступ (тот же факт, что гонит фазу
+    # store-unreadable-ext в ROOT_SENSITIVE_PHASES): cleanup-проверка проходит и тест
+    # падал бы на своём же ожидании — честный пропуск, образец StoreUnreadableChecksTest.
+    @unittest.skipIf(os.geteuid() == 0,
+                     "root не слушает права: chmod 000 не ограничивает доступ")
+    def test_cleanup_not_run_fails(self):
+        # cleanup не отработал: каталог оставлен без прав — следующая фаза и разборка
+        # спотыкались бы о него
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            fx["store"].chmod(0o000)
+            try:
+                checks = self.check(fx, self.healthy_text())
+                self.assertEqual(len(failures(checks)), 1)
+                self.assertIn("cleanup", failures(checks)[0])
+            finally:
+                fx["store"].chmod(0o755)
+
+    def test_setup_chmods_store_dir_and_cleanup_restores(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            store = fx["store"]
+            apply_phase_setup(fx, "store-unreadable-ext")
+            self.assertEqual(store.stat().st_mode & 0o777, 0)
+            restore_registry_mode(fx, "store-unreadable-ext")
+            self.assertEqual(store.stat().st_mode & 0o777, 0o755)
+            # фаза без этого setup режим каталога не трогает
+            restore_registry_mode(fx, "on")
+            self.assertEqual(store.stat().st_mode & 0o777, 0o755)
+
+    def test_root_guard_skips_phase_under_root(self):
+        # root не слушает права: chmod 000 на каталоге не создаёт нечитаемого состояния —
+        # фаза под root обязана пропускаться
+        self.assertIsNotNone(phase_skip_reason("store-unreadable-ext", euid=0))
+        self.assertIsNone(phase_skip_reason("store-unreadable-ext", euid=1000))
+        self.assertIn("store-unreadable-ext", ROOT_SENSITIVE_PHASES)
+
+    def test_phase_wired(self):
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("store-unreadable-ext", names)
+        self.assertLess(names.index("store-unreadable"), names.index("store-unreadable-ext"))
+        self.assertLess(names.index("store-unreadable-ext"), names.index("off"))
+        self.assertEqual(PHASE_DEPS["store-unreadable-ext"], ("on",))
+        # фаза НЕ входит в PHASE_SETUPS: её setup — chmod на каталоге, а не состояние файла
+        self.assertNotIn("store-unreadable-ext", PHASE_SETUPS)
+        needles = next(ns for name, _, ns in PHASES if name == "store-unreadable-ext")
+        self.assertIn(M_REGISTRY_BROKEN, needles)
+        self.assertIn(M_UNREADABLE_HINT, needles)
+        steps = steps_of("store-unreadable-ext")
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_REGISTRY_BROKEN, None, EXIT_MARK])
 
 
 class ConflictChecksTest(unittest.TestCase):
@@ -2033,7 +2152,7 @@ class ThresholdTest(unittest.TestCase):
                    "page_checks", "sub_page_checks", "form_page_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "store_unreadable_checks",
-                   "conflict_checks", "gap_checks",
+                   "store_unreadable_ext_checks", "conflict_checks", "gap_checks",
                    "narrow_layout_checks", "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
@@ -2086,6 +2205,11 @@ class ThresholdTest(unittest.TestCase):
                                                    M_NO_ACCESS_STORE))
             stream_checks(checks, unreadable_text, COLS, ROWS, needles["store-unreadable"])
             store_unreadable_checks(checks, unreadable_text, fx)
+            # фаза «хранилище без прав (вкладка)»: то же состояние читает кадр «Расширения»
+            # (фикстура в состоянии link_store — каталог хранилища читаем, cleanup прошёл)
+            ext_text = fake_stream(markers=(M_REGISTRY_BROKEN, M_UNREADABLE_HINT))
+            stream_checks(checks, ext_text, COLS, ROWS, needles["store-unreadable-ext"])
+            store_unreadable_ext_checks(checks, ext_text, fx)
             # фаза «конфликт»: setup + итог работы подставки pi + журнал вызовов
             conflict_setup(fx)
             write_json(fx["env"] / "settings.json",
