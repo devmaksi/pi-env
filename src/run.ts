@@ -3,11 +3,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { withShutdown } from './shutdown.js';
 import {
-  packageConflicts, pkgIdentity, realEnvNames, storeOrphanNames, storeRegistryGaps,
+  packageConflicts, pkgIdentity, realEnvNames, storeOrphanNames, storeRegistryGaps, usesPackageStore,
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache, type ScanCacheDeps } from './env-cache.js';
-import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryFileState, storeRegistrySources, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRegistry, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryDanglingLink, storeRegistryFileState, storeRegistrySources, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -738,15 +738,37 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
         modelCatalog: listProviders(row.path),
       }, rctx({ rows, tnames, names }));
     } else if (hotkey(key, 'r') && state.tab === 'envs' && state.sub === null && state.trash === null && state.clone === null && row !== undefined) {
-      // `R` на вкладке окружений — починка битых симлинков общего хранилища (модели и пакеты).
+      // `R` на вкладке окружений — починка битых симлинков общего хранилища (модели и пакеты)
+      // и висячей симлинк-ссылки реестра `<store>/settings.json`.
       const file = storeFile;
       const rootsBroken = hasBrokenRoot(row.details);
-      if ((file !== null && row.details.modelsLink === 'broken') || rootsBroken) {
+      const linksBroken = (file !== null && row.details.modelsLink === 'broken') || rootsBroken;
+      // Висячая ссылка реестра: цель доказано отсутствует — снимать ссылку нечего беречь.
+      // Остальные состояния broken (отказ в доступе, каталог на пути, ссылка на существующую
+      // цель) не трогаются: починка там либо невозможна, либо уничтожила бы чужие данные.
+      const regDangling = storeRegistryDanglingLink(storeDir);
+      if (linksBroken || regDangling) {
         let r: StoreResult = { ok: true };
         if (file !== null && row.details.modelsLink === 'broken') r = repairModelsLink(row.path, file, agentDir, state.language);
         if (r.ok && rootsBroken) r = repairStoreRootLinks(row.path, storeDir, STORE_ROOTS, state.language);
+        if (r.ok && regDangling) {
+          // Объявления связанных окружений (включая основной агент, если он связан) — те же
+          // источники, что `mergeStoreRegistry` берёт при первом включении хранилища:
+          // реестр без них сделал бы пакеты связанных окружений «пропавшими».
+          const declared = envs.filter((e) => usesPackageStore(e.details)).flatMap((e) => e.details.packages);
+          r = repairStoreRegistry(storeDir, declared, state.language);
+        }
         cache.invalidate();
-        statusMsg = r.ok ? t(state.language, 'status.store-repaired') : r.error;
+        if (!r.ok) {
+          statusMsg = r.error;
+        } else {
+          // Рапортим только то, что действительно починено: «связь восстановлена» при
+          // починенном одном реестре было бы неправдой, и наоборот.
+          const parts: string[] = [];
+          if (linksBroken) parts.push(t(state.language, 'status.store-repaired'));
+          if (regDangling) parts.push(t(state.language, 'status.registry-restored'));
+          statusMsg = parts.join('; ');
+        }
       } else if (row.details.modelsLink === 'unreadable' || hasUnreadableRoot(row.details)) {
         // Связи целы — нечитаем лишь путь хранилища (EACCES/EPERM): чинить нечего, и
         // рапорт «связь восстановлена» был бы ложным успехом. Говорим правду о состоянии.

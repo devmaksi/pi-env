@@ -751,6 +751,53 @@ export function storeRegistryUnreadable(storeDir: string): boolean {
 }
 
 /**
+ * Реестр — висячая симлинк-ссылка: по пути `<store>/settings.json` стоит ссылка, а её цель
+ * доказано отсутствует (ENOENT/ENOTDIR — цели нигде нет). Единственное состояние `broken`
+ * реестра, которое чинится автоматически безопасно: у ссылки нет содержимого (цель отсутствует),
+ * поэтому снятие ничего не теряет. Остальные состояния `broken` — НЕ этот случай: отказ в
+ * доступе (EACCES/EPERM, в том числе симлинк на нечитаемую цель — содержимое не доказано
+ * отсутствующим), каталог на пути (замена каталога файлом уничтожила бы данные) и симлинк на
+ * существующую цель (реестр читается — чинить нечего).
+ */
+export function storeRegistryDanglingLink(storeDir: string): boolean {
+  const file = storeSettingsFile(storeDir);
+  try {
+    if (!lstatSync(file).isSymbolicLink()) return false;
+  } catch {
+    // записи нет вовсе или нет доступа к пути хранилища: доказать нельзя — не трогаем
+    return false;
+  }
+  try {
+    statSync(file); // проходит всю цепочку ссылок
+    return false; // цель есть: файл, каталог или отказ в доступе — это не висячая ссылка
+  } catch (err) {
+    return !isNoAccess(err); // ENOENT/ENOTDIR (и ELOOP: петля ссылок лечится только снятием) — цель доказано отсутствует
+  }
+}
+
+/**
+ * Починка реестра (клавиша `R`): снять висячую ссылку, создать обычный `<store>/settings.json`
+ * и донести в него объявления из `sources` через `mergeStoreRegistry` — тот же путь, что при
+ * первом включении хранилища. Чинится ТОЛЬКО висячая ссылка (`storeRegistryDanglingLink`);
+ * остальное — no-op: файл не тронут и рапорта «восстановлен» нет (права и каталог на пути
+ * пересозданием симлинка не чинятся, а симлинк на существующую цель и так работает).
+ *
+ * Снимок перед разрушительной правкой следует конвенции хранилища (как `enableStoreRoots`)
+ * и хранит манифест пакета; сама ссылка содержимого не имеет — цель доказано отсутствует,
+ * а `mergeStoreRegistry` пишет новый файл, так что потерять старое содержимое нечем.
+ */
+export function repairStoreRegistry(storeDir: string, sources: readonly string[], lang: string, now = Date.now()): StoreResult {
+  if (!storeRegistryDanglingLink(storeDir)) return { ok: true };
+  snapshotStoreManifest(storeDir, now);
+  try {
+    unlinkSync(storeSettingsFile(storeDir));
+  } catch {
+    return { ok: false, error: t(lang, 'err.store-registry-unlink') };
+  }
+  return mergeStoreRegistry(storeDir, sources, lang);
+}
+
+/**
  * Битое СОДЕРЖИМОЕ реестра: `<store>/settings.json` на месте и читается, но не разбирается.
  * Это диагностика содержимого — факт уровня файла (`absent`/`present`/`broken`) остаётся
  * делом `storeRegistryFileState`, битый JSON по-прежнему `present`; по образцу того, как

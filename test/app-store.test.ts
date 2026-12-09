@@ -143,6 +143,64 @@ test('сквозной: «R» чинит битый симлинк пакетн�
   assert.ok(painted.some((f) => f.includes(t('ru', 'status.store-repaired'))), painted.join('\n').slice(-1200));
 });
 
+// Висячая ссылка реестра (<store>/settings.json → отсутствующая цель): починки из TUI нет —
+// pi install переписывает реестр только когда каталог цели на месте (иначе выходит 0 и не
+// пишет ничего). `R` обязан снять ссылку, создать обычный файл и донести в него объявления
+// связанных окружений — тот же mergeStoreRegistry, что при первом включении.
+test('сквозной: «R» чинит висячую ссылку реестра — обычный файл + объявления связанных окружений', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ packages: ['npm:e2e-reg-pkg'] }));
+  const store = join(rt, '.store');
+  mkdirSync(join(store, 'npm', 'node_modules', 'e2e-reg-pkg'), { recursive: true });
+  writeFileSync(join(store, 'npm', 'node_modules', 'e2e-reg-pkg', 'package.json'),
+    JSON.stringify({ name: 'e2e-reg-pkg', version: '1.0.0' }));
+  writeFileSync(join(store, 'npm', 'package.json'), JSON.stringify({ dependencies: { 'e2e-reg-pkg': '1.0.0' } }));
+  mkdirSync(join(store, 'git'), { recursive: true });
+  symlinkSync(join(store, 'npm'), join(rt, 'e0', 'npm'), 'dir');
+  symlinkSync(join(store, 'git'), join(rt, 'e0', 'git'), 'dir');
+  symlinkSync(join(store, 'gone', 'settings.json'), join(store, 'settings.json'));
+  const { painted } = await driveAt(rt, ['down', 'r', 'ctrlc'], agent);
+  const reg = join(store, 'settings.json');
+  const frames = painted.join('\n');
+  assert.equal(lstatSync(reg).isSymbolicLink(), false, frames.slice(-1500));
+  const value = JSON.parse(readFileSync(reg, 'utf8')) as { packages?: string[] };
+  // объявление связанного e0; основной агент не связан — его объявление не донесено
+  assert.deepEqual(value.packages, ['npm:e2e-reg-pkg'], frames.slice(-1500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'status.registry-restored'))), frames.slice(-2500));
+  // после починки вкладка «Расширения» показывает реестр, а не «не читается»
+  const { painted: painted2 } = await driveAt(rt, ['tab', 'ctrlc'], agent);
+  const frames2 = painted2.join('\n');
+  assert.ok(frames2.includes('e2e-reg-pkg'), frames2.slice(-2500));
+  assert.ok(!frames2.includes(t('ru', 'ext.store.registry-broken')), frames2.slice(-2500));
+  // объявление связанного окружения попало в реестр — сводка разрывов не появляется
+  assert.ok(!frames2.includes(t('ru', 'ext.store.gaps', { n: 1 })), frames2.slice(-2500));
+});
+
+// `R` на здоровом реестре молчит: файл не тронут и рапорта «восстановлен» нет —
+// repairStoreRegistry no-op для всего, кроме висячей ссылки.
+test('сквозной: «R» на здоровом реестре файл не трогает и молчит', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ packages: ['npm:e2e-reg-pkg'] }));
+  const store = join(rt, '.store');
+  mkdirSync(join(store, 'npm'), { recursive: true });
+  mkdirSync(join(store, 'git'), { recursive: true });
+  symlinkSync(join(store, 'npm'), join(rt, 'e0', 'npm'), 'dir');
+  symlinkSync(join(store, 'git'), join(rt, 'e0', 'git'), 'dir');
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: ['npm:e2e-reg-pkg'] }));
+  const before = readFileSync(join(store, 'settings.json'), 'utf8');
+  const { painted } = await driveAt(rt, ['down', 'r', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.equal(readFileSync(join(store, 'settings.json'), 'utf8'), before);
+  assert.ok(!frames.includes(t('ru', 'status.registry-restored')), frames.slice(-2500));
+  assert.ok(!frames.includes(t('ru', 'status.store-repaired')), frames.slice(-2500));
+});
+
 // Путь хранилища не читается (chmod 000 на <root>/.store): связь окружения не оборвана —
 // она цела, но нечитаем (`existsSync` гасил EACCES как «нет», и связь выглядела битой).
 // `R` не имеет права рапортовать восстановление (он пересоздал бы заведомо верный

@@ -10,6 +10,7 @@ import {
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryFileState,
   storeRegistryBrokenInfo, storeRegistryUnreadable, storeRegistryCorruptInfo,
+  storeRegistryDanglingLink, repairStoreRegistry,
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
@@ -1133,6 +1134,138 @@ test('mergeStoreRegistry: нечитаемый реестр — ошибка, ф
   const r = mergeStoreRegistry(store, ['npm:x'], 'ru');
   assert.equal(r.ok, false);
   assert.equal(readFileSync(storeSettingsFile(store), 'utf8'), before);
+});
+
+// Висячая ссылка реестра — единственное состояние `broken`, которое чинится автоматически
+// безопасно: цель доказано отсутствует (ENOENT/ENOTDIR), у ссылки нет содержимого. Остальные
+// состояния `broken` — не этот класс: отказ в доступе (содержимое не доказано отсутствующим),
+// каталог на пути (замена файлом уничтожила бы данные) и симлинк на существующую цель
+// (реестр читается — чинить нечего).
+test('storeRegistryDanglingLink: true только для симлинка на отсутствующую цель', () => {
+  const store = tmpDir();
+  assert.equal(storeRegistryDanglingLink(store), false, 'записи о реестре нет вовсе — не висячая');
+  writeJson(storeSettingsFile(store), { packages: [] });
+  assert.equal(storeRegistryDanglingLink(store), false, 'обычный файл');
+  // симлинк на существующий файл: реестр читается (состояние `present`) — чинить нечего
+  unlinkSync(storeSettingsFile(store));
+  writeJson(join(store, 'real.json'), { packages: [] });
+  symlinkSync(join(store, 'real.json'), storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryDanglingLink(store), false, 'симлинк на существующий файл');
+  // симлинк на каталог: цель есть — ссылка не висячая
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(join(store, 'dir'), { recursive: true });
+  symlinkSync(join(store, 'dir'), storeSettingsFile(store), 'dir');
+  assert.equal(storeRegistryDanglingLink(store), false, 'симлинк на каталог');
+  // каталог на пути реестра: замена файлом уничтожила бы данные — автопочинка не грозит
+  unlinkSync(storeSettingsFile(store));
+  rmSync(join(store, 'dir'), { recursive: true, force: true });
+  mkdirSync(storeSettingsFile(store), { recursive: true });
+  assert.equal(storeRegistryDanglingLink(store), false, 'каталог на пути');
+  rmSync(storeSettingsFile(store), { recursive: true, force: true });
+  // висячая ссылка: цель доказано отсутствует — чинится
+  symlinkSync(join(store, 'gone.json'), storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryDanglingLink(store), true, 'симлинк на отсутствующую цель');
+});
+
+// Отказ в доступе — не доказательство отсутствия: файл без прав, симлинк на нечитаемую цель
+// и недоступный путь хранилища автопочинке не подлежат. Под root права не работают —
+// такой прогон там не выполняется.
+test('storeRegistryDanglingLink: отказ в доступе — false (доказать нельзя)', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  // файл без права чтения
+  writeJson(storeSettingsFile(store), { packages: [] });
+  chmodSync(storeSettingsFile(store), 0o000);
+  try {
+    assert.equal(storeRegistryDanglingLink(store), false, 'нечитаемый файл');
+  } finally {
+    chmodSync(storeSettingsFile(store), 0o644);
+  }
+  // симлинк на нечитаемую цель: stat проходит по ссылке, но содержимое цели не доказано пустым
+  unlinkSync(storeSettingsFile(store));
+  writeJson(join(store, 'secret.json'), { packages: [] });
+  chmodSync(join(store, 'secret.json'), 0o000);
+  try {
+    symlinkSync(join(store, 'secret.json'), storeSettingsFile(store), 'file');
+    assert.equal(storeRegistryDanglingLink(store), false, 'симлинк на нечитаемую цель');
+  } finally {
+    chmodSync(join(store, 'secret.json'), 0o644);
+    unlinkSync(storeSettingsFile(store));
+  }
+  // нет доступа к пути хранилища: lstat не проходит даже
+  symlinkSync(join(store, 'gone.json'), storeSettingsFile(store), 'file');
+  chmodSync(store, 0o000);
+  try {
+    assert.equal(storeRegistryDanglingLink(store), false, 'путь хранилища без доступа');
+  } finally {
+    chmodSync(store, 0o755);
+    unlinkSync(storeSettingsFile(store));
+  }
+});
+
+test('repairStoreRegistry: висячая ссылка → обычный файл с объявлениями из sources', () => {
+  const store = tmpDir();
+  symlinkSync(join(store, 'gone', 'settings.json'), storeSettingsFile(store));
+  const r = repairStoreRegistry(store, ['npm:pi-zentui', 'npm:pi-zentui@2.0.0', 'git:github.com/a/b'], 'ru');
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
+  assert.equal(lstatSync(storeSettingsFile(store)).isSymbolicLink(), false, 'ссылка снята');
+  const value = JSON.parse(readFileSync(storeSettingsFile(store), 'utf8')) as { packages?: string[] };
+  // дубликаты по идентичности (pkgIdentity) сливаются в один — тот же mergeStoreRegistry, что при первом включении
+  assert.deepEqual(value.packages, ['npm:pi-zentui', 'git:github.com/a/b']);
+});
+
+test('repairStoreRegistry: перед починкой — снимок манифеста (конвенция хранилища)', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'npm'), { recursive: true });
+  writeJson(join(store, 'npm', 'package.json'), { dependencies: {} });
+  symlinkSync(join(store, 'gone.json'), storeSettingsFile(store));
+  const r = repairStoreRegistry(store, [], 'ru');
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
+  assert.ok(readdirSync(join(store, 'npm')).some((n) => n.startsWith('package.json.bak-')), 'снимок манифеста на месте');
+});
+
+test('repairStoreRegistry: остальные состояния — no-op, файл не тронут', () => {
+  const store = tmpDir();
+  // обычный файл: содержимое сохраняется как есть (перезапись стёрла бы реестр)
+  writeJson(storeSettingsFile(store), { packages: ['npm:old'] });
+  const before = readFileSync(storeSettingsFile(store), 'utf8');
+  const r1 = repairStoreRegistry(store, ['npm:new'], 'ru');
+  assert.equal(r1.ok, true);
+  assert.equal(readFileSync(storeSettingsFile(store), 'utf8'), before);
+  // симлинк на существующий файл: ссылка и цель целы
+  unlinkSync(storeSettingsFile(store));
+  writeJson(join(store, 'real.json'), { packages: ['npm:real'] });
+  symlinkSync(join(store, 'real.json'), storeSettingsFile(store), 'file');
+  const r2 = repairStoreRegistry(store, ['npm:new'], 'ru');
+  assert.equal(r2.ok, true);
+  assert.equal(lstatSync(storeSettingsFile(store)).isSymbolicLink(), true, 'ссылка цела');
+  assert.deepEqual(storeRegistrySources(store), ['npm:real'], 'цель не тронута');
+  // каталог на пути: не удалён (rmSync уничтожил бы данные)
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(storeSettingsFile(store), { recursive: true });
+  const r3 = repairStoreRegistry(store, ['npm:new'], 'ru');
+  assert.equal(r3.ok, true);
+  assert.ok(existsSync(storeSettingsFile(store)), 'каталог на месте');
+});
+
+// Провал снятия ссылки (нет права на запись пути хранилища): ссылка на месте, починка не
+// выполнена, ошибка называет причину. Под root права не работают — такой прогон там не
+// выполняется.
+test('repairStoreRegistry: снять ссылку не удалось — ошибка, ничего не сделано', {
+  skip: process.getuid?.() === 0 ? 'chmod под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  symlinkSync(join(store, 'gone.json'), storeSettingsFile(store));
+  chmodSync(store, 0o555);
+  try {
+    const r = repairStoreRegistry(store, ['npm:x'], 'ru');
+    assert.equal(r.ok, false);
+    assert.equal(r.ok === false && r.error, t('ru', 'err.store-registry-unlink'));
+    assert.ok(lstatSync(storeSettingsFile(store)).isSymbolicLink(), 'ссылка на месте');
+  } finally {
+    chmodSync(store, 0o755);
+  }
 });
 
 // ─── разрешение конфликта источников пакета одним действием ──────────
