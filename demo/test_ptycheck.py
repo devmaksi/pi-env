@@ -16,8 +16,10 @@
 (`caret_checks`: каждый маркер ловит свою мутацию — снятая привязка Home/End/Delete и
 Delete==Backspace), позитивной стороне пагинации (`page_checks`: страница PgDn, прокрутка
 окна, зажим конца и страница PgUp — каждая со своей мутацией: снятая привязка, ±1 вместо
-страницы, пропавшая прокрутка, круг) и подставным `pi`/`npm` песочницы (установка и удаление
-правят настоящий `<agent>/settings.json` и дерево `npm/`, журнал вызовов пишется).
+страницы, пропавшая прокрутка, круг), стороне pageJump ВНЕ reducerMain (`sub_page_checks`:
+суб-экран «Корзина» — привязка в `trashMachine`, а не в `reducerMain`) и подставным `pi`/`npm`
+песочницы (установка и удаление правят настоящий `<agent>/settings.json` и дерево `npm/`,
+журнал вызовов пишется).
 """
 
 import argparse
@@ -44,9 +46,10 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_SETTINGS, M_NO_INFO_PATH,
                            M_NO_SPACE_HINT, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2,
                            M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_SETTINGS,
-                           M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_NOT_CONNECTED, M_STORE_OFF,
-                           M_STORE_ON, M_STORE_REPAIRED, M_TRASH, M_TYPE_ABC, NARROW_COLS,
-                           NARROW_MIN_CUPS, NARROW_ROWS, PAGE_ENVS, PHASES, PHASE_SETUPS,
+                           M_SP1, M_SP2, M_SP3, M_SPUP, M_STORE_CONFIRM, M_STORE_LINKED,
+                           M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_STORE_REPAIRED,
+                           M_T01, M_TRASH, M_TYPE_ABC, NARROW_COLS, NARROW_MIN_CUPS,
+                           NARROW_ROWS, PAGE_ENVS, PGSUB_ENVS, PGSUB_TRASH, PHASES, PHASE_SETUPS,
                            PI_LOG_NAME, PI_UNPINNED, REGISTRY_MARKERS, TYPED, ENV_NAME, ENV_PKG,
                            ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_phase_setup,
                            apply_registry_state, break_links, caret_checks, conflict_checks,
@@ -54,9 +57,9 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            gap_checks, gap_setup, make_fixture, narrow_layout_checks, page_checks,
                            phase_dims, read_json, read_pi_log, registry_frame_checks,
                            registry_path_marker, repair_checks, steps_conflict, steps_gap,
-                           steps_narrow, steps_of, steps_on, steps_page, steps_repair,
-                           store_linked_checks, store_off_checks, stream_checks, tab_checks,
-                           too_few_checks, write_json, child_env)
+                           steps_narrow, steps_of, steps_on, steps_page, steps_pgsub,
+                           steps_repair, store_linked_checks, store_off_checks, stream_checks,
+                           sub_page_checks, tab_checks, too_few_checks, write_json, child_env)
 
 COLS, ROWS = 100, 32
 RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
@@ -80,6 +83,7 @@ REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
 CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
 GAP_CHECKS = 5      # gap_checks: реестр + объявления не перезаписаны + порядок + каталог
 NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
+SUB_PAGE_CHECKS = 5  # sub_page_checks: суб-экран открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
 
 
 def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: int = 1,
@@ -816,6 +820,108 @@ class FakePiTest(unittest.TestCase):
             self.assertEqual(env["PIENV_PI_LOG"], str(fx["home"] / PI_LOG_NAME))
 
 
+class SubPageChecksTest(unittest.TestCase):
+    """Позитивная сторона PgUp/PgDn ВНЕ reducerMain не вакуумна: каждый маркер ловит свою мутацию.
+
+    Мутации фазы «pgsub»: снятая ветка pageup/pagedown в `trashMachine` (клавиши шага уходят
+    в общую машину, кадр не перерисовывается — прогон падает по wait_for), ±PAGE_SIZE→±1
+    (выделенная строка — другое имя), круг вместо зажима конца (PgDn×3 вернул бы курсор
+    в начало) и scrollTop→0 (строка t30 не попадает в окно [0..27]).
+    """
+
+    CHECKED = (M_T01, M_SP1, M_SP2, M_SP3, M_SPUP)
+
+    @staticmethod
+    def stream(*markers: str):
+        return "│".join(markers)
+
+    def test_healthy_stream_passes(self):
+        checks: list[tuple[bool, str]] = []
+        sub_page_checks(checks, self.stream(*self.CHECKED))
+        self.assertEqual(failures(checks), [])
+        self.assertGreaterEqual(len(checks), SUB_PAGE_CHECKS)
+
+    def test_each_marker_missing_fails_own_check(self):
+        # снятие каждого маркера роняет РОВНО свой check: остальные в потоке есть
+        for gone in self.CHECKED:
+            checks: list[tuple[bool, str]] = []
+            sub_page_checks(checks,
+                            self.stream(*[m for m in self.CHECKED if m != gone]))
+            self.assertEqual(len(failures(checks)), 1,
+                             f"пропажа «{gone}» обязана ронять один check")
+
+    def test_unbound_page_keys_mutation_fails(self):
+        # ветка pageup/pagedown снята в trashMachine: клавиши шага не перерисовывают кадр —
+        # в потоке только первый кадр суб-экрана («> t01»)
+        checks: list[tuple[bool, str]] = []
+        sub_page_checks(checks, self.stream(M_T01))
+        self.assertEqual(len(failures(checks)), 4)
+
+    def test_page_size_one_mutation_fails(self):
+        # ±PAGE_SIZE→±1: PgDn×3 дал курсор 3 («> t04»), PgUp×2 — 1 («> t02»):
+        # маркеров страницы и прокрутки в потоке нет
+        checks: list[tuple[bool, str]] = []
+        sub_page_checks(checks, self.stream(M_T01, "> t02", "> t03", "> t04"))
+        self.assertEqual(len(failures(checks)), 4)
+
+    def test_wrap_mutation_fails(self):
+        # круг вместо зажима: PgDn×3 (20+10=30 > 29) вернул бы курсор в начало —
+        # «> t30» (зажим+прокрутка) и «> t10» (PgUp от конца) пропали бы
+        checks: list[tuple[bool, str]] = []
+        sub_page_checks(checks, self.stream(M_T01, M_SP1, M_SP2))
+        self.assertEqual(len(failures(checks)), 2)
+
+    def test_scroll_broken_mutation_fails(self):
+        # scrollTop→0: PgDn/PgUp работают («> t11», «> t21», «> t10» есть), но строка t30
+        # (индекс списка 30) в окно [0..27] не попадает — «> t30» в поток не попала бы
+        checks: list[tuple[bool, str]] = []
+        sub_page_checks(checks, self.stream(M_T01, M_SP1, M_SP2, M_SPUP))
+        self.assertEqual(len(failures(checks)), 1)
+        self.assertIn("t30", failures(checks)[0])
+
+    def test_pgsub_list_geometry(self):
+        # список суб-экрана обязан быть длиннее кадра: заголовок + записи + сепаратор;
+        # строка последней записи обязана быть ЗА окном первого кадра — иначе проверка
+        # прокрутки вакуумна; «Корзина» обязана быть достижима ↓ за PGSUB_ENVS+2 шагов
+        rows = 1 + PGSUB_TRASH + 1          # заголовок + t01..t30 + сепаратор
+        content = ROWS - 4                  # CHROME_ROWS = 4 (src/render.ts)
+        self.assertGreater(rows, content)
+        self.assertGreater(1 + PGSUB_TRASH - 1, content - 1)   # индекс строки t30 > первого окна
+
+    def test_pgsub_phase_wired(self):
+        # фаза обязана быть в PHASES (иначе проверка живёт только в тестах)
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("pgsub", names)
+        needles = next(ns for name, _, ns in PHASES if name == "pgsub")
+        self.assertIn(M_T01, needles)
+        steps = steps_of("pgsub")
+        self.assertEqual(steps[0].wait_for, M_LIST)
+        self.assertEqual(steps[-1].wait_for, EXIT_MARK)
+
+    def test_pgsub_steps_send_page_keys(self):
+        # без шагов с этими байтами проверка фазы «pgsub» была бы вакуумной;
+        # курсор обязан доходить до «Корзина»: список = основной + g01..g03 + «Создать» + «Корзина»
+        steps = steps_pgsub()
+        keys = [k for step in steps for k in step.keys]
+        self.assertGreaterEqual(keys.count(CSI_PAGE_DOWN), 3)
+        self.assertGreaterEqual(keys.count(CSI_PAGE_UP), 2)
+        enter_step = next(s for s in steps if ENTER in s.keys)
+        self.assertEqual(enter_step.keys[:PGSUB_ENVS + 2], (DOWN,) * (PGSUB_ENVS + 2))
+
+    def test_pgsub_step_order_and_gates(self):
+        # гейт шага читается ДО его клавиш: PgDn×1 уходит из первого кадра суб-экрана
+        # (diff не вернёт «> t01» — wait_for=None), PgDn×2 из «> t11», PgDn×3 из «> t21»,
+        # PgUp×2 из «> t30», Esc из «> t10» (закрывает суб-экран), второй Esc — выход
+        steps = steps_pgsub()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_T01, None, M_SP1, M_SP2, M_SP3, M_SPUP, M_LIST,
+                          EXIT_MARK])
+        self.assertEqual([s.keys for s in steps],
+                         [(), (DOWN,) * (PGSUB_ENVS + 2) + (ENTER,), (), (CSI_PAGE_DOWN,),
+                          (CSI_PAGE_DOWN,), (CSI_PAGE_DOWN,), (CSI_PAGE_UP, CSI_PAGE_UP),
+                          (ESC,), (ESC,), ()])
+
+
 class FingerprintTest(unittest.TestCase):
     def test_symlink_dir_and_content_are_distinguished(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1141,6 +1247,14 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_CORZINA, "> " + ru["envs.trash"].replace("{n}", "0"))
         self.assertEqual(M_PAGE_FIRST, f"p{PAGE_ENVS:02d}")
 
+    def test_pgsub_markers_use_fixture(self):
+        # имена t01..t30 и префикс «> » — фикстура и раскладка списка, не словарь;
+        # но маркер последней записи обязан быть связан с числом записей фикстуры:
+        # правка PGSUB_TRASH без правки маркера сломала бы фазу видимым образом
+        self.assertEqual(M_T01, "> t01")
+        self.assertEqual(M_SP1, "> t11")
+        self.assertEqual(M_SP3, f"> t{PGSUB_TRASH:02d}")
+
     def test_markers_are_distinct(self):
         markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
@@ -1152,7 +1266,8 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_CONFLICT_DONE, M_GAP_TITLE, M_GAP_DECLARED, M_GAP_CONFIRM,
                    M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_BUSY, M_GAP_DONE,
                    M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT,
-                   M_NARROW_FOOT, M_NO_INFO_PATH, M_NO_SPACE_HINT)
+                   M_NARROW_FOOT, M_NO_INFO_PATH, M_NO_SPACE_HINT,
+                   M_T01, M_SP1, M_SP2, M_SP3, M_SPUP)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
 
@@ -1198,9 +1313,9 @@ class ThresholdTest(unittest.TestCase):
         import demo.ptycheck as pc
 
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
-                   "page_checks", "store_linked_checks", "store_off_checks", "registry_frame_checks",
-                   "repair_checks", "conflict_checks", "gap_checks", "narrow_layout_checks",
-                   "debug_log_check")
+                   "page_checks", "sub_page_checks", "store_linked_checks", "store_off_checks",
+                   "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
+                   "narrow_layout_checks", "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
         try:
@@ -1230,7 +1345,8 @@ class ThresholdTest(unittest.TestCase):
             needles = {name: ns for name, _, ns in PHASES}
             # Кадр-заглушка со всеми маркерами этих фаз: порядок первых четырёх
             # вкладок держит tab_checks, а M_LIST обязана появиться после «О программе».
-            page_markers = (M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2)
+            page_markers = (M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2,
+                            M_T01, M_SP1, M_SP2, M_SP3, M_SPUP)
             head = (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_LIST)
             markers = head + tuple(m for m in dict.fromkeys(
                 needles["on"] + needles["off"] + page_markers) if m not in head)
@@ -1266,6 +1382,9 @@ class ThresholdTest(unittest.TestCase):
             store_off_checks(checks, fx)
             stream_checks(checks, text, COLS, ROWS, needles["page"])
             page_checks(checks, text)
+            # фаза «pgsub»: pageJump на суб-экране «Корзина» (вне reducerMain)
+            stream_checks(checks, text, COLS, ROWS, needles["pgsub"])
+            sub_page_checks(checks, text)
             # фаза «узкий кадр»: свои размеры (40×10), свои маркеры одноколоночной раскладки
             narrow_text = fake_stream(markers=(M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT,
                                                M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS,

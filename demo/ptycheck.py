@@ -15,6 +15,10 @@
   шагают списком «Окружения» длиннее кадра на страницу, окно списка (scrollTop)
   прокручивается — позитивная сторона, `page_checks` (отрицательная — `csi_checks`:
   PageUp в текстовом поле — мусор);
+* pageJump вне reducerMain (карточка «PTY-проверка pageJump на экранах вне reducerMain»):
+  PgDn/PgUp в суб-экране «Корзина» со списком длиннее кадра — привязка живёт в машине
+  суб-экрана (`trashMachine`, `src/state-trash.ts`), а не в `reducerMain`, и мутация
+  этой ветки фазой «пагинация» не ловится — позитивная сторона, `sub_page_checks`;
 * текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
   строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
@@ -185,6 +189,21 @@ M_PGD2 = "> p20"               # PgDn×2: выделенная строка p20 
 M_CORZINA = "> Корзина (0)"    # PgDn×3: зажим на последней строке + окно прокручено
 M_PGUP2 = "> p09"              # PgUp×2 от «Корзина» (29→19→9): выделенная строка p09
 
+# Фаза «pgsub» (pageJump вне reducerMain): суб-экран «Корзина» со списком длиннее кадра.
+# pageJump привязан и в машинах суб-экранов (trashMachine, src/state-trash.ts) — мутация
+# этой ветки фазой «пагинация» (reducerMain) не ловится. Запись корзины — каталог
+# `<имя>@<unix-мс>` (parseDirName); метки фиксированные и убывающие: sortEntries ставит
+# новые сверху, поэтому индекс i списка — всегда t{i+1:02d}, независимо от часов прогона.
+# Содержимое записей listTrash не смотрит — достаточно каталогов.
+PGSUB_ENVS = 3                 # g01..g03: список «Окружения» короткий — «Корзина» на ↓×(PGSUB_ENVS+2)
+PGSUB_TRASH = 30               # t01..t30: заголовок + 30 записей + сепаратор = 32 строки против 28 строк контента
+PGSUB_TS_BASE = 1735689600000  # 2025-01-01T00:00:00Z — метки не зависят от времени прогона
+M_T01 = "> t01"                # суб-экран открыт: курсор 0 — выбрана первая (самая новая) запись
+M_SP1 = "> t11"                # PgDn×1: курсор 10
+M_SP2 = "> t21"                # PgDn×2: курсор 20
+M_SP3 = "> t30"                # PgDn×3: зажим конца (29) + прокрутка окна (строка t30 вне первого окна [0..27])
+M_SPUP = "> t10"               # PgUp×2: 29→19→9
+
 # CSI-клавиши, которые рассыпались на печатные символы (карточка про escape-последовательности):
 # `Delete` → `~`, `Shift+Right` → `;`, `5`, `C`, `PageUp` → `~`. В поле имени копии это мусор,
 # а отказ валидации имени на Enter выглядел неправдой.
@@ -323,6 +342,25 @@ def make_sandbox_bin(fx: dict[str, Path]) -> None:
     (bin_dir / "npm").chmod(0o755)
 
 
+def make_pgsub_root(path: Path) -> None:
+    """Корень фазы «pgsub»: окружения g01..g03 и `.trash` с записями t01..t30.
+
+    Список суб-экрана «Корзина» длиннее кадра (заголовок + 30 записей + сепаратор =
+    32 строки против 28 строк контента), поэтому PgDn/PgUp видны и выделенной строкой,
+    и прокруткой окна. Метки записей фиксированные и убывающие — порядок списка
+    (новые сверху) детерминирован: индекс i — t{i+1:02d}.
+    """
+
+    path.mkdir(parents=True, exist_ok=True)
+    write_json(path / ".pi-env.json", {"language": "ru"})
+    for i in range(1, PGSUB_ENVS + 1):
+        (path / f"g{i:02d}").mkdir(exist_ok=True)
+    trash = path / ".trash"
+    for i in range(1, PGSUB_TRASH + 1):
+        ts = PGSUB_TS_BASE - (i - 1) * 60_000
+        (trash / f"t{i:02d}@{ts}").mkdir(parents=True, exist_ok=True)
+
+
 def make_fixture(sandbox: Path) -> dict[str, Path]:
     """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`,
     корень фазы «пагинация» `page/` (p01..p27 — список длиннее кадра).
@@ -365,8 +403,10 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     make_sandbox_bin(fx={"home": home})
     page_root = sandbox / "page"
     make_page_root(page_root)
+    pgsub_root = sandbox / "pgsub"
+    make_pgsub_root(pgsub_root)
     return {"root": root, "agent": agent, "env": env, "home": home,
-            "store": root / ".store", "page_root": page_root}
+            "store": root / ".store", "page_root": page_root, "pgsub_root": pgsub_root}
 
 
 def child_env(fx: dict[str, Path], root: Path) -> dict[str, str]:
@@ -746,6 +786,32 @@ def steps_page() -> list[Step]:
     ]
 
 
+def steps_pgsub() -> list[Step]:
+    """Фаза «pgsub»: PgDn/PgUp в суб-экране «Корзина» — pageJump вне reducerMain.
+
+    Ветку pageup/pagedown держит `trashMachine` (`src/state-trash.ts`), а не `reducerMain`:
+    снятие этой ветки роняет клавиши шага в общую машину (кадр не перерисовывается — прогон
+    падает по wait_for). Гейт шага читается ДО его клавиш: PgDn×1 уходит из ПЕРВОГО кадра
+    суб-экрана (diff не перерисовывает неизменные строки — wait_for=None), PgDn×2 — из
+    «> t11», PgDn×3 — из «> t21» (зажим конца: 29), PgUp×2 — из «> t30». Дальше Esc закрывает
+    суб-экран (гейт — список окружений, перерисованный после закрытия), второй Esc — выход.
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        # ↓×(PGSUB_ENVS+2) → «Корзина (30)» → Enter: суб-экран открывается.
+        Step(keys=(DOWN,) * (PGSUB_ENVS + 2) + (ENTER,), wait_for=None, per_key=0.08, after=0.6),
+        Step(keys=(), wait_for=M_T01, per_key=0.0, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=None, per_key=0.08, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=M_SP1, per_key=0.08, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=M_SP2, per_key=0.08, after=0.5),
+        Step(keys=(CSI_PAGE_UP, CSI_PAGE_UP), wait_for=M_SP3, per_key=0.08, after=0.4),
+        Step(keys=(ESC,), wait_for=M_SPUP, per_key=0.0, after=0.5),
+        Step(keys=(ESC,), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
 # ---------------------------------------------------------------- проверки
 
 def expect(checks: list[tuple[bool, str]], ok: bool, label: str) -> None:
@@ -850,6 +916,35 @@ def page_checks(checks: list[tuple[bool, str]], text: str) -> None:
            "«> Корзина (0)», а не переход по кругу")
     expect(checks, M_PGUP2 in text,
            "PgUp двигает курсор на страницу вверх: 29→19→9 — выделенная строка «> p09»")
+
+
+def sub_page_checks(checks: list[tuple[bool, str]], text: str) -> None:
+    """Позитивная сторона PgUp/PgDn ВНЕ reducerMain: суб-экран «Корзина» (фаза «pgsub»).
+
+    Привязка страницы живёт в машине суб-экрана (`trashMachine`, `src/state-trash.ts`):
+    ветку pageup/pagedown держит НЕ `reducerMain`, и её мутация фазой «пагинация»
+    (список «Окружения») не ловится. Список длиннее кадра (заголовок + 30 записей +
+    сепаратор = 32 строки против 28 строк контента), поэтому PgDn/PgUp видны двумя
+    признаками: выделенная строка (префикс «> » — только у выделенной) и прокрутка окна:
+    строка t30 (индекс списка 30) попадает в окно только когда курсор у конца (scrollTop=3,
+    первое окно [0..27] её не содержит). Мутации: снятая ветка pageup/pagedown в
+    `trashMachine` — клавиши шага не перерисовывают кадр (прогон падает по wait_for);
+    ±PAGE_SIZE→±1 — выделенная строка другое имя («> t02» вместо «> t11»); круг вместо
+    зажима — PgDn×3 вернул бы курсор в начало («> t30» пропала бы); scrollTop→0 —
+    «> t30» в поток не попала бы.
+    """
+
+    expect(checks, M_T01 in text,
+           "суб-экран «Корзина» открыт и список не пуст: курсор 0 — выбрана первая запись «> t01»")
+    expect(checks, M_SP1 in text,
+           "PgDn в trashMachine двигает курсор на страницу вниз: выделенная строка «> t11» (индекс 10)")
+    expect(checks, M_SP2 in text,
+           "PgDn×2: выделенная строка «> t21» (индекс 20)")
+    expect(checks, M_SP3 in text,
+           "PgDn×3 зажат на границе: 20+10=30 > 29 — курсор на последней записи «> t30», "
+           "и окно прокрутилось (строка t30 вне первого окна [0..27])")
+    expect(checks, M_SPUP in text,
+           "PgUp двигает курсор на страницу вверх: 29→19→9 — выделенная строка «> t10»")
 
 
 def tab_checks(checks: list[tuple[bool, str]], text: str) -> None:
@@ -1154,7 +1249,7 @@ def store_off_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> Non
 
 
 def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
-    for key in ("root", "page_root"):
+    for key in ("root", "page_root", "pgsub_root"):
         root = fx.get(key)
         if root is None:
             continue
@@ -1235,6 +1330,7 @@ PHASES = (
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
+    ("pgsub", "pageJump суб-экрана", (M_T01,)),
 )
 
 # Файловое состояние `<store>/settings.json` перед фазой (`apply_registry_state`).
@@ -1272,6 +1368,8 @@ def steps_of(name: str) -> list[Step]:
         return steps_gap()
     if name == "narrow":
         return steps_narrow()
+    if name == "pgsub":
+        return steps_pgsub()
     return steps_registry(REGISTRY_MARKERS[name])
 
 
@@ -1285,10 +1383,15 @@ def phase_dims(name: str, args: argparse.Namespace) -> tuple[int, int]:
 
 
 def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespace) -> str:
-    # Фаза «пагинация» живёт на своём корне: список длиннее кадра (p01..p27), окно
-    # прокручивается. На корне фикстуры список короткий (основной + e0), scrollTop
-    # всегда 0 — проверки прокрутки были бы вакуумными.
-    root = fx["page_root"] if name == "page" else fx["root"]
+    # Фазы «пагинация» и «pgsub» живут на своих корнях: списки длиннее кадра (p01..p27
+    # и 30 записей корзины), окно прокручивается. На корне фикстуры списки короткие
+    # (основной + e0, пустая корзина), scrollTop всегда 0 — проверки прокрутки были бы вакуумными.
+    if name == "page":
+        root = fx["page_root"]
+    elif name == "pgsub":
+        root = fx["pgsub_root"]
+    else:
+        root = fx["root"]
     cols, rows = phase_dims(name, args)
     cast = Path(args.cast.replace("{phase}", name))
     chunks = record(launch(root, dist), cwd=REPO, cols=cols, rows=rows,
@@ -1311,9 +1414,11 @@ def main(argv: Sequence[str]) -> int:
         sandbox.mkdir(parents=True, exist_ok=True)
         fx = {"root": sandbox / "root", "agent": sandbox / "agent",
               "env": sandbox / "root" / ENV_NAME, "home": sandbox / "home",
-              "store": sandbox / "root" / ".store", "page_root": sandbox / "page"}
+              "store": sandbox / "root" / ".store", "page_root": sandbox / "page",
+              "pgsub_root": sandbox / "pgsub"}
         make_sandbox_bin(fx)
         make_page_root(sandbox / "page")
+        make_pgsub_root(sandbox / "pgsub")
     else:
         fx = make_fixture(sandbox)
 
@@ -1365,6 +1470,8 @@ def main(argv: Sequence[str]) -> int:
             store_off_checks(checks, fx)
         elif name == "narrow":
             narrow_layout_checks(checks, text)
+        elif name == "pgsub":
+            sub_page_checks(checks, text)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
             # файл, хук проверяет кадр этого же состояния)
