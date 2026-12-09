@@ -54,7 +54,8 @@ function countOccurrences(content, needle) {
 
 function runCommand(command) {
   return new Promise((resolvePromise) => {
-    const child = spawn(command, { shell: true, stdio: 'inherit', cwd: process.cwd() });
+    // Внешняя переменная `child` (не локальная): сигнальный handler убивает именно её.
+    child = spawn(command, { shell: true, stdio: 'inherit', cwd: process.cwd() });
     child.on('exit', (code, signal) => resolvePromise({ code, signal }));
     child.on('error', (err) => {
       console.error(`mutate: не удалось запустить команду: ${err.message}`);

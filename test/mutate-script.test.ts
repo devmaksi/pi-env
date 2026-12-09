@@ -4,12 +4,19 @@
  * временный файл в tmpdir, --run — короткие команды вида `node -e "process.exit(1)"`.
  * Покрываются: ошибки аргументов (выход 2, файл не тронут), восстановление из копии байт
  * в байт после успешного и упавшего --run, проброс кода выхода, --expect pass, однократность
- * замены и неинтерпретация `$` в --new.
+ * замены и неинтерпретация `$` в --new, сигнал SIGTERM/SIGINT во время долгого --run (код 130,
+ * restore вне finally, ребёнок снят) и ошибка запуска — заведомо несуществующая команда.
+ *
+ * Граница ветки child.on('error') в runCommand: при shell:true она на POSIX недостижима —
+ * несуществующая команда даёт exit 127 от самого shell (проверено экспериментом), а NUL-байт
+ * в команде spawn отбраковывает синхронно (ERR_INVALID_ARG_VALUE), даже до события 'error'.
+ * Тест «ошибки запуска» потому проверяет достижимый сценарий — код 127 через shell.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +45,25 @@ function fixture(t: { after: (fn: () => void) => void }): { dir: string; file: s
 }
 
 const read = (file: string): string => readFileSync(file, 'utf8');
+
+/** Опрос предиката до таймаута: сигнал и смерть ребёнка асинхронны, точной точки нет. */
+async function waitFor(pred: () => boolean, timeoutMs: number, what: string): Promise<void> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    if (pred()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`waitFor: таймаут — ${what}`);
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
 
 // --- Ветки ошибок аргументов: выход 2, файл не тронут -----------------------------------
 
@@ -141,6 +167,80 @@ test('mutate: --expect pass, но --run упал — «ожидание НЕ п�
   assert.equal(r.code, 3); // проброс кода --run, а не 2: это не ошибка скрипта
   assert.match(r.stdout, /убита/);
   assert.match(r.stdout, /ожидание НЕ подтверждено/);
+  assert.equal(read(fx.file), fx.original);
+});
+
+// --- Сигнал во время долгого --run: restore вне finally, код 130, ребёнок снят ----------
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  test(`mutate: ${signal} во время долгого --run — код 130, файл восстановлен байт в байт, ребёнок снят`, async (t) => {
+    const fx = fixture(t);
+    const pidFile = join(fx.dir, 'run.pid');
+    // --run сам пишет свой pid и живёт 5 с: по pid-файлу видно, что ребёнок запущен,
+    // и по смерти pid — что handler снял именно его, а не только mutate.
+    // `exec` обязателен: dash не подменяет процесс для одиночной команды, и без него
+    // pid-файл записал бы внука, а handler убивает ПРЯМОГО ребёнка (sh).
+    const child: ChildProcess = spawn(
+      process.execPath,
+      [
+        scriptPath,
+        '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+        '--run',
+        `exec ${process.execPath} -e "require('fs').writeFileSync('${pidFile}', String(process.pid)); setTimeout(() => {}, 5000)"`,
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (existsSync(pidFile)) rmSync(pidFile, { force: true });
+    });
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout!.on('data', (d) => { stdout += d; });
+    child.stderr!.on('data', (d) => { stderr += d; });
+
+    const exited = new Promise<{ code: number | null }>((res) => {
+      child.on('exit', (code) => res({ code }));
+    });
+
+    // Ждём, пока mutate дойдёт до запуска команды (его лог + pid-файл ребёнка).
+    await waitFor(
+      () => stdout.includes('мутация применена') && existsSync(pidFile),
+      5000,
+      'mutate запустил --run',
+    );
+    const runPid = Number(readFileSync(pidFile, 'utf8'));
+    assert.ok(Number.isInteger(runPid) && runPid > 0, `pid-файл содержит не pid: ${readFileSync(pidFile, 'utf8')}`);
+
+    const t0 = Date.now();
+    child.kill(signal);
+    const { code } = await exited;
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 130, `ожидался код 130 от сигнального handler'а`);
+    assert.ok(elapsed < 4000, `выход затянулся на ${elapsed} мс — handler не снял процесс сразу`);
+    assert.match(stderr, new RegExp(`получен ${signal}`));
+    assert.match(stderr, /файл восстановлен из копии/);
+    assert.equal(read(fx.file), fx.original); // restore вне finally: процесс ушёл через process.exit
+    await waitFor(() => !pidAlive(runPid), 3000, `ребёнок --run (pid ${runPid}) снят сигналом`);
+  });
+}
+
+// --- Ошибка запуска --run: достижимая ветка при shell:true ------------------------------
+
+test('mutate: --run — несуществующая команда: код 127 через shell, «убита», файл восстановлен', (t) => {
+  const fx = fixture(t);
+  // shell:true исполняет команду через /bin/sh, поэтому несуществующая команда — это не
+  // событие 'error' spawn'а (недостижимо на POSIX), а exit 127 от самого shell.
+  const r = runMutate([
+    '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+    '--run', 'definitely-missing-command-xyz-918273',
+  ]);
+  assert.equal(r.code, 127); // проброс кода shell, а не 2: это не ошибка аргументов скрипта
+  assert.match(r.stdout, /убита/);
+  assert.match(r.stdout, /ожидание подтверждено/);
+  assert.match(r.stdout, /восстановлен из копии/);
   assert.equal(read(fx.file), fx.original);
 });
 
