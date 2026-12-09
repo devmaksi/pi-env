@@ -7,16 +7,17 @@
  * замены и неинтерпретация `$` в --new, сигнал SIGTERM/SIGINT во время долгого --run (код 130,
  * restore вне finally, ребёнок снят) и ошибка запуска — заведомо несуществующая команда.
  *
- * Граница ветки child.on('error') в runCommand: при shell:true она на POSIX недостижима —
+ * Граница ветки child.on('error') в runCommand: при shell:true она практически недостижима на POSIX —
  * несуществующая команда даёт exit 127 от самого shell (проверено экспериментом), а NUL-байт
  * в команде spawn отбраковывает синхронно (ERR_INVALID_ARG_VALUE), даже до события 'error'.
+ * Реальные триггеры 'error' — исчерпание fd (EMFILE/ENFILE) или отсутствие /bin/sh.
  * Тест «ошибки запуска» потому проверяет достижимый сценарий — код 127 через shell.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,9 +60,30 @@ async function waitFor(pred: () => boolean, timeoutMs: number, what: string): Pr
 function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+  // kill(pid, 0) успешен и для unreaped зомби: когда mutate умер, а новый родитель
+  // (PID 1) не пожинает, ребёнок висит зомби навсегда, и тест считал бы его живым,
+  // хотя сигнал свою работу сделал. На Linux состояние проверяется напрямую; там,
+  // где /proc нет, полагаемся на пожинание init'а (systemd пожинает).
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // формат «pid (comm) state ...»: comm может содержать пробелы и скобки —
+    // состояние стоит после ЗАКРЫВАЮЩЕЙ скобки
+    const close = stat.lastIndexOf(')');
+    return stat[close + 2] !== 'Z';
+  } catch {
+    return true; // нет /proc или процесс успел сменить pid — считаем живым, опрос повторится
+  }
+}
+
+/** Пид-файл готов, когда НЕПУСТ: existsSync истинно и между созданием файла и его записью. */
+function fileHasContent(path: string): boolean {
+  try {
+    return statSync(path).size > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -204,9 +226,9 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
       child.on('exit', (code) => res({ code }));
     });
 
-    // Ждём, пока mutate дойдёт до запуска команды (его лог + pid-файл ребёнка).
+    // Ждём, пока mutate дойдёт до запуска команды (его лог + непустой pid-файл ребёнка).
     await waitFor(
-      () => stdout.includes('мутация применена') && existsSync(pidFile),
+      () => stdout.includes('мутация применена') && fileHasContent(pidFile),
       5000,
       'mutate запустил --run',
     );
@@ -232,7 +254,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 test('mutate: --run — несуществующая команда: код 127 через shell, «убита», файл восстановлен', (t) => {
   const fx = fixture(t);
   // shell:true исполняет команду через /bin/sh, поэтому несуществующая команда — это не
-  // событие 'error' spawn'а (недостижимо на POSIX), а exit 127 от самого shell.
+  // событие 'error' spawn'а (практически недостижимо на POSIX — см. шапку файла),
+  // а exit 127 от самого shell.
   const r = runMutate([
     '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
     '--run', 'definitely-missing-command-xyz-918273',
