@@ -30,9 +30,12 @@
   в песочнице и не трогает живой каталог агента;
 * вкладка «Расширения» честно называет состояние реестра хранилища: пустой реестр — не
   «не подключено», а нечитаемый (висячая ссылка, каталог вместо файла) не обещает
-  установку там, где pi по этому состоянию файла ничего не создаст; файл без прав
-  (chmod 000) советует восстановить доступ, а не «пересоздайте вручную», и фаза
-  пропускается под root — root не слушает права (фазы `registry-*`, `registry_frame_checks`);
+  установку там, где pi по этому состоянию файла ничего не создаст; битое содержимое
+  (`<store>/settings.json` = «{ не json», файл читаем) — не «реестр пуст», а та же строка
+  «не читается» с путём файла и причиной разбора (карточка «PTY-фаза «битый реестр»»);
+  файл без прав (chmod 000) советует восстановить доступ, а не «пересоздайте вручную»,
+  и фаза пропускается под root — root не слушает права
+  (фазы `registry-*`, `registry_frame_checks`);
 * `R` на строке окружения чинит оборванные связи: между фазами симлинки `models.json` и
   всех семи корней становятся висячими, клавиша обязана восстановить их и сказать об этом
   (фаза `repair`, `repair_checks`);
@@ -198,6 +201,12 @@ M_MANUAL_HINT = "Пересоздайте <store>/settings.json вручную" 
 M_UNREADABLE_HINT = "Восстановите доступ к <store>/settings.json"  # ext.store.registry-broken.hint-unreadable (литерал <store>)
 M_STORE_NOT_CONNECTED = "Хранилище не подключено"  # ext.store.empty
 M_REGISTRY_PATH = "Реестр: "  # префикс ext.store.registry-broken.path: '{v}' — цель ссылки
+# Фаза `registry-corrupt`: причина разбора битого содержимое — начало строки
+# envs.problem.settings («settings.json не читается: {v}", '{v}' — текст сбоя JSON.parse):
+# колонка режет остаток по ширине, поэтому маркер — видимое начало (тот же расчёт, что у
+# M_CONFLICT_UNRESOLVED). Появление строки доказывает, что причина напечатана: при
+# `reason === null` секция не пушит её вовсе (src/sections.ts).
+M_CORRUPT_REASON = "settings.json не читается:"
 # Фаза `repair`: статус починки связей (начало status.store-repaired — полный текст с
 # «(модели, пакеты и артефакты)» в футер влезает, но префикс не зависит от его длины).
 M_STORE_REPAIRED = "Связь с хранилищем восстановлена"
@@ -813,6 +822,11 @@ def apply_registry_state(fx: dict[str, Path], kind: str) -> None:
         reg.symlink_to("gone/settings.json")
     elif kind == "dir":
         reg.mkdir()
+    elif kind == "corrupt":
+        # Файл на месте и ЧИТАЕТСЯ, но содержимое не разбирается (терпимый парсер
+        # readJsonFileDetailed не спасает): `storeRegistryFileState` → `present`,
+        # `storeRegistryCorruptInfo` → путь файла и текст сбоя разбора.
+        reg.write_text("{ не json", encoding="utf-8")
     elif kind == "unreadable":
         # Файл на месте, но без прав (chmod 000): `storeRegistryFileState` → `broken`
         # (accessSync R_OK ловит EACCES), `storeRegistryBrokenInfo` → цель null + unreadable.
@@ -1807,6 +1821,25 @@ def registry_frame_checks(checks: list[tuple[bool, str]], text: str, fx: dict[st
             (M_REGISTRY_PATH, False, "нечитаемый реестр (нет прав): цели записи нет — «Реестр: …» не появляется"),
             (M_STORE_NOT_CONNECTED, False, "нечитаемый реестр (нет прав): «Хранилище не подключено» не появляется"),
         ]
+    elif kind == "corrupt":
+        # Файл на месте и читается, но содержимое не разбирается: строка та же, что у
+        # нечитаемого реестра, путь — сам файл реестра, причина — текст сбоя разбора.
+        # «Реестр хранилища пуст…» было бы неправдой — объявлений нет не потому, что их нет,
+        # а потому что реестр не разобрать; установка не обещается (pi битый settings.json
+        # не перезаписывает: код 0, «Installed» и ноль записей — ложный успех), и
+        # «Восстановите доступ…» — не про права: файл читается. Маркер причины — видимое
+        # начало строки: текст JSON.parse длинный, колонка режет остаток по ширине.
+        pairs = [
+            (M_REGISTRY_BROKEN, True, "битое содержимое: строка «Реестр хранилища не читается»"),
+            (registry_path_marker(str(store / "settings.json"), cols), True,
+             "битое содержимое: путь показан — сам файл реестра"),
+            (M_CORRUPT_REASON, True, "битое содержимое: причина разбора печатается («settings.json не читается: …»)"),
+            (M_MANUAL_HINT, True, "битое содержимое: подсказка ручной починки"),
+            (M_INSTALL_HINT, False, "битое содержимое: установка не обещается (pi битый файл не перезапишет)"),
+            (M_UNREADABLE_HINT, False, "битое содержимое: «Восстановите доступ…» — не про права"),
+            (M_REGISTRY_EMPTY, False, "битое содержимое: «Реестр хранилища пуст…» не появляется (прежний дефект)"),
+            (M_STORE_NOT_CONNECTED, False, "битое содержимое: «Хранилище не подключено» не появляется"),
+        ]
     else:
         raise ValueError(f"неизвестное состояние реестра: {kind}")
     for marker, present, label in pairs:
@@ -2208,6 +2241,8 @@ PHASES = (
     ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
     ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
     ("registry-unreadable", "нечитаемый реестр: нет прав", (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
+    ("registry-corrupt", "битое содержимое реестра",
+     (M_REGISTRY_BROKEN, M_CORRUPT_REASON, M_MANUAL_HINT)),
     ("store-unreadable", "хранилище без прав (R)", (M_STORE_UNREADABLE,)),
     ("store-unreadable-ext", "хранилище без прав (вкладка «Расширения»)",
      (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
@@ -2231,6 +2266,7 @@ PHASE_SETUPS = {
     "registry-dangling-gone": "dangling-gone",
     "registry-dir": "dir",
     "registry-unreadable": "unreadable",
+    "registry-corrupt": "corrupt",
     "off": "restore",
 }
 
@@ -2241,6 +2277,7 @@ REGISTRY_MARKERS = {
     "registry-dangling-gone": M_REGISTRY_BROKEN,
     "registry-dir": M_REGISTRY_BROKEN,
     "registry-unreadable": M_REGISTRY_BROKEN,
+    "registry-corrupt": M_REGISTRY_BROKEN,
 }
 
 # Зависимости фаз: песочница общая, фаза стартует с состояния, которое создаёт зависимая.
@@ -2261,6 +2298,7 @@ PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "registry-dangling-gone": ("on",),
     "registry-dir": ("on",),
     "registry-unreadable": ("on",),
+    "registry-corrupt": ("on",),
     "store-unreadable": ("on",),
     "store-unreadable-ext": ("on",),
     "page": ("off",),

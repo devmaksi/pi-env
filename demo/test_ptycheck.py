@@ -52,7 +52,7 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            M_CONFLICT_CONFIRM, M_CONFLICT_DONE, M_CONFLICT_IN_STORE,
                            M_CONFLICT_TITLE, M_CONFLICT_UNRESOLVED, M_CONFLICT_WILL_INSTALL,
                            M_CONFLICT_WILL_REMOVE,
-                           M_CORZINA, M_DELETE_Z, M_ENABLE_UNREADABLE, M_END_CONTIG, M_EXT, M_FORM_ROW,
+                           M_CORZINA, M_CORRUPT_REASON, M_DELETE_Z, M_ENABLE_UNREADABLE, M_END_CONTIG, M_EXT, M_FORM_ROW,
                            M_FT01, M_FT11, M_FT21, M_FT30, M_FTUP, M_GAP_BUSY,
                            M_GAP_CONFIRM, M_GAP_DECLARED, M_GAP_DONE, M_GAP_TITLE,
                            M_GAP_WILL_INSTALL, M_GAP_WILL_REMOVE, M_HOME_SPLIT, M_INSTALL_BTN,
@@ -103,7 +103,8 @@ CARET_CHECKS = 3    # caret_checks: Home, End, Delete
 LINKED_CHECKS = 30  # store_linked_checks: 7 корней × 3 связи + состав + модели + корзина + снимки + реестр
 OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых + деревья пакетов + models.json + артефакты
 # registry_frame_checks: число проверок на состояние реестра (пара «позитив + отрицание»)
-REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5, "unreadable": 6}
+REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5, "unreadable": 6,
+                   "corrupt": 8}
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
 STORE_UNREADABLE_CHECKS = 13  # store_unreadable_checks: 4 пары кадра + models.json + 7 корней + режим cleanup
@@ -2158,6 +2159,51 @@ class RegistryChecksTest(unittest.TestCase):
             restore_registry_mode(fx, "on")
             self.assertEqual(reg.stat().st_mode & 0o777, 0o644)
 
+    def corrupt_stream(self, fx: dict[str, Path], extra: tuple[str, ...] = ()) -> str:
+        """Полный кадр corrupt-состояния плюс `extra` маркеры (для мутаций)."""
+
+        return fake_stream((M_REGISTRY_BROKEN,
+                            registry_path_marker(str(fx["store"] / "settings.json"), COLS),
+                            M_CORRUPT_REASON, M_MANUAL_HINT) + extra)
+
+    def test_corrupt_frame_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "corrupt")
+            checks = self.check(fx, self.corrupt_stream(fx), "corrupt")
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REGISTRY_CHECKS["corrupt"])
+
+    def test_corrupt_says_empty_registry_fails(self):
+        # мутация прежнего дефекта: неразобранное содержимое → «реестр пуст» — вкладка
+        # врала бы о причине (объявлений нет не потому, что их нет, а потому что не разобрать)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "corrupt")
+            checks = self.check(fx, self.corrupt_stream(fx, extra=(M_REGISTRY_EMPTY,)), "corrupt")
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("пуст", failures(checks)[0])
+
+    def test_corrupt_reason_missing_fails(self):
+        # мутация: «причина не печатается» — подсказка вела бы к файлу, который на вид исправен
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "corrupt")
+            stream = self.corrupt_stream(fx).replace(M_CORRUPT_REASON, "")
+            checks = self.check(fx, stream, "corrupt")
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("прич", failures(checks)[0])
+
+    def test_corrupt_install_promise_fails(self):
+        # мутация: установка обещана битому содержимому — pi битый settings.json не
+        # перезаписывает (код 0, «Installed», ноль записей): подсказка была бы ложью
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            apply_registry_state(fx, "corrupt")
+            stream = self.corrupt_stream(fx).replace(M_MANUAL_HINT, M_INSTALL_HINT)
+            checks = self.check(fx, stream, "corrupt")
+            self.assertEqual(len(failures(checks)), 2)
+
     def test_root_guard_skips_unreadable_under_root(self):
         # root не слушает права: фаза под root вакуумна (chmod 000 файл не ограничивает) —
         # её пропуск обязателен; другие фазы гардом не затрагиваются
@@ -2224,6 +2270,11 @@ class RegistryChecksTest(unittest.TestCase):
             self.assertFalse((fx["store"] / "gone").exists())
             apply_registry_state(fx, "dir")
             self.assertTrue(reg.is_dir() and not reg.is_symlink())
+            apply_registry_state(fx, "corrupt")
+            self.assertTrue(reg.is_file() and not reg.is_symlink())
+            # читаемый файл: причина — содержимое, а не права (режим не тронут setup'ом)
+            self.assertNotEqual(reg.stat().st_mode & 0o777, 0)
+            self.assertEqual(reg.read_text(encoding="utf-8"), "{ не json")
             apply_registry_state(fx, "unreadable")
             self.assertTrue(reg.is_file() and not reg.is_symlink())
             self.assertEqual(reg.stat().st_mode & 0o777, 0)
@@ -2237,7 +2288,7 @@ class RegistryChecksTest(unittest.TestCase):
         self.assertLess(names.index("on"), names.index("registry-empty"))
         self.assertLess(names.index("registry-dir"), names.index("off"))
         for phase in ("registry-empty", "registry-dangling", "registry-dangling-gone",
-                      "registry-dir", "registry-unreadable"):
+                      "registry-dir", "registry-unreadable", "registry-corrupt"):
             self.assertIn(phase, PHASE_SETUPS)
             self.assertIn(phase, REGISTRY_MARKERS)
             steps = steps_of(phase)
@@ -2258,7 +2309,7 @@ class RegistryChecksTest(unittest.TestCase):
         # её ключевые маркеры.
         names = [name for name, _, _ in PHASES]
         order = ("on", "repair", "conflict", "gap", "conflict-unreadable", "registry-empty",
-                 "registry-dir", "registry-unreadable", "store-unreadable",
+                 "registry-dir", "registry-unreadable", "registry-corrupt", "store-unreadable",
                  "store-unreadable-ext", "enable-unreadable", "off", "page", "narrow")
         for a, b in zip(order, order[1:]):
             self.assertLess(names.index(a), names.index(b), f"{a} обязана идти раньше {b}")
@@ -2274,6 +2325,9 @@ class RegistryChecksTest(unittest.TestCase):
             self.assertIn(marker, needles["enable-unreadable"])
         self.assertIn(M_LIST, needles["narrow"])
         self.assertIn(M_UNREADABLE_HINT, needles["registry-unreadable"])
+        # фаза «битое содержимое»: иглы — строка состояния, причина разбора и ручная подсказка
+        for marker in (M_REGISTRY_BROKEN, M_CORRUPT_REASON, M_MANUAL_HINT):
+            self.assertIn(marker, needles["registry-corrupt"])
         self.assertIn(M_STORE_UNREADABLE, needles["store-unreadable"])
 
     def test_phase_setup_dispatch(self):
@@ -2311,6 +2365,10 @@ class RegistryChecksTest(unittest.TestCase):
             self.assertEqual(reg.stat().st_mode & 0o777, 0)
             restore_registry_mode(fx, "registry-unreadable")
             self.assertEqual(reg.stat().st_mode & 0o777, 0o644)
+            # фаза «битое содержимое»: setup кладёт неразобранное содержимое в ЧИТАЕМЫЙ
+            # файл (причина — содержимое, а не права); cleanup режим не нужен
+            apply_phase_setup(fx, "registry-corrupt")
+            self.assertEqual(reg.read_text(encoding="utf-8"), "{ не json")
             # фаза без setup (например «on») песочницу не трогает
             before = read_json(fx["env"] / "settings.json")
             apply_phase_setup(fx, "on")
@@ -2349,6 +2407,9 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_INSTALL_BTN, "＋ " + ru["btn.install"])
         self.assertEqual(M_STORE_NOT_CONNECTED, ru["ext.store.empty"])
         self.assertEqual(M_REGISTRY_PATH, ru["ext.store.registry-broken.path"].replace("{v}", ""))
+        # фаза «битое содержимое»: причина — начало строки envs.problem.settings
+        # («{v}' — текст сбоя разбора, длинный и режется колонкой — маркер виден не весь)
+        self.assertEqual(M_CORRUPT_REASON, ru["envs.problem.settings"].replace("{v}", "").strip())
         # маркеры фаз «починка связи» и «S» — тоже из словаря (статусы — по префиксу:
         # полный текст в футер влезает, но маркер не обязан нести его всю длину)
         self.assertTrue(ru["status.store-repaired"].startswith(M_STORE_REPAIRED))
@@ -2425,7 +2486,7 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
                    M_NAME_INVALID, M_REGISTRY_EMPTY, M_REGISTRY_BROKEN, M_INSTALL_BTN,
                    M_INSTALL_HINT, M_MANUAL_HINT, M_UNREADABLE_HINT, M_STORE_NOT_CONNECTED,
-                   M_REGISTRY_PATH,
+                   M_REGISTRY_PATH, M_CORRUPT_REASON,
                    M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2, M_STORE_REPAIRED,
                    M_STORE_UNREADABLE, M_MODELS_UNREADABLE, M_NO_ACCESS_STORE,
                    M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
