@@ -15,12 +15,13 @@ PTY и пишет поток как asciinema cast v2, который ренде
 - `demo/test_ptycast.py` — тесты формата cast, alt-фикса, ожидания по маркеру и рендера.
 - `demo/script.py`, `demo/capture.py` — сценарий дубля и CLI съёмки.
 - `demo/ptycheck.py` — PTY-регрессия собранного `dist/index.js` (не съёмка): песочница вместо
-  живых каталогов, два прогона хранилища, 52 проверки кадра, клавиш и файловой системы.
+  живых каталогов, два прогона хранилища, проверки кадра, клавиш и файловой системы —
+  счётчик проверок печатает сам прогон («проверок: N, падений: M»): число в доке устаревает.
 
 ## Проверка стенда
 
 ```bash
-python3 -m unittest demo.test_ptycast demo.test_capture demo.test_ptycheck   # 53 теста
+python3 -m unittest demo.test_ptycast demo.test_capture demo.test_ptycheck
 python3 -m demo.selftest                        # demo/out/selftest.gif
 python3 -m demo.capture --selftest              # то же, через CLI
 ```
