@@ -194,6 +194,13 @@ export interface EditOptions {
    * а меняет только состав записями `settings.json` (`-skills/foo`).
    */
   linkedRoots?: readonly StoreRoot[];
+  /**
+   * Корни в состоянии `unreadable` (симлинк цел, но путь хранилища не читается —
+   * EACCES/EPERM). «Не связан» отсюда НЕ следует: stat сквозь симлинк падает в EACCES,
+   * и `existsSync` показал бы «корня нет» — правка стёрла бы записи состава молча.
+   * Такой корень правка НЕ трогает вовсе: ни файлов, ни записей `settings.<root>`.
+   */
+  unreadableRoots?: readonly StoreRoot[];
 }
 
 /**
@@ -251,12 +258,18 @@ export function updateEnvironmentAt(
   if (opts.modelSource !== undefined && !linked) copyModelFiles(opts.modelSource, envDir);
 
   const linkedRoots = new Set(opts.linkedRoots ?? []);
+  const unreadableRoots = new Set(opts.unreadableRoots ?? []);
   const sharedExt = linkedRoots.has('extensions');
   const sharedSkills = linkedRoots.has('skills');
+  // Несвязанный и нечитаемый — разные состояния: у несвязанного корня нет каталога
+  // (файлы свои), у нечитаемого каталог есть, но stat сквозь симлинк падает в EACCES
+  // и existsSync ответил бы «нет». Нечитаемый корень правка пропускает целиком.
+  const untouchableExt = sharedExt || unreadableRoots.has('extensions');
+  const untouchableSkills = sharedSkills || unreadableRoots.has('skills');
   if (opts.syncResources) {
     // Связанный корень — файлы хранилища: их не копируют и не удаляют при «Сохранить».
     const selectedTools = new Set((req.tools ?? []).map((t) => basename(t.path)));
-    for (const t of sharedExt ? [] : ctx.allTools) {
+    for (const t of untouchableExt ? [] : ctx.allTools) {
       const file = join(envDir, 'extensions', t.name);
       if (selectedTools.has(t.name) && !existsSync(file)) {
         mkdirSync(join(envDir, 'extensions'), { recursive: true });
@@ -267,7 +280,7 @@ export function updateEnvironmentAt(
     }
 
     const selectedSkills = new Set((req.skills ?? []).map(envSkillDirName));
-    for (const s of sharedSkills ? [] : ctx.allSkills) {
+    for (const s of untouchableSkills ? [] : ctx.allSkills) {
       const dirName = envSkillDirName(s);
       const dir = join(envDir, 'skills', dirName);
       if (selectedSkills.has(dirName) && !existsSync(dir)) {
@@ -298,8 +311,10 @@ export function updateEnvironmentAt(
   // поэтому пишется только при syncResources. Основной агент (syncResources:false) свои
   // extensions/ и skills/ не трогает — и его settings.json в этих ключах не трогаем.
   if (opts.syncResources) {
-    if (!sharedExt) writeResourceList(envDir, 'extensions', false, opts.storeDir, patch, unset, extSel);
-    if (!sharedSkills) writeResourceList(envDir, 'skills', false, opts.storeDir, patch, unset, skillsSel);
+    // Несвязанный корень: список файлов каталога. Нечитаемый — не трогать: его
+    // existsSync(<env>/<root>) дал бы EACCES и unset стёр бы записи состава молча.
+    if (!untouchableExt) writeResourceList(envDir, 'extensions', false, opts.storeDir, patch, unset, extSel);
+    if (!untouchableSkills) writeResourceList(envDir, 'skills', false, opts.storeDir, patch, unset, skillsSel);
   }
   // Связанный корень: состав — записи pi (`-` на каждый общий предмет вне отметки). Пишется
   // НЕЗависимо от ресурс-синхронизации: у основного агента syncResources:false, но отметки

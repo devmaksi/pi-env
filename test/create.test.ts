@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync, symlinkSync, lstatSync, readlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync, symlinkSync, lstatSync, readlinkSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateName, createEnvironment, readSettings, updateEnvironment, updateEnvironmentAt, cloneEnvironment } from '../src/create.js';
@@ -973,4 +973,92 @@ test('updateEnvironmentAt: основная форма пишет состав �
   // Файлы не тронуты: ресурс-синхронизации нет, общий каталог цел.
   assert.ok(existsSync(join(store, 'extensions', 'unmarked-ext.ts')));
   assert.ok(existsSync(join(env, 'extensions')), 'симлинк на месте');
+});
+
+// Корень в состоянии unreadable (симлинк цел, путь хранилища не читается) — «не связан», но НЕ «корня нет»:
+// stat сквозь симлинк падает в EACCES, existsSync ответил бы false, и правка стёрла бы записи состава
+// settings.<root> молча (а при выбранных предметах — упала бы на копировании в нечитаемый каталог).
+// doSubmit передаёт unreadableRoots из снимка rootLinks; правка такой корень не трогает вовсе.
+test('updateEnvironmentAt: unreadable-корень не тронут — состав не перезаписан, файлы не скопированы', () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'e-unreadable');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['extensions', 'skills', 'prompts', 'themes']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  mkdirSync(join(store, 'extensions', 'pkg'), { recursive: true });
+  writeFileSync(join(store, 'extensions', 'pkg', 'index.ts'), 'x');
+  mkdirSync(join(store, 'skills', 'a'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'a', 'SKILL.md'), 'a');
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({
+    extensions: ['-extensions/pkg/index.ts'],
+    skills: ['-skills/a'],
+    prompts: ['-prompts/x.md'],
+    themes: ['-themes/y.json'],
+  }));
+  // Предзаполненные отметки формы: без пропуска корня ресурс-синхронизация скопировала бы
+  // файлы в общий каталог, а writeResourceList перезаписал бы состав.
+  const tool = { name: 'pkg', path: join(store, 'extensions', 'pkg', 'index.ts') };
+  const skill = { name: 'a', path: join(store, 'skills', 'a') };
+  // Выбранный предмет, которого в общем каталоге нет: без пропуска корня он скопировался бы в него.
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'src', 'newtool.ts'), 'n');
+  const newTool = { name: 'newtool', path: join(root, 'src', 'newtool.ts') };
+  // Предмет каталога, которого нет в отметках: без пропуска корня он удалился бы из общего каталога.
+  writeFileSync(join(store, 'extensions', 'other.ts'), 'o');
+  const other = { name: 'other', path: join(store, 'extensions', 'other.ts') };
+  const res = updateEnvironmentAt(env, { name: 'e-unreadable', tools: [tool, newTool], skills: [skill] },
+    { allTools: [tool, newTool, other], allSkills: [skill] },
+    {
+      rename: false, syncResources: true, storeDir: store, linkedRoots: [],
+      unreadableRoots: ['extensions', 'skills', 'prompts', 'themes'],
+    }, 'ru');
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
+  const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.deepEqual(raw.extensions, ['-extensions/pkg/index.ts'], 'состав extensions не стёрт');
+  assert.deepEqual(raw.skills, ['-skills/a'], 'состав skills не стёрт');
+  assert.deepEqual(raw.prompts, ['-prompts/x.md'], 'состав prompts не тронут');
+  assert.deepEqual(raw.themes, ['-themes/y.json'], 'состав themes не тронут');
+  assert.deepEqual(readdirSync(join(store, 'extensions')).sort(), ['other.ts', 'pkg'], 'общий каталог не вырос (newtool не скопирован) и не уменьшился (other не удалён)');
+  assert.deepEqual(readdirSync(join(store, 'skills')), ['a'], 'общий каталог не вырос');
+});
+
+test('updateEnvironmentAt: нечитаемое хранилище (chmod 000) — unreadable-корни не тронуты', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  const env = join(root, 'e-unreadable');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['extensions', 'skills']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  mkdirSync(join(store, 'extensions', 'pkg'), { recursive: true });
+  writeFileSync(join(store, 'extensions', 'pkg', 'index.ts'), 'x');
+  writeFileSync(join(env, 'settings.json'), JSON.stringify({
+    extensions: ['-extensions/pkg/index.ts'],
+    skills: ['-skills/a'],
+  }));
+  const tool = { name: 'pkg', path: join(store, 'extensions', 'pkg', 'index.ts') };
+  try {
+    chmodSync(store, 0o000);
+    // Без пропуска unreadable-корня ресурс-синхронизация упала бы на копировании (EACCES),
+    // а writeResourceList стёр бы записи состава (existsSync сквозь симлинк → false).
+    const res = updateEnvironmentAt(env, { name: 'e-unreadable', tools: [tool] },
+      { allTools: [tool], allSkills: [] },
+      {
+        rename: false, syncResources: true, storeDir: store, linkedRoots: [],
+        unreadableRoots: ['extensions', 'skills'],
+      }, 'ru');
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+    assert.deepEqual(raw.extensions, ['-extensions/pkg/index.ts'], 'состав extensions не стёрт');
+    assert.deepEqual(raw.skills, ['-skills/a'], 'состав skills не стёрт');
+  } finally {
+    chmodSync(store, 0o755);
+  }
+  assert.ok(existsSync(join(store, 'extensions', 'pkg', 'index.ts')), 'общий каталог цел');
 });

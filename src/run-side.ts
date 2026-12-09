@@ -751,13 +751,17 @@ function doSubmit(loop: Loop, names: string[]): void {
   // Связанные корни берутся из снимка окружений, а не из флагов формы: флаги меняются
   // переключателем хранилища в этой же форме, а файлы уже переехали.
   const row = cr.mode === 'edit' ? loop.envs().find((e) => e.name === (cr.origName ?? cr.name)) : undefined;
-  const linkedRoots = STORE_ROOTS.filter((r) => row?.details.rootLinks[r] === 'linked');
+  const rootLinks = row?.details.rootLinks;
+  const linkedRoots = STORE_ROOTS.filter((r) => rootLinks?.[r] === 'linked');
+  // unreadable передаётся отдельно: «не linked» ≠ «нет» — stat сквозь симлинк на
+  // нечитаемый путь падает в EACCES, и правка стёрла бы записи состава settings.<root>.
+  const unreadableRoots = STORE_ROOTS.filter((r) => rootLinks?.[r] === 'unreadable');
   const res = cr.mode === 'edit'
     // Основное окружение: имя каталога и ресурсы (extensions/, skills/) не трогаются,
     // settings.json правится точечно.
     ? updateEnvironmentAt(formInstallDir(loop), req, { allTools: cat.tools, allSkills: cat.skills },
       {
-        rename: !cr.main, syncResources: !cr.main, ...store, linkedRoots,
+        rename: !cr.main, syncResources: !cr.main, ...store, linkedRoots, unreadableRoots,
         // После переключения хранилища каталог моделей уже разобран (симлинк или своя копия) —
         // copying из main-агента молча перезаписал бы результат.
         modelSource: cr.main || cr.storeTouched ? undefined : loop.agentDir,

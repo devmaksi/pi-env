@@ -1356,3 +1356,45 @@ test('сквозной: пикер скиллов связанного окру�
 function paintedHas(painted: string[], needle: string): boolean {
   return painted.some((f) => f.includes(needle));
 }
+
+// Путь хранилища не читается (chmod 000 на <root>/.store): корни окружения в состоянии
+// `unreadable` — связь цела, но stat сквозь симлинк падает в EACCES. «Не linked» отсюда НЕ
+// значит «корня нет»: до этой правки doSubmit передавал в updateEnvironmentAt только linked-корни,
+// и «Сохранить» стирало записи состава settings.extensions/skills молча (existsSync гасил
+// EACCES как «нет»). doSubmit обязан передавать unreadableRoots из снимка rootLinks.
+// Под root права не работают — такой прогон там не выполняется.
+test('сквозной: сохранение формы при нечитаемом хранилище не стирает записи состава settings.<root>', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  const env = join(rt, 'e0');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['extensions', 'skills', 'prompts', 'themes']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  file(join(store, 'extensions', 'pkg', 'index.ts'), 'p');
+  file(join(store, 'skills', 'a', 'SKILL.md'), 'a');
+  const composition = {
+    extensions: ['-extensions/pkg/index.ts'],
+    skills: ['-skills/a'],
+    prompts: ['-prompts/x.md'],
+    themes: ['-themes/y.json'],
+  };
+  writeFileSync(join(env, 'settings.json'), JSON.stringify(composition));
+  try {
+    chmodSync(store, 0o000);
+    // down → e0 (строка 0 — основной агент), e — правка; linked-корней нет, marks undefined,
+    // поэтому строк «Промпты»/«Темы» нет: «Сохранить» — строка 8. enter — submit.
+    const { painted } = await driveAt(rt, ['down', 'e', ...Array(8).fill('down'), 'enter', 'ctrlc'], agent);
+    const after = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+    for (const r of ['extensions', 'skills', 'prompts', 'themes'] as const)
+      assert.deepEqual(after[r], composition[r], `состав ${r} не стёрт: ${JSON.stringify(after)}`);
+    assert.ok(paintedHas(painted, t('ru', 'form.updated', { v: env })), painted.join('\n').slice(-700));
+  } finally {
+    chmodSync(store, 0o755);
+  }
+});
