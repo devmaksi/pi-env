@@ -74,7 +74,7 @@ async function drive(keys: string[], agent: string, deps: RunDeps = {}): Promise
 }
 
 /** Тот же цикл `run()`, но корень создаётся заранее (нужно для «включить, потом сломать»). */
-async function driveAt(rt: string, keys: string[], agent: string, runFn?: RunFn): Promise<{ painted: string[]; launches: Launch[]; rt: string }> {
+async function driveAt(rt: string, keys: string[], agent: string, runFn?: RunFn, deps?: RunDeps): Promise<{ painted: string[]; launches: Launch[]; rt: string }> {
   const launches: Launch[] = [];
   const painted: string[] = [];
   let cursor = 0;
@@ -87,7 +87,7 @@ async function driveAt(rt: string, keys: string[], agent: string, runFn?: RunFn)
   };
   const saved = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agent;
-  try { await run(rt, term, { cmd: runFn ?? okCmd(launches), agentDir: agent }); }
+  try { await run(rt, term, { cmd: runFn ?? okCmd(launches), agentDir: agent, ...deps }); }
   finally { if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved; }
   return { painted, launches, rt };
 }
@@ -1520,6 +1520,56 @@ test('сквозной: путь broken → сохранение формы (з�
   assert.ok(paintedHas(painted, t('ru', 'status.store-repaired')), painted.join('\n').slice(-700));
   // Состав записан ЗАНОВО из marks: отмеченный скилл 'a' теряет '-skills/a',
   // неотмеченный pkg его '-extensions/pkg/index.ts' сохраняет.
+  const afterLinked = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+  assert.ok(!(afterLinked.skills ?? []).includes('-skills/a'),
+    `сохранение после R переписало состав из marks: ${JSON.stringify(afterLinked)}`);
+  assert.deepEqual(afterLinked.extensions, composition.extensions,
+    `неотмеченный pkg сохранил запись: ${JSON.stringify(afterLinked)}`);
+  assert.ok(paintedHas(painted, t('ru', 'form.updated', { v: env })), painted.join('\n').slice(-700));
+});
+
+// Контракт cache.invalidate() после R (находка мутационной проверки карточки 32c815d4):
+// единственная причина пересканировать кэш вне invalidate — подпись дерева, а починка
+// ссылок меняет её сама (mtime каталога окружения, stat целей), поэтому тест «broken → R →
+// сохранение» выжил мутацию «убрать cache.invalidate()»: cache.get() пересканировал сам.
+// Явный invalidate — контракт для быстрого ввода (две операции в пределах одного мс mtime).
+// Здесь подпись заморожена константой (deps.scanSignature): кэш обязан пересканировать
+// ТОЛЬКО по invalidate. Без него «e» берёт устаревший снимок (корни broken, marks
+// undefined), сохранение идёт по файловой семантике с brokenRoots — '-skills/a' остаётся,
+// и ассерт состава падает (сам readlink и статус проходят и под мутацией: ремонт на диске
+// выполняется, различие именно в снимке, который видит следующая клавиша).
+test('сквозной: R инвалидирует кэш — при замороженной подписи снимок после починки свежий', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  const env = join(rt, 'e0');
+  mkdirSync(env, { recursive: true });
+  for (const r of ['extensions', 'skills']) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  file(join(store, 'extensions', 'pkg', 'index.ts'), 'p');
+  file(join(store, 'skills', 'a', 'SKILL.md'), 'a');
+  const composition = { extensions: ['-extensions/pkg/index.ts'], skills: ['-skills/a'] };
+  writeFileSync(join(env, 'settings.json'), JSON.stringify(composition));
+  // Цели ссылок удалены — связь 'broken'; каталог хранилища жив, R чинит на существующие цели.
+  unlinkSync(join(env, 'extensions'));
+  unlinkSync(join(env, 'skills'));
+  symlinkSync(join(rt, '.store', 'gone-extensions'), join(env, 'extensions'), 'dir');
+  symlinkSync(join(rt, '.store', 'gone-skills'), join(env, 'skills'), 'dir');
+
+  // Клавиши — нога 2 теста «broken → R → сохранение»: down → e0, r — починка;
+  // e — правка (marks из записей: «Скиллы» — строка 6), down×6 → «Скиллы», enter — пикер,
+  // space — отметка скилла 'a', esc — назад в форму, down×2 → «Сохранить» (строка 8), enter.
+  const { painted } = await driveAt(rt,
+    ['down', 'r', 'e', ...Array(6).fill('down'), 'enter', 'space', 'esc', ...Array(2).fill('down'), 'enter', 'ctrlc'],
+    agent, undefined, { scanSignature: () => 'frozen' });
+  assert.equal(readlinkSync(join(env, 'extensions')), join(store, 'extensions'), 'R починил extensions');
+  assert.equal(readlinkSync(join(env, 'skills')), join(store, 'skills'), 'R починил skills');
+  assert.ok(paintedHas(painted, t('ru', 'status.store-repaired')), painted.join('\n').slice(-700));
+  // Состав записан ЗАНОВО из marks: без свежего снимка roots остались бы broken в
+  // doSubmit, и '-skills/a' сохранилась бы как есть.
   const afterLinked = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
   assert.ok(!(afterLinked.skills ?? []).includes('-skills/a'),
     `сохранение после R переписало состав из marks: ${JSON.stringify(afterLinked)}`);

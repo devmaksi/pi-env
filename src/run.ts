@@ -6,7 +6,7 @@ import {
   packageConflicts, pkgIdentity, realEnvNames, storeOrphanNames, storeRegistryGaps,
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
-import { createScanCache } from './env-cache.js';
+import { createScanCache, type ScanCacheDeps } from './env-cache.js';
 import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
@@ -83,6 +83,13 @@ export interface RunDeps {
   cmd?: RunFn;
   /** Каталог main-агента; по умолчанию `PI_CODING_AGENT_DIR ?? ~/.pi/agent` — тесты задают явно. */
   agentDir?: string;
+  /**
+   * Подпись дерева для кэша снимка окружений; по умолчанию настоящая (`scanSignature`).
+   * Тесты подставляют константу, чтобы закрепить явный `invalidate()` без опоры на mtime:
+   * при постоянной подписи кэш пересканирует только инвалидация (починка ссылок сама
+   * меняет подпись, и мутация «убрать invalidate» иначе выживает).
+   */
+  scanSignature?: ScanCacheDeps['signature'];
 }
 
 export async function run(root: string, term: Term = createTerm(), deps: RunDeps = {}): Promise<void> {
@@ -123,7 +130,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   };
   let statusMsg: string | null = null;
   /** Снимок окружений и корзины: перечитывается при смене подписи дерева или после инвалидации. */
-  const cache = createScanCache(root, agentDir, {}, storeDir);
+  const cache = createScanCache(root, agentDir, { signature: deps.scanSignature }, storeDir);
 
   /**
    * Активные внешние процессы. `cancelOp` — тот, которому принадлежит busy-экран (его снимает
