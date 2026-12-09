@@ -19,6 +19,11 @@
   PgDn/PgUp в суб-экране «Корзина» со списком длиннее кадра — привязка живёт в машине
   суб-экрана (`trashMachine`, `src/state-trash.ts`), а не в `reducerMain`, и мутация
   этой ветки фазой «пагинация» не ловится — позитивная сторона, `sub_page_checks`;
+* pageJump в пикере формы (карточка «PTY-покрытие pageJump на формах и пикерах»):
+  PgDn/PgUp в пикере «Свои инструменты» формы создания со списком длиннее кадра —
+  привязка живёт в `listViewReducer` (`src/state-form.ts`), а не в `reducerMain` и не
+  в машине суб-экрана, и мутация этой ветки фазами «пагинация»/«pgsub» не ловится —
+  позитивная сторона, `form_page_checks` (фаза `pgform`, свой корень и каталог агента);
 * текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
   строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
@@ -204,6 +209,26 @@ M_SP2 = "> t21"                # PgDn×2: курсор 20
 M_SP3 = "> t30"                # PgDn×3: зажим конца (29) + прокрутка окна (строка t30 вне первого окна [0..27])
 M_SPUP = "> t10"               # PgUp×2: 29→19→9
 
+# Фаза «pgform» (pageJump в пикере формы): пикер «Свои инструменты» формы создания со
+# списком длиннее кадра. Ветку держит `listViewReducer` (`src/state-form.ts`) — ни
+# `reducerMain`, ни машина суб-экрана, поэтому мутацию этой ветки фазы «пагинация»
+# (reducerMain) и «pgsub» (trashMachine) не ловят. Инструменты — файлы верхнего уровня
+# `extensions/` main-агента (`listCustomTools` в `src/catalog.ts`): 30 файлов с нулевым
+# выравниванием — индекс i списка всегда tool{i+1:02d} (сортировка localeCompare).
+# Маркеры — точный текст выделенной строки: `createSelects` печатает предмет с префиксом
+# отметки («✓ »/«  »), поэтому выделенная неотмеченная строка — «> » + «  toolNN»
+# (три пробела между «>» и именем); Space в фазе не жмётся, отметка всегда «  ».
+# У фазы СВОИ корень и каталог агента: extensions/ агента фикстуры переезжает в хранилище
+# на фазе «включение», и другие агенты получают снятие этих инструментов записями —
+# store_linked_checks фазы «включение» ожидал бы пустых отметок окружения.
+PGFORM_TOOLS = 30
+M_FORM_ROW = "Свои инструменты: 0"  # форма создания: строка «Свои инструменты» со счётчиком 0 (у заголовка пикера двоеточия нет)
+M_FT01 = ">   tool01"           # пикер открыт: курсор 0 — выбран первый инструмент
+M_FT11 = ">   tool11"           # PgDn×1: курсор 10
+M_FT21 = ">   tool21"           # PgDn×2: курсор 20
+M_FT30 = ">   tool30"           # PgDn×3: зажим конца (29) + прокрутка окна (строка tool30 вне первого окна [0..27])
+M_FTUP = ">   tool10"           # PgUp×2: 29→19→9
+
 # CSI-клавиши, которые рассыпались на печатные символы (карточка про escape-последовательности):
 # `Delete` → `~`, `Shift+Right` → `;`, `5`, `C`, `PageUp` → `~`. В поле имени копии это мусор,
 # а отказ валидации имени на Enter выглядел неправдой.
@@ -361,6 +386,32 @@ def make_pgsub_root(path: Path) -> None:
         (trash / f"t{i:02d}@{ts}").mkdir(parents=True, exist_ok=True)
 
 
+def make_pgform_root(path: Path) -> None:
+    """Корень фазы «pgform»: окружений нет — список «Основной», «Создать», «Корзина (0)».
+
+    Длинный список фазы живёт не в списке окружений, а в пикере формы, поэтому корню
+    достаточно быть чистым: язык закреплён тем же файлом, что и у основного корня.
+    """
+
+    path.mkdir(parents=True, exist_ok=True)
+    write_json(path / ".pi-env.json", {"language": "ru"})
+
+
+def make_pgform_agent(path: Path) -> None:
+    """Каталог агента фазы «pgform»: 30 инструментов в `extensions/` — список пикера длиннее кадра.
+
+    Инструмент — файл верхнего уровня `extensions/` (без расширения: `listCustomTools`
+    берёт все файлы, а имена с нулевым выравниванием сортируются localeCompare по
+    порядку creation). Свой каталог — потому что extensions/ агента фикстуры переезжает
+    в хранилище на фазе «включение» (см. комментарий к константам фазы).
+    """
+
+    ext = path / "extensions"
+    ext.mkdir(parents=True, exist_ok=True)
+    for i in range(1, PGFORM_TOOLS + 1):
+        (ext / f"tool{i:02d}").write_text("", encoding="utf-8")
+
+
 def make_fixture(sandbox: Path) -> dict[str, Path]:
     """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`,
     корень фазы «пагинация» `page/` (p01..p27 — список длиннее кадра).
@@ -405,13 +456,19 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     make_page_root(page_root)
     pgsub_root = sandbox / "pgsub"
     make_pgsub_root(pgsub_root)
+    pgform_root = sandbox / "pgform"
+    make_pgform_root(pgform_root)
+    pgform_agent = sandbox / "pgform-agent"
+    make_pgform_agent(pgform_agent)
     return {"root": root, "agent": agent, "env": env, "home": home,
-            "store": root / ".store", "page_root": page_root, "pgsub_root": pgsub_root}
+            "store": root / ".store", "page_root": page_root, "pgsub_root": pgsub_root,
+            "pgform_root": pgform_root, "pgform_agent": pgform_agent}
 
 
-def child_env(fx: dict[str, Path], root: Path) -> dict[str, str]:
+def child_env(fx: dict[str, Path], root: Path, agent: Path | None = None) -> dict[str, str]:
     """Окружение процесса: временные HOME и каталог агента, подставные `pi`/`npm` в PATH,
-    без сетевого запроса о версии."""
+    без сетевого запроса о версии. `agent` — каталог агента фазы (по умолчанию — общий
+    `fx['agent']`; фаза «pgform» несёт свой: extensions/ общего агента переехал в хранилище)."""
 
     path = f"{fx['home'] / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}"
     return {
@@ -423,7 +480,7 @@ def child_env(fx: dict[str, Path], root: Path) -> dict[str, str]:
         "COLORTERM": "truecolor",
         "LANG": "ru_RU.UTF-8",
         "HISTFILE": "/dev/null",
-        "PI_CODING_AGENT_DIR": str(fx["agent"]),
+        "PI_CODING_AGENT_DIR": str(agent or fx["agent"]),
         "PI_ENV_NO_UPDATE_CHECK": "1",
         "PI_ENV_DEBUG": "1",
     }
@@ -505,6 +562,15 @@ def gap_setup(fx: dict[str, Path]) -> None:
                {"defaultProvider": "p1", "defaultModel": "m1",
                 "packages": [PI_UNPINNED, GAP_NEW]})
     write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED, GAP_OLD]})
+    # Объявления основного агента — часть базы фазы: проверка «режим 'store' не
+    # перезаписывает объявления» обязана стартовать с того же состояния, что и в полном
+    # прогоне, где его оставляет разрешение конфликта (победитель PI_UNPINNED). Вне
+    # полного прогона (`--only gap`) агент нёс бы [MAIN_PKG] фикстуры — иную identity
+    # против объявления окружения и чужой конфликт в кадре. Прочие поля settings
+    # (отметки состава артефактов) сохраняются.
+    agent_settings = read_json(fx["agent"] / "settings.json")
+    agent_settings["packages"] = [PI_UNPINNED]
+    write_json(fx["agent"] / "settings.json", agent_settings)
     add_pkg(fx["store"], "gap-pkg", "1.0.0")
     truncate_pi_log(fx)
 
@@ -812,6 +878,40 @@ def steps_pgsub() -> list[Step]:
     ]
 
 
+def steps_pgform() -> list[Step]:
+    """Фаза «pgform»: PgDn/PgUp в пикере «Свои инструменты» формы создания — pageJump
+    в `listViewReducer` (`src/state-form.ts`), вне `reducerMain` и машин суб-экранов.
+
+    Ветку pageup/pagedown держит НЕ `reducerMain` и НЕ `trashMachine`: снятие этой ветки
+    роняет клавиши шага в общую машину (кадр не перерисовывается — прогон падает по
+    wait_for). Гейт шага читается ДО его клавиш: PgDn×1 уходит из ПЕРВОГО кадра пикера
+    (diff не перерисовывает неизменные строки — wait_for=None), PgDn×2 — из «>   tool11»,
+    PgDn×3 — из «>   tool21» (зажим конца: 29), PgUp×2 — из «>   tool30». Дальше Esc закрывает
+    пикер (гейт — кадр «>   tool10», появившийся от PgUp×2), второй Esc — форму (гейт —
+    список окружений, перерисованный после закрытия формы), третий — выход.
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        # ↓ → «Создать» → Enter: форма создания открывается (курсор на строке «Имя»).
+        Step(keys=(DOWN, ENTER), wait_for=None, per_key=0.08, after=0.8),
+        Step(keys=(), wait_for=M_FORM_ROW, per_key=0.0, after=0.4),
+        # ↓×4 → строка «Свои инструменты» (ROW_TOOLS) → Enter: пикер открывается (курсор 0).
+        Step(keys=(DOWN,) * 4 + (ENTER,), wait_for=None, per_key=0.08, after=0.6),
+        Step(keys=(), wait_for=M_FT01, per_key=0.0, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=None, per_key=0.08, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=M_FT11, per_key=0.08, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=M_FT21, per_key=0.08, after=0.5),
+        Step(keys=(CSI_PAGE_UP, CSI_PAGE_UP), wait_for=M_FT30, per_key=0.08, after=0.4),
+        # Esc из пикера в форму: гейт «>   tool10» — кадр, появившийся от PgUp×2.
+        Step(keys=(ESC,), wait_for=M_FTUP, per_key=0.0, after=0.5),
+        # Esc из формы в список окружений; следующий Esc — выход из pi-env.
+        Step(keys=(ESC,), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
 # ---------------------------------------------------------------- проверки
 
 def expect(checks: list[tuple[bool, str]], ok: bool, label: str) -> None:
@@ -945,6 +1045,37 @@ def sub_page_checks(checks: list[tuple[bool, str]], text: str) -> None:
            "и окно прокрутилось (строка t30 вне первого окна [0..27])")
     expect(checks, M_SPUP in text,
            "PgUp двигает курсор на страницу вверх: 29→19→9 — выделенная строка «> t10»")
+
+
+def form_page_checks(checks: list[tuple[bool, str]], text: str) -> None:
+    """Позитивная сторона PgUp/PgDn в пикере формы (фаза «pgform»).
+
+    Ветку страницы держит `listViewReducer` (`src/state-form.ts`) — ни `reducerMain`,
+    ни машина суб-экрана: её мутацию фазы «пагинация» (reducerMain) и «pgsub»
+    (trashMachine) не ловятся. Список длиннее кадра (заголовок + 30 инструментов =
+    31 строка против 28 строк контента), поэтому PgDn/PgUp видны двумя признаками:
+    выделенная строка (префикс «> » — только у выделенной; `createSelects` печатает
+    предмет с префиксом отметки «  », поэтому выделенная неотмеченная строка —
+    «> » + «  toolNN») и прокрутка окна: строка
+    tool30 (индекс списка 30) попадает в окно только когда курсор у конца (scrollTop=3,
+    первое окно [0..27] её не содержит). Мутации: снятая ветка pageup/pagedown в
+    `listViewReducer` — клавиши шага не перерисовывают кадр (прогон падает по wait_for);
+    ±PAGE_SIZE→±1 — выделенная строка другое имя («>   tool02» вместо «>   tool11»);
+    круг вместо зажима — PgDn×3 вернул бы курсор в начало («>   tool30» пропала бы);
+    scrollTop→0 — «>   tool30» в поток не попала бы.
+    """
+
+    expect(checks, M_FT01 in text,
+           "пикер «Свои инструменты» открыт и список не пуст: курсор 0 — выбран первый инструмент «>   tool01»")
+    expect(checks, M_FT11 in text,
+           "PgDn в listViewReducer двигает курсор на страницу вниз: выделенная строка «>   tool11» (индекс 10)")
+    expect(checks, M_FT21 in text,
+           "PgDn×2: выделенная строка «>   tool21» (индекс 20)")
+    expect(checks, M_FT30 in text,
+           "PgDn×3 зажат на границе: 20+10=30 > 29 — курсор на последнем инструменте «>   tool30», "
+           "и окно прокрутилось (строка tool30 вне первого окна [0..27])")
+    expect(checks, M_FTUP in text,
+           "PgUp двигает курсор на страницу вверх: 29→19→9 — выделенная строка «>   tool10»")
 
 
 def tab_checks(checks: list[tuple[bool, str]], text: str) -> None:
@@ -1249,7 +1380,7 @@ def store_off_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> Non
 
 
 def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
-    for key in ("root", "page_root", "pgsub_root"):
+    for key in ("root", "page_root", "pgsub_root", "pgform_root"):
         root = fx.get(key)
         if root is None:
             continue
@@ -1310,6 +1441,9 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--cast", default=str(CAST.with_name("ptycheck-{phase}.cast")),
                         dest="cast", help="куда писать cast каждого прогона ({phase})")
     parser.add_argument("--keep", action="store_true", help="не пересоздавать песочницу")
+    parser.add_argument("--only", default=None,
+                        help="прогнать только перечисленные фазы через запятую (например "
+                             "on,repair); зависимости фаз включаются автоматически")
     return parser.parse_args(argv)
 
 
@@ -1331,6 +1465,7 @@ PHASES = (
     ("page", "пагинация", (M_PAGE_FIRST,)),
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
     ("pgsub", "pageJump суб-экрана", (M_T01,)),
+    ("pgform", "pageJump пикера формы", (M_FT01,)),
 )
 
 # Файловое состояние `<store>/settings.json` перед фазой (`apply_registry_state`).
@@ -1352,6 +1487,53 @@ REGISTRY_MARKERS = {
     "registry-dir": M_REGISTRY_BROKEN,
 }
 
+# Зависимости фаз: песочница общая, фаза стартует с состояния, которое создаёт зависимая.
+# repair/conflict/gap/off/registry-* требуют включённого хранилища (фаза «on»): без ссылок
+# на общие корни кадр реестра и проверки конфликта/разрыва вакуумны или падают на далёкой
+# проверке; «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
+# (окружение со своими копиями, основной агент в хранилище). Фазы с собственными корнями
+# (page_root/pgsub_root) и раскладочная «narrow» ни от чего не зависят.
+PHASE_DEPS: dict[str, tuple[str, ...]] = {
+    "repair": ("on",),
+    "conflict": ("on",),
+    "gap": ("on",),
+    "off": ("on",),
+    "registry-empty": ("on",),
+    "registry-dangling": ("on",),
+    "registry-dangling-gone": ("on",),
+    "registry-dir": ("on",),
+    "page": ("off",),
+}
+
+
+def select_phases(only: str) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
+    """Выбор фаз для `--only`: список имён через запятую, зависимости включаются сами.
+
+    Порядок канонический (PHASES), а не пользовательский: фазы делят песочницу, и
+    «repair,on» обязана гонять «on» первой. Неизвестное имя — ошибка со списком
+    допустимых фаз: опечатка в `--only` не имеет права молча пропустить фазу.
+    Чистая функция — тесты без настоящего PTY.
+    """
+
+    known = [name for name, _, _ in PHASES]
+    names = [part.strip() for part in only.split(",")]
+    names = [name for name in names if name]
+    if not names:
+        raise ValueError("--only: укажите имена фаз через запятую, например on,repair")
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise ValueError(f"--only: неизвестные фазы: {', '.join(unknown)}; "
+                         f"доступные: {', '.join(known)}")
+    selected: set[str] = set()
+    stack = list(names)
+    while stack:
+        current = stack.pop()
+        if current in selected:
+            continue
+        selected.add(current)
+        stack.extend(PHASE_DEPS.get(current, ()))
+    return tuple(phase for phase in PHASES if phase[0] in selected)
+
 
 def steps_of(name: str) -> list[Step]:
     if name == "on":
@@ -1370,6 +1552,8 @@ def steps_of(name: str) -> list[Step]:
         return steps_narrow()
     if name == "pgsub":
         return steps_pgsub()
+    if name == "pgform":
+        return steps_pgform()
     return steps_registry(REGISTRY_MARKERS[name])
 
 
@@ -1383,19 +1567,24 @@ def phase_dims(name: str, args: argparse.Namespace) -> tuple[int, int]:
 
 
 def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespace) -> str:
-    # Фазы «пагинация» и «pgsub» живут на своих корнях: списки длиннее кадра (p01..p27
-    # и 30 записей корзины), окно прокручивается. На корне фикстуры списки короткие
-    # (основной + e0, пустая корзина), scrollTop всегда 0 — проверки прокрутки были бы вакуумными.
+    # Фазы «пагинация», «pgsub» и «pgform» живут на своих корнях: списки длиннее кадра
+    # (p01..p27, 30 записей корзины и 30 инструментов пикера), окно прокручивается.
+    # На корне фикстуры списки короткие (основной + e0, пустая корзина), scrollTop
+    # всегда 0 — проверки прокрутки были бы вакуумными. «pgform» несёт и свой каталог
+    # агента: extensions/ общего агента переехало в хранилище на фазе «включение».
     if name == "page":
         root = fx["page_root"]
     elif name == "pgsub":
         root = fx["pgsub_root"]
+    elif name == "pgform":
+        root = fx["pgform_root"]
     else:
         root = fx["root"]
+    agent = fx["pgform_agent"] if name == "pgform" else fx["agent"]
     cols, rows = phase_dims(name, args)
     cast = Path(args.cast.replace("{phase}", name))
     chunks = record(launch(root, dist), cwd=REPO, cols=cols, rows=rows,
-                    env=child_env(fx, root), steps=steps_of(name),
+                    env=child_env(fx, root, agent), steps=steps_of(name),
                     marker_timeout=args.marker_timeout)
     write_cast(chunks, cast, width=cols, height=rows, title=f"pi-env ptycheck · {name}")
     return "".join(chunk for _, chunk in chunks)
@@ -1408,6 +1597,14 @@ def main(argv: Sequence[str]) -> int:
         print(f"нет {dist} — сначала npm run build", file=sys.stderr)
         return 2
 
+    # Выбор фаз — до создания песочницы: неизвестное имя в --only не имеет права
+    # стереть песочницу полного прогона.
+    try:
+        phases = select_phases(args.only) if args.only else PHASES
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
     sandbox = Path(args.sandbox)
     (REPO / "demo" / "out").mkdir(parents=True, exist_ok=True)
     if args.keep:
@@ -1415,10 +1612,13 @@ def main(argv: Sequence[str]) -> int:
         fx = {"root": sandbox / "root", "agent": sandbox / "agent",
               "env": sandbox / "root" / ENV_NAME, "home": sandbox / "home",
               "store": sandbox / "root" / ".store", "page_root": sandbox / "page",
-              "pgsub_root": sandbox / "pgsub"}
+              "pgsub_root": sandbox / "pgsub", "pgform_root": sandbox / "pgform",
+              "pgform_agent": sandbox / "pgform-agent"}
         make_sandbox_bin(fx)
         make_page_root(sandbox / "page")
         make_pgsub_root(sandbox / "pgsub")
+        make_pgform_root(sandbox / "pgform")
+        make_pgform_agent(sandbox / "pgform-agent")
     else:
         fx = make_fixture(sandbox)
 
@@ -1432,7 +1632,7 @@ def main(argv: Sequence[str]) -> int:
 
     checks: list[tuple[bool, str]] = []
     casts: list[Path] = []
-    for name, label, needles in PHASES:
+    for name, label, needles in phases:
         apply_phase_setup(fx, name)
         cols, rows = phase_dims(name, args)
         setup = PHASE_SETUPS.get(name)
@@ -1472,6 +1672,8 @@ def main(argv: Sequence[str]) -> int:
             narrow_layout_checks(checks, text)
         elif name == "pgsub":
             sub_page_checks(checks, text)
+        elif name == "pgform":
+            form_page_checks(checks, text)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
             # файл, хук проверяет кадр этого же состояния)
@@ -1492,7 +1694,12 @@ def main(argv: Sequence[str]) -> int:
     if failed:
         print("постмортем-касты: " + ", ".join(str(p) for p in casts), file=sys.stderr)
         return 1
-    if too_few_checks(checks):
+    if args.only:
+        # Порог непустоты защищает ПОЛНЫЙ прогон от сломанного аппарата проверок;
+        # выбранный поднабор фаз — намеренное сокращение (мутационный прогон), а не
+        # обвал хуков, поэтому порог здесь не применялся бы по делу.
+        print("порог непустоты пропущен: --only выбрал не все фазы")
+    elif too_few_checks(checks):
         print(f"порог непустоты: проверок {len(checks)} < {MIN_CHECKS} — хуки проверок "
               "не добавились, зелёный результат лжив", file=sys.stderr)
         return 1
