@@ -585,15 +585,27 @@ export function mergeRootContents(
  * (его диагностика — отдельная задача).
  * Каталог (или любая другая запись-не-файл) на этом пути — тоже `broken`, а не `absent`:
  * «реестра нет» про каталог было бы неправдой так же, как «реестр пуст».
+ * Отказ в доступе (EACCES/EPERM на пути хранилища) — это тоже не `absent`: каталог может
+ * существовать и быть просто нечитаемым, и «отсутствует» скрыло бы настоящую причину.
  */
 export type StoreRegistryFile = 'absent' | 'present' | 'broken';
+
+/** Отказ в доступе к пути (EACCES/EPERM): запись может существовать, но не читается.
+ * ENOENT/ENOTDIR — отсутствие записи, это — нечитаемость: различать обязано всё, что
+ * превращает сбой stat/lstat в состояние (иначе chmod 000 на хранилище выглядело бы как «нет»). */
+function isNoAccess(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EACCES' || code === 'EPERM';
+}
 
 export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
   const file = storeSettingsFile(storeDir);
   try {
     // не-файл на пути реестра: запись по этому пути не работает, то есть реестр не читается
     return statSync(file).isFile() ? 'present' : 'broken';
-  } catch {
+  } catch (err) {
+    // нет прав на путь хранилища: это нечитаемый реестр, а не отсутствующий
+    if (isNoAccess(err)) return 'broken';
     /* цели нет: либо висячая ссылка, либо записи нет вовсе */
   }
   try {
@@ -618,8 +630,13 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * со прохождением всей цепочки. `{ throwIfNoEntry: false }` гасит и ENOENT, и ENOTDIR, поэтому
  * «цели нет» бывает и когда путь негде создать: родителя обязательно проверяет `isDirectory`,
  * иначе обещание установки оказалось бы данным там, где запись невозможна.
+ *
+ * `unreadable` — путь хранилища не читается (EACCES/EPERM: нет прав на каталог): ни ссылку,
+ * ни запись проверить нельзя, и это факт о самом пути, независимый от связи окружений —
+ * вкладка обязана показать его и когда хранилище «не подключено» (иначе «не подключено» и
+ * совет включить скрыли бы настоящую причину: каталог есть, его просто не прочесть).
  */
-export type StoreRegistryBroken = { target: string | null; installRepairs: boolean };
+export type StoreRegistryBroken = { target: string | null; installRepairs: boolean; unreadable: boolean };
 
 /** Каталог ли это (любой сбой чтения — «нет»: обещать запись нельзя). */
 function isDirectory(path: string): boolean {
@@ -644,14 +661,16 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   let link: string | null = null;
   try {
     if (lstatSync(file).isSymbolicLink()) link = readlinkSync(file);
-  } catch {
+  } catch (err) {
+    // путь хранилища не читается: проверить ссылку и запись нельзя — это нечитаемый каталог
+    if (isNoAccess(err)) return { target: null, installRepairs: false, unreadable: true };
     /* записи нет */
   }
-  if (link === null) return { target: null, installRepairs: false };
+  if (link === null) return { target: null, installRepairs: false, unreadable: false };
   const target = isAbsolute(link) ? link : resolve(dirname(file), link);
   // цель уже есть (в том числе каталог) → запись по пути не выйдет; каталог цели отсутствует →
   // pi молчит и ничего не пишет; обычный файл на месте каталога цели — то же самое (ENOTDIR)
-  return { target, installRepairs: entryAt(target) === undefined && isDirectory(dirname(target)) };
+  return { target, installRepairs: entryAt(target) === undefined && isDirectory(dirname(target)), unreadable: false };
 }
 
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */

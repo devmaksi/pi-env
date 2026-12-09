@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -368,15 +368,15 @@ test('storeRegistryBrokenInfo: цель ссылки и можно ли восс
   // ссылка на отсутствующий файл в существующем каталоге → установка восстановит реестр
   mkdirSync(join(store, 'real'), { recursive: true });
   symlinkSync(join(store, 'real', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'real', 'settings.json'), installRepairs: true });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'real', 'settings.json'), installRepairs: true, unreadable: false });
   // относительная ссылка разворачивается от каталога хранилища
   unlinkSync(storeSettingsFile(store));
   symlinkSync('../outside/settings.json', storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, '..', 'outside', 'settings.json'), installRepairs: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, '..', 'outside', 'settings.json'), installRepairs: false, unreadable: false });
   // каталога цели нет → pi не пишет ничего, обещать установку нельзя
   unlinkSync(storeSettingsFile(store));
   symlinkSync(join(store, 'gone', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'gone', 'settings.json'), installRepairs: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'gone', 'settings.json'), installRepairs: false, unreadable: false });
   // на месте каталога цели — обычный файл: запись по такому пути невозможна (ENOTDIR), и
   // настоящий pi 1.7.0 в этой форме тоже выходит 0 с «Installed» и не создаёт ничего.
   // `statSync(target, { throwIfNoEntry: false })` гасит и ENOENT, и ENOTDIR, поэтому один он
@@ -384,30 +384,52 @@ test('storeRegistryBrokenInfo: цель ссылки и можно ли восс
   unlinkSync(storeSettingsFile(store));
   writeFileSync(join(store, 'foo'), 'x');
   symlinkSync(join(store, 'foo', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'foo', 'settings.json'), installRepairs: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'foo', 'settings.json'), installRepairs: false, unreadable: false });
   unlinkSync(storeSettingsFile(store));
   rmSync(join(store, 'foo'), { force: true });
   // каталог цели — сам симлинк на существующий каталог: `stat` проходит цепочку, запись выйдет
   mkdirSync(join(store, 'real2'), { recursive: true });
   symlinkSync(join(store, 'real2'), join(store, 'linkdir'), 'dir');
   symlinkSync(join(store, 'linkdir', 'settings.json'), storeSettingsFile(store), 'file');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'linkdir', 'settings.json'), installRepairs: true });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'linkdir', 'settings.json'), installRepairs: true, unreadable: false });
   unlinkSync(storeSettingsFile(store));
   // ссылка на каталог: цель существует, и запись по такому пути не выйдет
   unlinkSync(join(store, 'linkdir'));
   mkdirSync(join(store, 'adir'), { recursive: true });
   symlinkSync(join(store, 'adir'), storeSettingsFile(store), 'dir');
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'adir'), installRepairs: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: join(store, 'adir'), installRepairs: false, unreadable: false });
   unlinkSync(storeSettingsFile(store));
   // каталог вместо файла — это не ссылка: цели нет, и установка не лечит
   mkdirSync(storeSettingsFile(store), { recursive: true });
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
   rmSync(storeSettingsFile(store), { recursive: true, force: true });
   // обычного файла нет вовсе — вопросов к деталям нет
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
   // рабочий файл — тоже без деталей
   writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: [] }));
-  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false });
+  assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
+});
+
+// Каталог хранилища без прав на чтение (chmod 000): путь не читается, но каталог существует —
+// «absent» было бы неправдой, и вкладка отправила бы пользователя включать уже включённое
+// хранилище, скрыв настоящую причину. Под root права не работают (root их игнорирует) — такой
+// прогон там не выполняется (в наборе провалы, зависящие от прав, так и обходят: см. инжекцию
+// копии в test/create.test.ts).
+test('storeRegistryFileState/storeRegistryBrokenInfo: каталог без прав — broken/unreadable, а не absent', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = tmpDir();
+  const store = join(root, '.store');
+  mkdirSync(join(store, 'npm'), { recursive: true });
+  writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: [] }));
+  try {
+    chmodSync(store, 0o000);
+    assert.equal(storeRegistryFileState(store), 'broken', 'путь не читается — это не «отсутствует»');
+    assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: true });
+  } finally {
+    // без восстановления прав очистка tmpDir (rmSync) не смогла бы войти в каталог
+    chmodSync(store, 0o755);
+  }
 });
 
 // --- Подрез 2a: включение/выключение пакетных корней ---

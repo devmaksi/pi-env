@@ -150,7 +150,7 @@ test('реестр не читается и установка его восст
   const target = '/root/.store/real/settings.json';
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target, installRepairs: true },
+    storeRegistryBroken: { target, installRepairs: true, unreadable: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
@@ -169,7 +169,7 @@ test('реестр не читается и установка не поможе
   const target = '/old/place/settings.json';
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target, installRepairs: false },
+    storeRegistryBroken: { target, installRepairs: false, unreadable: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
@@ -184,7 +184,7 @@ test('реестр не читается и установка не поможе
 test('на пути реестра каталог: «не читается», без пути ссылки и без обещания установки', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target: null, installRepairs: false },
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
@@ -209,7 +209,7 @@ test('нечитаемый реестр с длинной целью ссылк�
   const target = '/store/' + 'a-b-c/'.repeat(30) + 'settings.json';
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target, installRepairs: true },
+    storeRegistryBroken: { target, installRepairs: true, unreadable: false },
   };
   for (const lang of ['ru', 'en']) {
     for (const width of [40, 62, 90]) {
@@ -256,7 +256,7 @@ test('читаемый пустой реестр без связанного о�
 test('реестр не читается, а хранилище не включено: «не подключено», а не совет жать R', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
-    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false },
   };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
@@ -299,7 +299,7 @@ test('связи окружения биты, файла реестра нет �
 test('нечитаемый реестр и несвязанное окружение: говорит про включение, а не про корень', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false },
   };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
@@ -315,13 +315,47 @@ test('нечитаемый реестр и несвязанное окружен
 test('нечитаемый реестр и связанное окружение: строка про реестр, а не про включение', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
-    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
+    storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false, unreadable: false },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
   assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+});
+
+// Каталог хранилища без прав на чтение (EACCES/EPERM — воспроизведение chmod 000 на <root>/.store):
+// каталог существует, его просто не прочесть. Это факт о самом пути, независимый от связи,
+// поэтому «не подключено / включите хранилище» скрыло бы настоящую причину, а «нет общего
+// каталога» была бы неправдой (корень есть, он недоступен). Снимок — ровно тот, что даёт run()
+// при chmod 000: связей нет, и `storeRootExists` тоже false (stat по пути тоже падает).
+test('реестр не читается из-за прав и окружение не связано: строка про реестр, а не про включение', () => {
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
+  };
+  const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
+  const s = render({ state, envs: [own], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
+  assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot.hint')), s);
+});
+
+// Второй край: и для связанного окружения «нет общего каталога + R» не показывается — `R`
+// права не чинит, а каталог существует (просто недоступен).
+test('реестр не читается из-за прав и связанное окружение: строка про реестр, а не про корень', () => {
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.noroot.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
 });
 
 // Ни файла реестра, ни окружения с общими корнями — это и есть «хранилище не подключено»,

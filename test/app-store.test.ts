@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { storeAgentKey, storeRootSnapshotName } from '../src/store.js';
@@ -383,6 +383,37 @@ test('сквозной: файл реестра исчез во время ра�
   assert.ok(painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
   // и никакой ветки «реестр пуст»: файла реестра больше нет
   assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.registry-empty'))), frames.slice(-2500));
+});
+
+// Каталог хранилища без прав на чтение (chmod 000 на <root>/.store): путь не читается, но
+// каталог существует. Вкладка обязана сказать, что реестр не читается, — «Хранилище не
+// подключено / включите хранилище» отправило бы пользователя включать уже включённое и скрыло
+// бы настоящую причину. Снимок — тот, что run() считает при chmod 000: связей нет (e0 со своими
+// корнями), `storeRootExists` false (stat по пути тоже падает). Под root права не работают
+// (root их игнорирует) — такой прогон там не выполняется.
+test('сквозной: каталог хранилища без прав — вкладка говорит «реестр не читается», а не «не подключено»', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  mkdirSync(join(store, 'npm'), { recursive: true });
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  try {
+    chmodSync(store, 0o000);
+    const { painted } = await driveAt(rt, ['tab', 'ctrlc'], agent);
+    const frames = painted.join('\n');
+    assert.ok(painted.some((f) => f.includes(t('ru', 'ext.store.registry-broken'))), frames.slice(-2500));
+    assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.empty'))), frames.slice(-2500));
+    assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.hint.store-off'))), frames.slice(-2500));
+    assert.ok(!painted.some((f) => f.includes(t('ru', 'ext.store.noroot'))), frames.slice(-2500));
+  } finally {
+    // без восстановления прав очистка tmpDir (rmSync) не смогла бы войти в каталог
+    chmodSync(store, 0o755);
+  }
 });
 
 test('сквозной прогон: обновление пакета с вкладки идёт в каталог хранилища', async () => {
