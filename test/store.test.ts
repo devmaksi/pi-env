@@ -9,7 +9,7 @@ import {
   enableModelsStorage, restoreFromStoreSnapshot,
   STORE_ROOTS, storeSettingsFile, storePackagesRoot, envRootDir, rootLinkState, storeRootExists,
   storeLinkSummary, snapshotStoreManifest, storeRegistrySources, storeRegistryFileState,
-  storeRegistryBrokenInfo,
+  storeRegistryBrokenInfo, storeRegistryUnreadable,
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
@@ -441,6 +441,53 @@ test('storeRegistryFileState/storeRegistryBrokenInfo: файл реестра б
   // права восстановлены — прежняя картина (иначе тест не отличает поломку от постоянной величины)
   assert.equal(storeRegistryFileState(store), 'present');
   assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
+});
+
+// Предикат, который слой операций спрашивает ПЕРЕД pi-командами в хранилище: нечитаемый реестр —
+// не «пустой реестр» (`storeRegistrySources` отдаёт [] без признака ошибки, и доверяющая ему
+// операция слеп: pi на недоступном пути выходит 0 с «Installed» и ничего не пишет). Граница:
+// `broken` без проблем с правами (висячая ссылка, каталог на пути) — НЕ нечитаемость: там
+// отсутствие содержимого доказано, и `pi install` способен восстановить реестр штатно.
+// Под root права не работают — такой прогон там не выполняется.
+test('storeRegistryUnreadable: true только при нечитаемости (права), false при absent/present/висячей ссылке/каталоге', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  assert.equal(storeRegistryUnreadable(join(store, 'nostore')), false, 'каталога хранилища нет — absent');
+  assert.equal(storeRegistryUnreadable(store), false, 'файла реестра нет — absent');
+  writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: ['npm:demo'] }));
+  assert.equal(storeRegistryUnreadable(store), false, 'читаемый реестр — present');
+  // нечитаемый сам файл: содержимое неизвестно, операции в хранилище слепы
+  chmodSync(storeSettingsFile(store), 0o000);
+  try {
+    assert.equal(storeRegistryUnreadable(store), true, 'файл есть, но не читается');
+  } finally {
+    chmodSync(storeSettingsFile(store), 0o644);
+  }
+  assert.equal(storeRegistryUnreadable(store), false, 'права восстановлены — предикат не постоянная величина');
+  // висячая ссылка: содержимое доказано отсутствующим, установка может восстановить реестр
+  unlinkSync(storeSettingsFile(store));
+  symlinkSync(join(store, 'gone.json'), storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryUnreadable(store), false, 'висячая ссылка — не нечитаемость');
+  // каталог на пути реестра: broken, но не нечитаемость (та же граница, что у fileState)
+  unlinkSync(storeSettingsFile(store));
+  mkdirSync(join(store, 'dir'), { recursive: true });
+  symlinkSync(join(store, 'dir'), storeSettingsFile(store), 'dir');
+  assert.equal(storeRegistryUnreadable(store), false, 'ссылка на каталог — не нечитаемость');
+  unlinkSync(storeSettingsFile(store));
+  rmSync(join(store, 'dir'), { recursive: true, force: true });
+  mkdirSync(storeSettingsFile(store), { recursive: true });
+  assert.equal(storeRegistryUnreadable(store), false, 'каталог вместо файла — не нечитаемость');
+  rmSync(storeSettingsFile(store), { recursive: true, force: true });
+  // каталог хранилища без прав: обход дерева закрыт — путь не читается
+  const store2 = tmpDir();
+  writeFileSync(storeSettingsFile(store2), JSON.stringify({ packages: [] }));
+  chmodSync(store2, 0o000);
+  try {
+    assert.equal(storeRegistryUnreadable(store2), true, 'каталог хранилища не читается — реестр не читается');
+  } finally {
+    chmodSync(store2, 0o755);
+  }
 });
 
 // Ревью-находка: реестр — симлинк на НЕЧИТАЕМУЮ запись. Содержимое не доказано пустым — тот же

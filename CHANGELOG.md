@@ -100,6 +100,15 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   of the winner in `<store>`, sequentially under the store lock, with the «⏳ N s» counter and `Esc`
   cancelling the process. If the winner is already in the registry there are no store operations at all;
   the registry itself is edited by pi, not by us.
+  A follow-up for the operation layer (the same unreadable-registry class): an unreadable registry made
+  `storeRegistrySources` return `[]` without an error marker, and trusting that list, conflict resolution
+  computed losers against nothing (`pi install` on an inaccessible path exits 0 with “Installed” and
+  writes nothing — a false success report), while the top-up after enabling sent every declaration to
+  the same `pi install`. Both operations now ask `storeRegistryUnreadable` first: when the registry
+  cannot be read they launch no pi commands and rewrite no environment declarations either (the
+  conflict stays visible, the operation is repeatable once access is restored), and say the reason.
+  A `broken` registry without permission problems (a dangling link) is not guarded — there `pi install`
+  can restore the registry legitimately.
 - **The chooser asks before it destroys, and says what will be removed.** That single Enter was the
   only destructive path in the feature without a confirmation — even plain `X` (removing one package)
   asks — and it was invisible which declaration would leave the shared store. Enter on the `resolve`

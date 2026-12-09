@@ -96,7 +96,10 @@
   при первом включении, иначе лишняя копия уходит в снимок `<store>/<корень>.from-<окружение>-<мс>`;
   в файловую корзину каталог класть нельзя). После включения — доноска реестра: объявления окружения,
   которых нет в `<store>/settings.json`, ставятся в хранилище последовательными `pi install`
-  (`Loop.storeInstallSources`, отменяются по Esc). Реестр при первом включении заполняется
+  (`Loop.storeInstallSources`, отменяются по Esc); при нечитаемом реестре докачка не запускается
+  (`storeRegistryUnreadable`) и говорит причину (`status.store-registry-unreadable`) — пустой список
+  источников не доказывает «реестр пуст», а `pi install` туда не запишет (код 0 и «Installed» —
+  ложный успех). Реестр при первом включении заполняется
   объявлениями того, чьё содержимое переехало в общие корни (`mergeStoreRegistry`: union с
   сохранением других полей, нечитаемый файл не перезаписывается — `err.store-registry`), иначе каждое
   окружение показывало бы `⚠` на уже переехавших пакетах; провал переезда main-агента глушит
@@ -986,7 +989,11 @@
   запись по недоступному пути невозможна, и `unreadable` — путь (каталог, сам файл реестра ИЛИ
   цель симлинка: нечитаемый файл-таргет либо путь к цели закрыт правами) не читается из-за прав:
   содержимое не доказано пустым; недостающая цель (висячая ссылка) и каталог-цель — НЕ `unreadable`:
-  реестра как читаемого файла нет, и «нет в реестре» правда), `snapshotStoreManifest`,
+  реестра как читаемого файла нет, и «нет в реестре» правда), `storeRegistryUnreadable`
+  (предикат для слоя операций: `broken` + `unreadable` — реестр НЕ ЧИТАЕТСЯ, и пустой
+  `storeRegistrySources` не доказывает «реестр пуст»; `broken` без проблем с правами
+  (висячая ссылка, каталог на пути) — НЕ нечитаемость: там содержимое доказано отсутствующим и
+  `pi install` восстанавливает реестр штатно), `snapshotStoreManifest`,
   `storeAgentKey(dir)` (ключ владельца снимка — каталог агента: `<basename>.h<хеш6 от пути>`;
   им оперируют `storeRootSnapshotName`, `storeRootConflicts`, `pruneRootSnapshots`,
   `prunePackageSnapshots`, `pruneAgentSnapshots`, `mergeRootContents`, скан и `pruneTrashSnapshots`),
@@ -1141,7 +1148,10 @@
   сохранение настроек), обёртки команд (`checkUpdates`, `doUpdateAll`,
   `doUpdateOne`, `doRemove`, `doRemoveOrphans(sources)` — очередь `pi remove` по осиротевшим,
   `doInstall`, `doResolveConflict(name, winner, mode)` — mode
-  `'conflict'`/`'store'`, `readStoreGaps`, `readStoreOrphans` (снимок `storeOrphans` пересчитывается
+  `'conflict'`/`'store'`; при нечитаемом реестре (`storeRegistryUnreadable`) операция отказывает до
+  любых правок: pi-команды в хранилище не запускаются и объявления окружений не переписываются
+  (конфликт остаётся видимым, повтор идемпотентен после восстановления доступа), в статусе причина
+  (`err.store-registry-unreadable` в шаблоне отказа), `readStoreGaps`, `readStoreOrphans` (снимок `storeOrphans` пересчитывается
   в `applyKey` и `reloadCatalog`), `doMcpAdd`, `loadPackageCatalog`)
   поверх `pi-actions.ts`/`cmd.ts`, объект `Loop` для побочных эффектов
   (`prevFrame` + `paintFrame` — дифф-репок; `makeProgressPainter`/`PROGRESS_THROTTLE_MS` — throttle прогресса каталога; `cache` — снимок окружений из `env-cache.ts`, `startOp`/`cancelBusy`/`cancelAll` — отмена процессов, `opTicker` — секунды, `Loop` отдаёт `invalidate`/`trashNames`;
@@ -1188,7 +1198,9 @@
   разрешение конфликта, а по `gap` → `resolving` — приведение реестра (`mode: 'store'`);
   только с экрана выбора — иначе операция перезапускалась бы на каждом репаке);
   `storeOperation` — один диалог «Хранилища» для всех срезов
-  (`enableModelsStorage` + `enableAgentRoots`, при первом включении подключается и main-агент),
+  (`enableModelsStorage` + `enableAgentRoots`, при первом включении подключается и main-агент;
+  докачка реестра после включения при нечитаемом `<store>/settings.json` не запускается —
+  `storeRegistryUnreadable`, вместо очереди `pi install` причина в статусе),
   `rootsOwn` — переезд своего содержимого в хранилище либо снимок `<корень>.from-<окружение>-<мс>`, для
   заполненного артефактного корня — `mergeRootContents` со списком конфликтов; `RootMover`
   (`moved` — что реально переехало (`'whole'` при переезде каталога), `conflicted` — проигранные имена)
@@ -2108,6 +2120,24 @@
   права доступа» (подпись пути «Каталог: {v}» прежняя — показываемый путь и есть каталог; в en
   аналогично). Тест: `store.test.ts` — traversal-кейс симлинк-теста теперь утверждает и
   `installRepairs: false`; мутация «убрать `&& !unreadable`» его роняет.
+- Готов: операции в хранилище при нечитаемом реестре больше не доверяют пустому списку источников
+  (follow-up карточки про честность КАДРА): `storeRegistrySources` на chmod 000 отдаёт `[]` без
+  признака ошибки, и два места операции слепли — `doResolveConflict` считал losers против ничего
+  (`needInstall` всегда true → `pi install` в хранилище с нечитаемым реестром; pi на недоступный
+  путь выходит 0 с «Installed» и ничего не пишет — `status.conflict-resolved` был бы ложным рапортом,
+  а объявления группы переписаны вполсилы), и доноска реестра после включения хранилища отправляла
+  в тот же `pi install` все объявления окружения. Теперь и та, и другая прежде всего спрашивают
+  `storeRegistryUnreadable(storeDir)` (`broken` + `unreadable` в `src/store.ts`): при нечитаемом
+  реестре pi-команды нет, объявления не переписываются (конфликт остаётся видимым — повтор
+  идемпотентен после восстановления доступа), в статусе причина (`err.store-registry-unreadable`
+  внутри `status.conflict-error` / `status.store-conflict-error`, для доноски —
+  `status.store-registry-unreadable`). Граница: `broken` БЕЗ проблем с правами (висячая ссылка,
+  каталог на пути) guard не покрывает — там содержимое доказано отсутствующим, и `pi install`
+  восстанавливает реестр штатно. Тесты: юнит `store.test.ts` (предикат: права — true; absent/
+  present/висячая ссылка/каталог — false, со скипом под root), сквозные `app-store.test.ts`
+  (`S` на конфликте — ноль pi-команд и объявлений, причина в статусе; включение хранилища —
+  докачка не запускается, причина в статусе); мутации «убрать guard doResolveConflict», «убрать
+  guard доноски», «предикат всегда false» и «предикат всегда true» убийственные.
 - Готов: строки «Промпты» и «Темы» формы — для связанных корней; пиккер — предметы общего каталога
   (`artifactItems`), предзаполнение — по записям `settings.prompts/themes` (`itemEnabled`), отметка —
   предмет виден, снятие — `-prompts/<имя>` / `-themes/<имя>` (`compositionOf` + `outsideEntries`),

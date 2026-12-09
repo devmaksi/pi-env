@@ -12,7 +12,7 @@ import {
   disableStoreRoots, enableStoreRoots, envRootDir, snapshotStoreManifest, STORE_ROOTS,
   ARTIFACT_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot, mergeStoreRegistry, mergeRootContents, rootLinkState,
   pruneAgentSnapshots, prunePackageSnapshots, storeAgentKey, storePackagesRoot,
-  storeRegistrySources, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
+  storeRegistrySources, storeRegistryUnreadable, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
 import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
 import { t } from './i18n.js';
@@ -470,9 +470,17 @@ function storeOperation(loop: Loop, names: string[]): void {
   }, rctx(loop, names)));
   if (res.ok && wanted) {
     // Доноска: объявления окружения, которых нет в реестре хранилища, ставятся в хранилище.
-    const registry = new Set(storeRegistrySources(store));
-    const missing = cr.packages.filter((src) => !registry.has(src));
-    if (missing.length > 0) loop.storeInstallSources(missing);
+    // Нечитаемый реестр — не «пустой реестр»: `storeRegistrySources` отдаёт [] без признака
+    // ошибки, и все объявления ушли бы в pi install, который на недоступный путь не запишет
+    // (код 0 и «Installed» — ложный успех). Команды не запускаем, причину говорим: без неё
+    // включение рапортовало бы успех, а пакеты окружения остались бы без докачки молча.
+    if (cr.packages.length > 0 && storeRegistryUnreadable(store)) {
+      loop.status(t(lang, 'status.store-registry-unreadable'));
+    } else {
+      const registry = new Set(storeRegistrySources(store));
+      const missing = cr.packages.filter((src) => !registry.has(src));
+      if (missing.length > 0) loop.storeInstallSources(missing);
+    }
   }
   loop.repaint();
 }

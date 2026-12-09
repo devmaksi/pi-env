@@ -747,6 +747,83 @@ test('сквозной: scoped- и unscoped-объявление одного и
   assert.deepEqual(settingsOf(dir).packages, ['npm:@wangjq4214/pi-open-tui'], 'объявление другого пакета не тронуто');
 });
 
+// Нечитаемый реестр — не «пустой реестр»: `storeRegistrySources` отдаёт [] без признака ошибки,
+// и шаг хранилища `doResolveConflict` слеп (losers не с чем сравнить, needInstall всегда true),
+// а pi на недоступном пути завершается кодом 0 с «Installed» и ничего не пишет (pi 1.7.0):
+// status.conflict-resolved стал бы ложным рапортом, хранилище — неприведённым, а объявления
+// группы переписаны вполсилы. Операция обязана отказать и сказать причину. Строка вкладки
+// берётся из снимка: реестр становится нечитаемым ПОСЛЕ загрузки списка ('tab' → reloadCatalog)
+// и до нажатия S — тот же внешний chmod между нажатиями.
+// Под root права не работают — такой прогон там не выполняется.
+test('сквозной: S на конфликте при нечитаемом реестре — операций в хранилище нет, причина в статусе', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const fx = conflictRoot();
+  const regFile = join(fx.store, 'settings.json');
+  const launches: Launch[] = [];
+  let chmodDone = false;
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    // Внешний chmod в окне между загрузкой списка и нажатием S: первый вызов — `npm outdated`
+    // нажатия 'tab' (список уже перечитан, реестр ещё читается).
+    if (!chmodDone) { chmodDone = true; chmodSync(regFile, 0o000); }
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  try {
+    const { painted } = await driveAt(fx.rt, KEYS_RESOLVE, fx.agent, cmd);
+    assert.ok(chmodDone, 'внешний chmod обязан состояться в ходе прогона');
+    const ops = launches.filter((l) => l.cmd === 'pi' && (l.args[0] === 'remove' || l.args[0] === 'install'));
+    assert.deepEqual(ops.map((l) => l.args), [], 'pi-команды в нечитаемое хранилище не запускаются: ' + JSON.stringify(launches));
+    // Объявления не переписаны: конфликт остаётся видимым, после восстановления доступа операция повторяема
+    assert.deepEqual(settingsOf(join(fx.rt, 'dev-vtb')).packages, ['npm:pi-open-tui@0.4.6', 'npm:pi-zentui']);
+    assert.deepEqual(settingsOf(join(fx.rt, 'dev-supo')).packages, ['npm:pi-open-tui', 'npm:pi-zentui']);
+    assert.deepEqual(settingsOf(fx.agent).packages, ['npm:pi-open-tui'], 'основной агент не тронут');
+    const all = painted.join('\n');
+    // Кадр режет статус-строку по ширине (100 колонок), а полный текст с причиной длиннее:
+    // проверяется видимое начало — шаблон отказа + утверждение причины (до «восстановите доступ»).
+    const reasonHead = t('ru', 'err.store-registry-unreadable').split(' — ')[0];
+    assert.ok(all.includes(t('ru', 'status.conflict-error', { name: 'npm:pi-open-tui', v: reasonHead })), all.slice(-1500));
+    assert.ok(!all.includes(t('ru', 'status.conflict-resolved', { name: 'npm:pi-open-tui', winner: 'npm:pi-open-tui', envs: 3 })), 'ложный рапорт разрешения');
+  } finally {
+    chmodSync(regFile, 0o644);
+  }
+});
+
+// Доноска реестра после включения хранилища: нечитаемый `<store>/settings.json` — не «пустой
+// реестр», и все объявления формы ушли бы в фоновую очередь `pi install`, который туда не
+// запишет (код 0 и «Installed» — ложный успех). Команды не запускаются, причина звучит в статусе.
+// Включение при этом состоялось: связь на месте. Под root права не работают — прогон там не выполняется.
+test('сквозной: включение хранилища при нечитаемом реестре — докачка объявлений не запускается, причина в статусе', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  const store = join(rt, '.store');
+  // Общий корень уже наполнен: включение не «первое», реестр сам не дозаполняется —
+  // объявление окружения ушло бы в фоновую очередь `pi install`.
+  mkdirSync(join(store, 'npm', 'node_modules', 'pi-zentui'), { recursive: true });
+  writeFileSync(join(store, 'npm', 'node_modules', 'pi-zentui', 'package.json'),
+    JSON.stringify({ name: 'pi-zentui', version: '1.0.0' }));
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  chmodSync(join(store, 'settings.json'), 0o000);
+  try {
+    const { painted, launches } = await driveAt(rt, ['down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+    const frames = painted.join('\n');
+    assert.equal(launches.filter((l) => piLaunch(l) && l.args[0] === 'install').length, 0,
+      'докачка не должна запускать pi install в нечитаемый реестр: ' + JSON.stringify(launches));
+    assert.ok(frames.includes(t('ru', 'status.store-registry-unreadable')), frames.slice(-2500));
+    assert.ok(!frames.includes(t('ru', 'status.store-enabled')), 'общий факт включения неважнее причины: ' + frames.slice(-2500));
+    // включение состоялось: связь окружения с общим корнем на месте
+    assert.equal(readlinkSync(join(rt, 'e0', 'npm')), join(store, 'npm'));
+  } finally {
+    chmodSync(join(store, 'settings.json'), 0o644);
+  }
+});
+
 // Победитель не доехал до реестра (шаг в хранилище отменён или упал): конфликта в снимке
 // больше нет — и без входа «привести реестр» повторить операцию было бы нечем.
 test('сквозной: недоведённый шаг в хранилище — S повторяет приведение и доводит реестр', async () => {

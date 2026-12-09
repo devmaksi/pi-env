@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache, type ScanCacheDeps } from './env-cache.js';
-import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -495,6 +495,17 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     };
     if (winner === '') {
       finish(false, failText(t(lang, 'err.conflict-no-source')));
+      return;
+    }
+    // Нечитаемый реестр: содержимое неизвестно — `storeRegistrySources` отдаёт [] без признака
+    // ошибки, и шаг хранилища слеп (losers не с чем сравнить, needInstall всегда true), а pi
+    // на недоступном пути завершается кодом 0 с «Installed» и ничего не пишет: рапорт
+    // «конфликт разрешён» был бы ложным, хранилище — неприведённым. Объявления не переписываем:
+    // конфликт остаётся видимым (⚠ и вход S на месте), после восстановления доступа операция
+    // повторяема — полуперевисанные объявления лишили бы вход S группы и оставили бы
+    // невидимый след до починки прав.
+    if (storeRegistryUnreadable(storeDir)) {
+      finish(false, failText(t(lang, 'err.store-registry-unreadable')));
       return;
     }
     const envs = load().envs;

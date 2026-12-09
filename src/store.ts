@@ -731,7 +731,29 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   return { target, installRepairs: st === undefined && isDirectory(dirname(target)) && !unreadable, unreadable };
 }
 
-/** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */
+/**
+ * Реестр хранилища НЕ ЧИТАЕТСЯ (EACCES/EPERM: нет прав на путь, на сам файл или на цель
+ * симлинка): содержимое неизвестно. `storeRegistrySources` в этом состоянии отдаёт `[]` без
+ * признака ошибки — пустой список не доказывает «реестр пуст», и операции, доверяющие ему
+ * (losers/missing против `<store>`, затем `pi remove`/`pi install`), слепы: pi на недоступном
+ * пути завершается кодом 0 с «Installed» и ничего не пишет (проверено на pi 1.7.0), поэтому
+ * такая операция рапортовала бы успех, оставив хранилище неприведённым.
+ *
+ * Перед операциями в хранилище спрашивают этот предикат и при `true` pi-команды не запускают —
+ * говорят причину. Граница: `broken` без проблем с правами (висячая ссылка на отсутствующую
+ * цель, каталог на пути реестра) — НЕ нечитаемость: там содержимое доказано отсутствующим,
+ * и `pi install` способен восстановить реестр штатно (там, где каталог цели на месте).
+ */
+export function storeRegistryUnreadable(storeDir: string): boolean {
+  return storeRegistryFileState(storeDir) === 'broken' && storeRegistryBrokenInfo(storeDir).unreadable;
+}
+
+/**
+ * Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища.
+ * Пустой список — не «реестр пуст», пока не проверена читаемость: сбой чтения (в том числе
+ * EACCES) гасится в `[]` без признака ошибки. Слои операций обязаны спрашивать
+ * `storeRegistryUnreadable` прежде, чем доверять этому списку.
+ */
 export function storeRegistrySources(storeDir: string): string[] {
   try {
     const value: unknown = JSON.parse(readFileSync(storeSettingsFile(storeDir), 'utf8'));
