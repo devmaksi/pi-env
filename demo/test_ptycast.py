@@ -194,7 +194,7 @@ class EnsureAggTest(unittest.TestCase):
     на subprocess вместо перекачки.
     """
 
-    def _patched_download(self, calls, payload=b"#!/bin/sh\nexit 0\n"):
+    def _patched_download(self, calls, payload=FAKE_ELF):
         def fake(url, filename):
             calls.append(url)
             Path(filename).write_bytes(payload)
