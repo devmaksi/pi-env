@@ -1098,7 +1098,13 @@
   в `applyKey` и `reloadCatalog`), `doMcpAdd`, `loadPackageCatalog`)
   поверх `pi-actions.ts`/`cmd.ts`, объект `Loop` для побочных эффектов
   (`prevFrame` + `paintFrame` — дифф-репок; `makeProgressPainter`/`PROGRESS_THROTTLE_MS` — throttle прогресса каталога; `cache` — снимок окружений из `env-cache.ts`, `startOp`/`cancelBusy`/`cancelAll` — отмена процессов, `opTicker` — секунды, `Loop` отдаёт `invalidate`/`trashNames`;
-  `envRows` — строки списка окружений для курсора, `realNames` — имена для уникальности)
+  `envRows` — строки списка окружений для курсора, `realNames` — имена для уникальности).
+  Тестовый seam `RunDeps.scanSignature` — подпись дерева для кэша снимка (по умолчанию настоящая
+  `scanSignature`); тест подставляет константу со счётчиком вызовов (`test/app-store.test.ts`):
+  постоянная подпись заставляет кэш пересканировать только по явному `invalidate()` — так
+  закреплён `cache.invalidate()` после `R` без опоры на mtime (починка ссылок сама меняет подпись,
+  и мутация «убрать invalidate» иначе выживает), а ассерт счётчика — что seam прокидывается в
+  `createScanCache` (иначе мутация «убрать seam» проходила бы зелёной)
 - `src/env-cache.ts` — кэш снимка окружений и корзины (чистый): `scanSignature(root, agentDir)`
   (mtime корня, каталогов окружений, `settings.json`/`mcp.json`/`models.json` и mtime ВСЕХ общих
   корней — `STORE_ROOTS` + `ARTIFACT_ROOTS`, у окружения, хранилища и каталога основного агента:

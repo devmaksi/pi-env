@@ -1538,6 +1538,9 @@ test('сквозной: путь broken → сохранение формы (з�
 // undefined), сохранение идёт по файловой семантике с brokenRoots — '-skills/a' остаётся,
 // и ассерт состава падает (сам readlink и статус проходят и под мутацией: ремонт на диске
 // выполняется, различие именно в снимке, который видит следующая клавиша).
+// У инжектированной подписи счётчик вызовов: ассерт sigCalls > 0 закрепляет и сам seam
+// run.ts (прокидывание deps.scanSignature в createScanCache) — без него инжектированная
+// функция не вызывается ни разу, и мутация «убрать seam» не выживает (находка ревью e5949f7).
 test('сквозной: R инвалидирует кэш — при замороженной подписи снимок после починки свежий', async () => {
   const agent = agentWithPackage();
   const rt = tmpDir();
@@ -1562,9 +1565,12 @@ test('сквозной: R инвалидирует кэш — при замор�
   // Клавиши — нога 2 теста «broken → R → сохранение»: down → e0, r — починка;
   // e — правка (marks из записей: «Скиллы» — строка 6), down×6 → «Скиллы», enter — пикер,
   // space — отметка скилла 'a', esc — назад в форму, down×2 → «Сохранить» (строка 8), enter.
+  let sigCalls = 0;
   const { painted } = await driveAt(rt,
     ['down', 'r', 'e', ...Array(6).fill('down'), 'enter', 'space', 'esc', ...Array(2).fill('down'), 'enter', 'ctrlc'],
-    agent, undefined, { scanSignature: () => 'frozen' });
+    agent, undefined, { scanSignature: () => { sigCalls++; return 'frozen'; } });
+  assert.ok(sigCalls > 0,
+    `deps.scanSignature не дошла до кэша — seam в run.ts не прокидывается (${sigCalls} вызовов)`);
   assert.equal(readlinkSync(join(env, 'extensions')), join(store, 'extensions'), 'R починил extensions');
   assert.equal(readlinkSync(join(env, 'skills')), join(store, 'skills'), 'R починил skills');
   assert.ok(paintedHas(painted, t('ru', 'status.store-repaired')), painted.join('\n').slice(-700));
