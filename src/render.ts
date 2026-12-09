@@ -1,11 +1,11 @@
 import { Environment } from './environments.js';
 import { computeLayout, NARROW_MIN, LOW_MIN, type Layout } from './layout.js';
 import { type AppState, type PkgCheck, tabsOf, type Tab } from './state.js';
-import { renderCloneTab, renderCreate, renderExtTab, renderEnvList, renderMcpTab, renderTrashTab, renderUpdateTab, type Ctx, type Section } from './sections.js';
+import { renderCloneTab, renderCreate, renderExtTab, renderEnvList, renderMcpTab, renderSettings, renderTrashTab, renderUpdateTab, type Ctx, type Section } from './sections.js';
 import type { PkgItem, CatalogPkg } from './catalog.js';
 import type { McpLiveStatus, McpServer } from './mcp.js';
 import type { TrashEntry } from './trash.js';
-import { t, nativeName, type StrKey } from './i18n.js';
+import { t, type StrKey } from './i18n.js';
 import { installedVersion } from './selfupdate.js';
 
 export const ANSI = {
@@ -292,32 +292,6 @@ export function render(a: RenderArgs): string {
   lines.push(...renderFooter(a, inner, contentRows + 3, contentRows + 4));
 
   return lines.join('\n');
-}
-
-/** Вкладка «Настройки»: корневой каталог и toggle приложения. */
-function renderSettings(state: AppState, ctx: Ctx): Section {
-  const left: string[] = [];
-  const right: string[] = [];
-  const items = [
-    t(ctx.lang, 'settings.root', { root: ctx.root }),
-    t(ctx.lang, 'settings.color', { m: state.colorToggle ? 'x' : ' ' }),
-    t(ctx.lang, 'settings.recheck', { m: state.recheckUpdates ? 'x' : ' ' }),
-    t(ctx.lang, 'settings.recheck-mcp', { m: state.recheckMcp ? 'x' : ' ' }),
-    t(ctx.lang, 'settings.language', { name: nativeName(state.language) }),
-  ];
-  items.forEach((item, i) => {
-    const text = (i === state.selected ? '> ' : '  ') + item;
-    if (i === state.selected) {
-      left.push(c(ANSI.inverse, ctx.useColor) + padRight(text, ctx.L.leftWidth) + c(ANSI.reset, ctx.useColor));
-    } else {
-      left.push(text);
-    }
-  });
-  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.space') + c(ANSI.reset, ctx.useColor));
-  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.recheck') + c(ANSI.reset, ctx.useColor));
-  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.recheck-mcp') + c(ANSI.reset, ctx.useColor));
-  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.language') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: state.selected };
 }
 
 /** Версия приложения — из package.json (общая точка правды с проверкой обновления). */

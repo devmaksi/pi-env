@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { render } from '../src/render.js';
 import { WIDE_MIN } from '../src/layout.js';
 import {
-  renderCloneTab, renderCreate, renderExtTab, renderEnvList, renderMcpForm, renderMcpTab, renderTrashTab, renderUpdateTab,
+  renderCloneTab, renderCreate, renderExtTab, renderEnvList, renderMcpForm, renderMcpTab, renderSettings, renderTrashTab, renderUpdateTab,
   type Section,
 } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
@@ -32,7 +32,7 @@ import { type TrashEntry } from '../src/trash.js';
  * проверка по нарисованному столбцу жила только в двух кадр-тестах, а остальных секций касалось
  * же правило — индекс берут из `left` (`left.length - 1`), а не из арифметики по числу
  * элементов. Этот прогон перебирает все экраны со списком (вкладки, суб-экраны, форму, корзину,
- * обновление, клонирование) и одно утверждение применяет везде: «> »-строка на `cursorRow`.
+ * обновление, клонирование, настройки) и одно утверждение применяет везде: «> »-строка на `cursorRow`.
  *
  * Проверка непустоты (мутации, которые обязан уронить прогон):
  *  - вернуть арифметику по числу элементов в mcpList/extList/createPackages/createMcp —
@@ -41,7 +41,10 @@ import { type TrashEntry } from '../src/trash.js';
  *  - сдвинуть индекс кнопки ±1 — курсор на кнопке маркирует одну строку, `cursorRow` смотрит
  *    на другую → падает равенство;
  *  - обнулить фолбэк (`?? left.length - 1` → `?? 0`) — курсор за нарисованным списком обязан
- *    остаться на последней нарисованной строке (страховка секций) → падает insurance-проверка.
+ *    остаться на последней нарисованной строке (страховка секций) → падает insurance-проверка;
+ *  - убрать фолбэк `Math.min(..., left.length - 1)` у секций с чистой арифметикой (форма,
+ *    пикеры, каталог pi.dev, модельный список, MCP-форма, вкладки envs/settings/update) —
+ *    курсор за списком выводит `cursorRow` за кадр → падает страховка-проверка.
  *
  * Границы кадра: `useColor: false` (маркер — префикс «> » без ANSI), размеры — сетка
  * {40, 61, 62, 100, 140} × {8, 14, 24}: 40/61 — одноколоночный режим (WIDE_MIN=62; диспетчеры
@@ -50,14 +53,17 @@ import { type TrashEntry } from '../src/trash.js';
  * про robustность раскладки, а не про сам инвариант.
  *
  * Осознанно вне перебора (артефакты, редьюсер туда не ходит — курсор клампит):
- *  - курсор ЗА нарисованным списком у секций БЕЗ страховки (форма, пикеры, каталог, модельный
- *    список, MCP-форма, вкладки envs/settings/update): их `cursorRow` — арифметика по курсору,
- *    за списком она указала бы за кадр; такие позиции недостижимы клавишами (listViewReducer,
- *    formReducer, mcpFormStep, updateMachine клампят). У секций СО страховкой (кнопки,
- *    кламп до последней записи) курсор за списком перебирается и держит страховку.
+ *  - курсор ЗА нарисованным списком перебирается у ВСЕХ секций-списков: у кнопочных и
+ *    клампнутых (корзина, resolve, gap) страховка держит последнюю строку списка, у секций
+ *    с чистой арифметикой (форма, пикеры, каталог, модельный список, MCP-форма, вкладки
+ *    envs/settings/update) фолбэк `Math.min(..., left.length - 1)` держит последнюю
+ *    НАРИСОВАННУЮ строку. Позиции за списком недостижимы клавишами (listViewReducer,
+ *    formReducer, mcpFormStep, updateMachine клампят) — перебор доказывает структурность
+ *    страховки, а не сценарий.
  *  - `check: 'loading'|'error'` с устаревшими строками чейнджлога на вкладке «Обновление»:
  *    `updateListLength` считает строки, а `left` в это время показывает одну строку загрузки —
- *    переходное состояние без видимого эффекта (окно `scrollTop`.clamp'ится длиной `left`).
+ *    переходное состояние; страховка секции держит `cursorRow` в нарисованных строках, окно
+ *    `scrollTop` клампится длиной `left`.
  */
 
 const MARKER = '> ';
@@ -97,13 +103,18 @@ function checkNoCursor(label: string, sec: Section): void {
 
 /**
  * Курсор за нарисованным списком (редьюсер туда не ходит — клавиши клампят): страховка секции
- * обязана держать `cursorRow` на последней строке списка. Равенство с `left.length - 1`
- * проверяется только в широком режиме: в узком диспетчер сливает правую колонку в `left`,
- * и последний индекс `left` уже не строка списка (сама страховка от размеров не зависит).
+ * обязана держать `cursorRow` в нарисованных строках, а курсор за ВСЕМИ строками — на последней.
+ * Равенство с `left.length - 1` проверяется только в широком режиме: в узком диспетчер сливает
+ * правую колонку в `left`, и последний индекс `left` уже не строка списка (сама страховка от
+ * размеров не зависит). Переданный `cursor` уточняет равенство: если сам курсор ещё внутри
+ * нарисованных строк (у вкладок с хромовыми строками за списком есть строки-«хвосты»),
+ * страховка обязана хотя бы не вывести `cursorRow` за кадр — равенство последней строке
+ * осмысленно только для курсора за всеми нарисованными строками.
  */
-function checkBeyondLastRow(label: string, sec: Section, twoCol: boolean): void {
+function checkBeyondLastRow(label: string, sec: Section, twoCol: boolean, cursor?: number): void {
   assert.equal(markedRows(sec).length, 0, `${label}: за списком «> »-строка не маркуется\n${dump(sec)}`);
-  if (twoCol) {
+  const beyondAll = cursor === undefined || cursor >= sec.left.length;
+  if (twoCol && beyondAll) {
     assert.equal(sec.cursorRow, sec.left.length - 1,
       `${label}: cursorRow=${sec.cursorRow}, страховка обязана держать последнюю строку (${sec.left.length - 1})\n${dump(sec)}`);
   }
@@ -202,6 +213,14 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
         checkCursor(`${label} ${size(w, h)}`, renderEnvList(envs, state, sectionCtx(state, w, h, envs), trashCount), true);
       }
     }
+    // За списком (редьюсер клампит, но страховка обязана держать последнюю строку;
+    // renderEnvList вызывается напрямую — правая колонка в `left` не сливается).
+    for (let selected = legal; selected < legal + 3; selected++) {
+      const state: AppState = { ...initialState(), tab: 'envs', selected };
+      for (const [w, h] of SIZES) {
+        checkBeyondLastRow(`envs(${count}${warn ? ',⚠' : ''},trash=${trashCount}) sel=${selected} (за списком) ${size(w, h)}`, renderEnvList(envs, state, sectionCtx(state, w, h, envs), trashCount), true, selected);
+      }
+    }
   }
 
   // ── 2. Вкладка «Расширения»: список пакетов хранилища + кнопки (+ строка чистки) ──
@@ -269,6 +288,18 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
         const sec = renderExtTab(state.ext, sectionCtx(state, w, h, extEnvs));
         if (status === 'ready') checkCursor(`ext-catalog(n=${n}) cur=${cursor} ${size(w, h)}`, sec, expect);
         else checkNoCursor(`ext-catalog(${status}) ${size(w, h)}`, sec);
+      }
+    }
+    // За списком каталога (только ready: у loading/error списка нет, cursorRow = -1).
+    if (status === 'ready') {
+      for (let cursor = legal; cursor < legal + 3; cursor++) {
+        const state: AppState = {
+          ...initialState(), tab: 'extensions',
+          ext: freshExt({ view: 'catalog', catalogStatus: status, catalog: catalogPkgs(n), query: '', cursor }),
+        };
+        for (const [w, h] of SIZES) {
+          checkBeyondLastRow(`ext-catalog(n=${n}) cur=${cursor} (за списком) ${size(w, h)}`, renderExtTab(state.ext, sectionCtx(state, w, h, extEnvs)), wide(w), cursor);
+        }
       }
     }
   }
@@ -352,6 +383,20 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
         checkCursor(`${label} (напрямую)`, renderMcpForm(form, sectionCtx(stateForm, w, h, extEnvs), 'заголовок'), true);
       }
     }
+    // За строками формы: страховка держит последнюю нарисованную строку (три пути рендера —
+    // через вкладку, через форму окружения и напрямую; напрямую `left` не сливается).
+    for (let cursor = rows; cursor < rows + 3; cursor++) {
+      const form = { ...freshMcpForm(), type, cursor };
+      const state: AppState = { ...initialState(), tab: 'mcp', mcp: { view: 'add', form, removing: null } };
+      const cr: CreateState = { ...freshEdit('dev', {}, catalogEmpty), view: 'mcp', mcpAdd: form };
+      const stateForm: AppState = { ...initialState(), sub: 'create', create: cr, catalog: catalogEmpty };
+      for (const [w, h] of SIZES) {
+        const label = `mcp-form(${type}) cur=${cursor} (за списком) ${size(w, h)}`;
+        checkBeyondLastRow(label, renderMcpTab(state.mcp, sectionCtx(state, w, h, extEnvs)), wide(w), cursor);
+        checkBeyondLastRow(`${label} (через форму)`, renderCreate(cr, sectionCtx(stateForm, w, h, extEnvs)), wide(w), cursor);
+        checkBeyondLastRow(`${label} (напрямую)`, renderMcpForm(form, sectionCtx(stateForm, w, h, extEnvs), 'заголовок'), true, cursor);
+      }
+    }
   }
 
   // ── 6. Форма создания/редактирования: все view ──
@@ -381,8 +426,6 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
     }
   };
   const listViews: CreateView[] = ['form', 'providers', 'models', 'tools', 'skills', 'prompts', 'themes', 'packages', 'mcp', 'model-list', 'install'];
-  // Секции со страховкой «последняя нарисованная строка»: за списком перебираются.
-  const beyondViews: CreateView[] = ['packages', 'mcp'];
   for (const { name, catalog, base } of formFixtures) {
     const installPkgs = catalogBig === catalog ? catalogPkgs(20) : catalog === catalogNormal ? catalogPkgs(3) : [];
     const prItems = catalogBig === catalog ? promptItems(20) : catalog === catalogNormal ? promptItems(2) : [];
@@ -406,13 +449,14 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
           checkCursor(`${label} cur=${cursor} ${size(w, h)}`, renderCreate(at, sectionCtx(state, w, h, extEnvs)), expect);
         }
       }
-      if (beyondViews.includes(view)) {
-        for (let cursor = len; cursor < len + 3; cursor++) {
-          const at: CreateState = { ...cr, cursor };
-          const state: AppState = { ...initialState(), sub: 'create', create: at, catalog };
-          for (const [w, h] of SIZES) {
-            checkBeyondLastRow(`${label} cur=${cursor} (за списком) ${size(w, h)}`, renderCreate(at, sectionCtx(state, w, h, extEnvs)), wide(w));
-          }
+      // Курсор за нарисованным списком — у всех списочных view: страховка секций держит
+      // cursorRow в нарисованных строках. Пустой список: курсор 0 легален (редьюсер его не
+      // двигает) — за список идёт курсор ≥ 1; у непустого — курсор ≥ len.
+      for (let cursor = Math.max(len, 1); cursor < Math.max(len, 1) + 3; cursor++) {
+        const at: CreateState = { ...cr, cursor };
+        const state: AppState = { ...initialState(), sub: 'create', create: at, catalog };
+        for (const [w, h] of SIZES) {
+          checkBeyondLastRow(`${label} cur=${cursor} (за списком) ${size(w, h)}`, renderCreate(at, sectionCtx(state, w, h, extEnvs)), wide(w), cursor);
         }
       }
     }
@@ -504,10 +548,39 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
           checkCursor(`${label} cur=${cursor} ${size(w, h)}`, renderUpdateTab(info, st.updateUi!, sectionCtx(st, w, h, extEnvs)), expect);
         }
       }
+      // За списком: маркера нет (командные строки заканчиваются раньше len), cursorRow обязан
+      // оставаться в нарисованных строках. Далеко за всеми строками страховка держит последнюю
+      // нарисованную строку; близкий курсор может прийтись на хромовые строки вкладки
+      // («Проверено»/«Клавиши») — равенство последней строке для него не осмысленно.
+      for (const cursor of [len, len + 1, len + 2, 500]) {
+        const st = { ...state, updateUi: { ...state.updateUi!, cursor } };
+        for (const [w, h] of SIZES) {
+          checkBeyondLastRow(`${label} cur=${cursor} (за списком) ${size(w, h)}`, renderUpdateTab(info, st.updateUi!, sectionCtx(st, w, h, extEnvs)), true, cursor);
+        }
+      }
     }
   }
 
-  // ── 9. Суб-экран «Клонирование»: имя копии — единственная строка списка ──
+  // ── 9. Вкладка «Настройки»: пять строк, курсор — state.selected ──
+  {
+    const legal = listLength('settings', 0); // SETTINGS_COUNT
+    for (let selected = 0; selected < legal; selected++) {
+      const state: AppState = { ...initialState(), tab: 'settings', selected };
+      for (const [w, h] of SIZES) {
+        checkCursor(`settings sel=${selected} ${size(w, h)}`, renderSettings(state, sectionCtx(state, w, h, extEnvs)), true);
+      }
+    }
+    // За списком: страховка держит последнюю нарисованную строку (renderSettings вызывается
+    // напрямую — правая колонка в `left` не сливается на любой ширине).
+    for (let selected = legal; selected < legal + 3; selected++) {
+      const state: AppState = { ...initialState(), tab: 'settings', selected };
+      for (const [w, h] of SIZES) {
+        checkBeyondLastRow(`settings sel=${selected} (за списком) ${size(w, h)}`, renderSettings(state, sectionCtx(state, w, h, extEnvs)), true, selected);
+      }
+    }
+  }
+
+  // ── 10. Суб-экран «Клонирование»: имя копии — единственная строка списка ──
   for (const v of [
     { name: 'normal', cl: freshClone('dev', '/root/dev', 'ru'), source: env('dev') },
     { name: 'pending', cl: { ...freshClone('dev', '/root/dev', 'ru'), pending: true }, source: env('dev') },
@@ -520,7 +593,7 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
     }
   }
 
-  // ── 10. Кадр целиком: курсорная строка обязана быть ВИДИМА в окне (h=8 → 4 строки контента) ──
+  // ── 11. Кадр целиком: курсорная строка обязана быть ВИДИМА в окне (h=8 → 4 строки контента) ──
   // Секционный инвариант + `scrollTop` = маркер в кадре. Перебираются списки длиннее окна,
   // курсор — на границах и на кнопках: если `cursorRow` уходит ниже фактического индекса,
   // окно опускается и «> »-строка из кадра исчезает (ровно этот промах чинили в 847d811/a5203c16).

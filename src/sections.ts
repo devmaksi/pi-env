@@ -41,7 +41,7 @@ import {
   wrapVisible,
 } from './render.js';
 import { updateCommands } from './selfupdate.js';
-import { t, type StrKey } from './i18n.js';
+import { t, nativeName, type StrKey } from './i18n.js';
 
 /** Контекст рендера: раскладка и параметры кадра, общие для всех секций. */
 export interface Ctx {
@@ -67,6 +67,8 @@ export interface Ctx {
  * то строка пустого списка, и арифметика по числу элементов этого не видит.
  * Значение обязано быть НЕ МЕНЬШЕ фактического индекса строки, иначе `scrollTop` опустит окно
  * ниже курсора и строка окажется за нижней границей кадра.
+ * Арифметика по курсору обёрнута в `Math.min(..., left.length - 1)`: курсор за нарисованным
+ * списком (клампы редьюсеров туда не ходят — страховка секции) не выводит `cursorRow` за кадр.
  */
 export interface Section {
   left: string[];
@@ -121,7 +123,9 @@ function createForm(cr: CreateState, ctx: Ctx): Section {
   if (cr.done !== null) right.push(c(ANSI.bold, ctx.useColor) + (cr.mode === 'edit' ? t(ctx.lang, 'form.updated', { v: cr.done }) : t(ctx.lang, 'form.created', { v: cr.done })) + c(ANSI.reset, ctx.useColor));
   // Артефактные корни связаны: отметки — это состав общего каталога, а не файлы окружения.
   if (cr.artifactsLinked) right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.marks') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: cr.cursor };
+  // Курсор за нарисованной формой (редьюсер клампит, но секция обязана держать границу сама) —
+  // страховка: последняя нарисованная строка.
+  return { left, right, cursorRow: Math.min(cr.cursor, left.length - 1) };
 }
 
 /** Список пакетов окружения: маркеры, кнопки, инфо-панель. */
@@ -196,7 +200,9 @@ function createInstall(cr: CreateState, ctx: Ctx): Section {
   right.push(...picker.right);
   if (cr.error) right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + cr.error + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: cr.installStatus === 'ready' ? 2 + cr.cursor : -1 };
+  // Список каталога начинается после заголовка окружения и строки поиска (ряд 2); курсор за
+  // списком каталога — страховка: последняя нарисованная строка.
+  return { left, right, cursorRow: cr.installStatus === 'ready' ? Math.min(2 + cr.cursor, left.length - 1) : -1 };
 }
 
 /** Список MCP в форме окружения: create — отметки, edit — union + copy/remove. */
@@ -315,7 +321,9 @@ export function renderMcpForm(f: McpFormAdd, ctx: Ctx, title: string): Section {
   }
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.hint.submit') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.esc') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: 1 + f.cursor };
+  // Курсор за строками формы (редьюсер клампит, но секция обязана держать границу сама) —
+  // страховка: последняя нарисованная строка.
+  return { left, right, cursorRow: Math.min(1 + f.cursor, left.length - 1) };
 }
 
 /** Списки выбора: провайдер / модель / инструменты / скиллы. */
@@ -344,7 +352,9 @@ function createModelList(cr: CreateState, ctx: Ctx): Section {
   if (cr.modelsSel.length > 0) {
     right.push(t(ctx.lang, 'sel.models.count', { n: cr.modelsSel.length, m: rows.length }));
   }
-  return { left, right, cursorRow: 1 + cr.cursor };
+  // Курсор за списком моделей (редьюсер клампит, но секция обязана держать границу сама) —
+  // страховка: последняя нарисованная строка.
+  return { left, right, cursorRow: Math.min(1 + cr.cursor, left.length - 1) };
 }
 
 function createSelects(cr: CreateState, ctx: Ctx): Section {
@@ -384,7 +394,9 @@ function createSelects(cr: CreateState, ctx: Ctx): Section {
   });
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.select') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: 1 + cr.cursor };
+  // Курсор за списком выбора (редьюсер клампит, но секция обязана держать границу сама) —
+  // страховка: последняя нарисованная строка.
+  return { left, right, cursorRow: Math.min(1 + cr.cursor, left.length - 1) };
 }
 
 /** Суффикс «⏳ N с» для индикаторов процесса; пусто, когда секунд в состоянии нет. */
@@ -540,10 +552,14 @@ export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, tr
   } else {
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'envs.pick') + c(ANSI.reset, ctx.useColor));
   }
-  const cursorRow = state.selected < envs.length
-    ? state.selected
-    : envs.length === 0 ? state.selected          // сепаратора нет: 0 → «Создать», 1 → «Корзина»
-    : state.selected + 1;                         // сепаратор сдвигает «Создать» и «Корзина»
+  // Курсор за нарисованным списком (редьюсер клампит, но секция обязана держать границу сама) —
+  // страховка: последняя нарисованная строка.
+  const cursorRow = Math.min(
+    state.selected < envs.length
+      ? state.selected
+      : envs.length === 0 ? state.selected          // сепаратора нет: 0 → «Создать», 1 → «Корзина»
+      : state.selected + 1,                         // сепаратор сдвигает «Создать» и «Корзина»
+    left.length - 1);
   return { left, right, cursorRow };
 }
 
@@ -922,7 +938,10 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
   left.push(...picker.left);
   right.push(...picker.right);
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
-  return { left, right, cursorRow: ext.catalogStatus === 'ready' ? 2 + ext.cursor : -1 };
+  // Список каталога начинается после заголовка и строки поиска (ряд 2); курсор за списком
+  // каталога (редьюсер клампит, но секция обязана держать границу сама) — страховка:
+  // последняя нарисованная строка.
+  return { left, right, cursorRow: ext.catalogStatus === 'ready' ? Math.min(2 + ext.cursor, left.length - 1) : -1 };
 }
 
 /**
@@ -1097,5 +1116,36 @@ export function renderUpdateTab(info: SelfUpdate, ui: UpdateUi, ctx: Ctx): Secti
   }
   left.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'update.checked', { time: formatTs(info.checkedAt) }) + c(ANSI.reset, ctx.useColor));
   left.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'update.hint.keys') + c(ANSI.reset, ctx.useColor));
-  return { left, right: [], cursorRow: ui.cursor };
+  // Курсор за нарисованными строками (редьюсер клампит по `updateListLength`, но чейнджлог с
+  // перенесёнными предметами длиннее списка, а переходные состояния — короче) — страховка:
+  // последняя нарисованная строка.
+  return { left, right: [], cursorRow: Math.min(ui.cursor, left.length - 1) };
+}
+
+/** Вкладка «Настройки»: корневой каталог и toggle приложения. */
+export function renderSettings(state: AppState, ctx: Ctx): Section {
+  const left: string[] = [];
+  const right: string[] = [];
+  const items = [
+    t(ctx.lang, 'settings.root', { root: ctx.root }),
+    t(ctx.lang, 'settings.color', { m: state.colorToggle ? 'x' : ' ' }),
+    t(ctx.lang, 'settings.recheck', { m: state.recheckUpdates ? 'x' : ' ' }),
+    t(ctx.lang, 'settings.recheck-mcp', { m: state.recheckMcp ? 'x' : ' ' }),
+    t(ctx.lang, 'settings.language', { name: nativeName(state.language) }),
+  ];
+  items.forEach((item, i) => {
+    const text = (i === state.selected ? '> ' : '  ') + item;
+    if (i === state.selected) {
+      left.push(c(ANSI.inverse, ctx.useColor) + padRight(text, ctx.L.leftWidth) + c(ANSI.reset, ctx.useColor));
+    } else {
+      left.push(text);
+    }
+  });
+  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.space') + c(ANSI.reset, ctx.useColor));
+  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.recheck') + c(ANSI.reset, ctx.useColor));
+  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.recheck-mcp') + c(ANSI.reset, ctx.useColor));
+  right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.language') + c(ANSI.reset, ctx.useColor));
+  // Курсор за нарисованными строками (редьюсер клампит по `SETTINGS_COUNT`, но секция обязана
+  // держать границу сама) — страховка: последняя нарисованная строка.
+  return { left, right, cursorRow: Math.min(state.selected, left.length - 1) };
 }
