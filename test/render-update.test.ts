@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { render, tabBarPlan, tabBarRow, visibleWidth, wrapVisible } from '../src/render.js';
 import { changelogRows, parseChangelog } from '../src/selfupdate.js';
 import { t } from '../src/i18n.js';
-import { freshUpdateUi, initialState, type AppState, type SelfUpdate, type Tab } from '../src/state.js';
+import { freshUpdateUi, initialState, type AppState, type SelfUpdate } from '../src/state.js';
 
 const INFO: SelfUpdate = { latest: '0.2.4', installed: '0.2.3', kind: 'npm-global', checkedAt: 1_700_000_000_000 };
 const SAMPLE = [

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialState, reducer, listLength, freshMcpForm, freshMcpTab, enumValues, MCP_TYPES, MCP_EXPOSURES, TEXT_ROWS, type AppState, type ReducerCtx, type Catalog } from '../src/state.js';
+import { initialState, reducer, listLength, freshMcpForm, freshMcpTab, enumValues, MCP_TYPES, MCP_EXPOSURES, TEXT_ROWS, type AppState, type ReducerCtx } from '../src/state.js';
 import { isPrintable } from '../src/state-mcp.js';
+import type { Catalog } from '../src/catalog.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
 import { junkKeys } from './csi-input.js';
@@ -11,7 +12,7 @@ const rc = (names: string[], two = true): ReducerCtx => ({ envNames: names, twoC
 
 const mcpServers: McpServer[] = [
   { name: 'docs', type: 'http', args: [], env: {}, url: 'https://e/mcp', headers: {}, exposure: 'deferred' },
-  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: {} },
+  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: {}, headers: {} },
 ];
 const catalog: Catalog = { providers: [], tools: [], packages: [], skills: [], mcp: mcpServers };
 const envs = (n: number) => Array.from({ length: n }, (_, i) => `env${i}`);
@@ -58,7 +59,7 @@ test('Enter на живой строке вне конфига — только 
 // `selected` — один на все списки кадра, а живой отчёт приходит фоном: пользователь успевает
 // уйти TAB'ом, и кламп чужого списка сдвинул бы курсор «Окружений» или «Настроек».
 test('mcp-live-result на «Настройках» и «Окружениях» курсор не двигает', () => {
-  const live = { type: 'mcp-live-result', ok: true, message: '', scope: 'main' as const, report: liveReport('') };
+  const live = { type: 'mcp-live-result' as const, ok: true, message: '', scope: 'main' as const, report: liveReport('') };
   const settings = { ...initialState(catalog), tab: 'settings' as const, selected: 3, mcpCheck: 'checking' as const };
   const s1 = reducer(settings, live, rc(envs(0)));
   assert.equal(s1.mcpCheck, 'done');
@@ -238,7 +239,7 @@ test('isPrintable: не-ASCII проходит; сервисные действ�
     assert.equal(isPrintable(c), false, `невидимый U+${c.codePointAt(0)!.toString(16)} не печатается`);
   }
   assert.equal(isPrintable('ab'), false, 'две клавиши — не один символ');
-  assert.equal(isPrintable({ type: 'run-result', ok: true, message: '' }), false);
+  assert.equal(isPrintable({ type: 'run-result', ok: true }), false);
 });
 
 test('Форма: кириллица в имени видна сразу, «Добавить» объясняет причину', () => {

@@ -13,7 +13,7 @@ test('tabsOf: вкладки без обновления и с обновлен�
 });
 
 test('TAB: цикл идёт по tabsOf и «Обновление» участвует', () => {
-  let s = { ...initialState(), tab: 'settings' as Tab, selfUpdate: INFO };
+  let s: AppState = { ...initialState(), tab: 'settings' as Tab, selfUpdate: INFO };
   s = reducer(s, 'tab', CTX);
   assert.equal(s.tab, 'update');
   s = reducer(s, 'tab', CTX);

@@ -3,7 +3,8 @@ import assert from 'node:assert';
 import {
   initialState, reducer, listLength, makeCtx, realNamesOf, emptyCatalog, freshCreate, freshExt, freshMcpTab, freshClone, busyProcessView,
   SETTINGS_COUNT, LANGUAGE_ROW, MAX_NAME, PAGE_SIZE, pageJump,
-  type AppState, type ReducerCtx, type Catalog, type CatalogPkg, type ExtState, type Tab } from '../src/state.js';
+  type AppState, type ReducerCtx, type ExtState, type Tab } from '../src/state.js';
+import type { Catalog, CatalogPkg } from '../src/catalog.js';
 import { t } from '../src/i18n.js';
 import { ROW_ACTION, ROW_DELETE } from '../src/state.js';
 
@@ -44,7 +45,7 @@ test('listLength', () => {
 });
 
 test('TAB циклически переключает вкладки и сбрасывает состояние', () => {
-  let s = { ...initialState(), selected: 2, sub: 'create' };
+  let s: AppState = { ...initialState(), selected: 2, sub: 'create' };
   s = reducer(s, 'tab', rc(envs(3)));
   assert.equal(s.tab, 'extensions');
   assert.equal(s.selected, 0);
@@ -114,7 +115,7 @@ test('ESC: назад из суб-экрана, выход на верхнем �
 });
 
 test('Space: toggle на пунктах 1 и 2 вкладки settings', () => {
-  let s = { ...initialState(), tab: 'settings' as const, selected: 1 };
+  let s: AppState = { ...initialState(), tab: 'settings' as const, selected: 1 };
   s = reducer(s, 'space', rc(envs(0)));
   assert.equal(s.colorToggle, false);
   s = reducer(s, 'space', rc(envs(0)));
@@ -155,6 +156,8 @@ test('edit-start: форма предзаполняется из settings', () =
   const next = reducer(s, {
     type: 'edit-start',
     name: 'dev',
+    path: '/root/dev',
+    main: false,
     settings: {
       defaultProvider: 'cpp',
       defaultModel: 'Bonsai-2',
@@ -183,6 +186,8 @@ test('edit-start: collision-суффикс скилла не отмечаетс�
   const next = reducer(s, {
     type: 'edit-start',
     name: 'dev',
+    path: '/root/dev',
+    main: false,
     settings: { skills: ['skills/own-skill-2'] },
     mcp: [],
   }, rc(envs(1)));
@@ -191,13 +196,13 @@ test('edit-start: collision-суффикс скилла не отмечаетс�
 
 test('edit-start: игнорируется при открытом суб-экране', () => {
   const s = { ...initialState(catalog2), sub: 'create' as const, create: freshCreate() };
-  const next = reducer(s, { type: 'edit-start', name: 'dev', settings: {}, mcp: [] }, rc(envs(1)));
+  const next = reducer(s, { type: 'edit-start', name: 'dev', path: '/root/dev', main: false, settings: {}, mcp: [] }, rc(envs(1)));
   assert.deepEqual(next, s);
 });
 
 function editState(name = 'env0', cursor = 5): AppState {
   let s = { ...initialState(catalog2), selected: 0 };
-  s = reducer(s, { type: 'edit-start', name, settings: {}, mcp: [] }, rc(envs(2)));
+  s = reducer(s, { type: 'edit-start', name, path: '/root/' + name, main: false, settings: {}, mcp: [] }, rc(envs(2)));
   for (let i = 0; i < cursor; i++) s = reducer(s, 'down', rc(envs(2)));
   return s;
 }
@@ -321,7 +326,7 @@ function extTabState(n = 2, over: Partial<AppState> = {}): AppState {
 }
 
 function extOver(partial: Partial<ExtState>): ExtState {
-  return { view: 'catalog', cursor: 0, updating: null, installing: null, removing: null, catalog: [], catalogStatus: 'loading', query: '', ...partial };
+  return freshExt({ view: 'catalog', ...partial });
 }
 
 test('вкладка extensions: ↑↓ по пакетам и двум кнопкам с клампом', () => {
@@ -451,7 +456,7 @@ test('каталог: Enter при пустом результате фильт�
 });
 
 test('←/→: на строке «Язык» цикл по языкам с wrap', () => {
-  let s = { ...initialState(), tab: 'settings' as const, selected: LANGUAGE_ROW, language: 'ru' };
+  let s: AppState = { ...initialState(), tab: 'settings' as const, selected: LANGUAGE_ROW, language: 'ru' };
   s = reducer(s, 'right', rc(envs(1)));
   assert.equal(s.language, 'en');
   s = reducer(s, 'right', rc(envs(1))); // en → ru (wrap, 2 языка)
@@ -512,7 +517,7 @@ test('busyProcessView: файловые экраны формы и подтве�
 });
 
 test('busyProcessView: клонирование окружения — не процесс (Esc не снимает процесс)', () => {
-  assert.equal(busyProcessView({ ...initialState(), clone: { ...freshClone('one', 'ru'), pending: true } }), false);
+  assert.equal(busyProcessView({ ...initialState(), clone: { ...freshClone('one', '/root/one', 'ru'), pending: true } }), false);
 });
 
 test('create-open открывает форму создания (C на основной строке — копия из основного)', () => {
@@ -610,7 +615,7 @@ test('PgUp/PgDn на экранах подтверждения — скрыты�
   // списка за экраном — сдвинулся бы и всплыл после закрытия (Enter сработал бы по другой строке).
   let s: AppState = {
     ...initialState(emptyCatalog()), tab: 'extensions' as Tab, selected: 1,
-    ext: { ...freshExt(), view: 'confirm-orphans', purge: ['npm:a'] },
+    ext: { ...freshExt({}), view: 'confirm-orphans', purge: ['npm:a'] },
   };
   s = reducer(s, 'pagedown', rc(envs(3)));
   assert.equal(s.selected, 1, 'скрытый курсор сдвинулся на экране подтверждения');
@@ -619,7 +624,7 @@ test('PgUp/PgDn на экранах подтверждения — скрыты�
 
   let m: AppState = {
     ...initialState(emptyCatalog()), tab: 'mcp' as Tab, selected: 1,
-    mcp: { ...freshMcpTab(), view: 'confirm-remove', removing: 'docs' },
+    mcp: { ...freshMcpTab({}), view: 'confirm-remove', removing: 'docs' },
   };
   m = reducer(m, 'pagedown', rc(envs(3)));
   assert.equal(m.selected, 1, 'скрытый курсор сдвинулся на подтверждении удаления MCP');

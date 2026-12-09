@@ -5,7 +5,8 @@ import {
   type FrameKey, type FramePatch, type PrevFrame,
 } from '../src/diff.js';
 import { render } from '../src/render.js';
-import { initialState, emptyCatalog, type AppState, type Environment } from '../src/state.js';
+import { initialState, emptyCatalog, type AppState } from '../src/state.js';
+import type { Environment } from '../src/environments.js';
 
 const K = frameKey(80, 24, true);
 const prev = (lines: string[], key: FrameKey = K): PrevFrame => ({ lines, key });

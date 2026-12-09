@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert';
 import { render, frameCtx, scrollTop, catalogPickerLines, visibleWidth, truncateVisible, padRight, wideCount } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
-import { initialState, freshExt, freshCreate, type AppState, type Catalog } from '../src/state.js';
+import { initialState, freshExt, freshCreate, type AppState } from '../src/state.js';
+import type { Catalog } from '../src/catalog.js';
 import { Environment } from '../src/environments.js';
 import { t } from '../src/i18n.js';
 // Симуляция терминала: колонка, в которой нарисован последний символ строки.
@@ -89,7 +90,7 @@ test('широкий режим: список, курсор, детализац�
 });
 
 test('детализация: длинные списки обрезаются, модель без settings.json — «—»', () => {
-  const many = { name: 'big', path: '/root/big', details: { hasSettings: false, model: null, tools: ['a', 'b', 'c', 'd', 'e', 'f'], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } };
+  const many: Environment = { name: 'big', path: '/root/big', details: { hasSettings: false, model: null, tools: ['a', 'b', 'c', 'd', 'e', 'f'], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } };
   const s = render({ state: initialState(), envs: [many], width: 62, height: 16, ...base });
   assert.ok(s.includes('Инструменты: 6'));
   assert.ok(s.includes('  a'));
@@ -255,7 +256,7 @@ test('вкладка «Расширения»: курсор на «Устано�
 });
 
 test('вкладка «Расширения»: каталог — загрузка, ошибка, список с инфо-панелью', () => {
-  const loading = render({ state: { ...initialState(extCatalog), tab: 'extensions' as const, ext: freshExt() }, envs, width: 100, height: 12, ...base });
+  const loading = render({ state: { ...initialState(extCatalog), tab: 'extensions' as const, ext: freshExt({}) }, envs, width: 100, height: 12, ...base });
   assert.ok(loading.includes('Загрузка'));
   const err = render({ state: { ...initialState(extCatalog), tab: 'extensions' as const, ext: freshExt({ catalogStatus: 'error' }) }, envs, width: 100, height: 12, ...base });
   assert.ok(err.includes('Не удалось загрузить'));

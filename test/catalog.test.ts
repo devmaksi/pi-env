@@ -410,6 +410,7 @@ test('parsePackageCatalog: управляющие символы из имени
 
 test('parsePackageCatalog: ESC из описания не доходит до кадра', () => {
   const [pkg] = parsePackageCatalog(cardHtml('pkg', 'a\u001b[2Jb'));
+  assert.ok(pkg.description !== null, 'описание разобрано и не пустое');
   assert.ok(!pkg.description.includes('\u001b'));
   assert.ok(!/[\u0000-\u001f\u007f]/.test(pkg.description));
 });

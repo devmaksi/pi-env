@@ -97,6 +97,37 @@ test('tests.yml: реюз-воркфлоу проверки с матрицей 
 });
 
 /**
+ * Типы тестов: сборочный гейт (`tsc -p .`, include только src/) не видит фикстуры test/,
+ * и дрейф типов (PkgItem против CatalogPkg, CmdResult против code и т.п.) невидим до первого
+ * прогона тестов — а те падают уже на рантайме, без указания на причину. Шаг стоит в том же
+ * реюз-воркфлоу, поэтому его получают и ci.yml, и гейт публикации.
+ */
+test('tests.yml: typecheck тестов — шаг после npm ci и до сборки', () => {
+  const y = repo('.github/workflows/tests.yml');
+  assert.match(y, /run:\s*npm run typecheck/);
+  const at = y.indexOf('npm run typecheck');
+  assert.ok(y.indexOf('npm ci') < at, 'tests.yml: typecheck обязан идти после npm ci');
+  assert.ok(at < y.indexOf('npm run build'), 'tests.yml: typecheck обязан идти до сборки');
+  for (const f of WORKFLOWS) {
+    assert.doesNotMatch(repo(f), /typecheck/, `${f}: свой typecheck-шаг — источник правды снова два`);
+  }
+});
+
+test('typecheck: скрипт и tsconfig.test.json на месте', () => {
+  const pkg = JSON.parse(repo('package.json')) as { scripts?: Record<string, string> };
+  assert.equal(pkg.scripts?.typecheck, 'tsc -p tsconfig.test.json');
+  const cfg = JSON.parse(repo('tsconfig.test.json')) as {
+    compilerOptions?: { lib?: string[]; noEmit?: boolean };
+    include?: string[];
+  };
+  assert.ok(cfg.compilerOptions?.lib?.includes('ES2024'),
+    'tsconfig.test.json: без ES2024 isWellFormed в фикстурах не типизируется');
+  assert.ok(cfg.include?.includes('src') && cfg.include?.includes('test'),
+    'tsconfig.test.json: обязан проверять src/ и test/ разом');
+  assert.equal(cfg.compilerOptions?.noEmit, true);
+});
+
+/**
  * PTY-регрессия (`demo/ptycheck.py`) — часть проверки, а не «ручная команда перед тегом»:
  * шаг стоит в реюз-воркфлоу, поэтому его получают и `ci.yml` (push/PR), и гейт публикации.
  * Порядок шагов важен: прогону нужен собранный `dist/index.js`.

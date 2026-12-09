@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { render } from '../src/render.js';
-import { initialState, emptyCatalog, freshTrash, type AppState, type TrashEntry } from '../src/state.js';
-import { formatTs } from '../src/trash.js';
+import { initialState, emptyCatalog, freshTrash, type AppState } from '../src/state.js';
+import { formatTs, type TrashEntry } from '../src/trash.js';
 import { visibleWidth, wideCount } from '../src/render.js';
 import type { Environment } from '../src/environments.js';
 
@@ -11,7 +11,7 @@ const env = (name: string): Environment =>
 
 const entry = (name: string, ts: number | null): TrashEntry => {
   const dirName = ts === null ? name : `${name}@${ts}`;
-  return { dirName, name, ts, path: '/root/.trash/' + dirName };
+  return { kind: 'dir', dirName, name, ts, path: '/root/.trash/' + dirName };
 };
 
 const ENVS = [env('dev'), env('test')];

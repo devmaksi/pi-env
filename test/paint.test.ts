@@ -52,7 +52,7 @@ test('paint: screenKnown false до полного кадра → rows-патч 
 });
 
 test('paint: после полного кадра screenKnown true', () => {
-  withFakeTermStreams((writes) => {
+  withFakeTermStreams((_writes) => {
     const term = createTerm();
     term.start();
     term.paint(FULL);

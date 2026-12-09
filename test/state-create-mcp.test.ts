@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {
   initialState, reducer, freshCreate, freshEdit, mcpListNames,
   ROW_MCP, ROW_ACTION, ROW_DELETE, formRows,
-  type AppState, type ReducerCtx, type Catalog, type CreateState,
+  type AppState, type ReducerCtx, type CreateState,
 } from '../src/state.js';
+import type { Catalog } from '../src/catalog.js';
 import type { McpServer } from '../src/mcp.js';
 
 /** Контекст reducer: имена окружений + раскладка. */
@@ -12,10 +13,10 @@ const rc = (names: string[], two = true): ReducerCtx => ({ envNames: names, twoC
 
 const mcpServers: McpServer[] = [
   { name: 'docs', type: 'http', args: [], env: {}, url: 'https://e/mcp', headers: {}, exposure: 'deferred' },
-  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: {} },
+  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: {}, headers: {} },
 ];
 const envMcp: McpServer[] = [
-  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'other'], env: {} }, // есть и в main, и в окружении
+  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'other'], env: {}, headers: {} }, // есть и в main, и в окружении
 ];
 const catalog: Catalog = { providers: [], tools: [], packages: [], skills: [], mcp: mcpServers };
 const envs = (n: number) => Array.from({ length: n }, (_, i) => `env${i}`);
@@ -129,7 +130,7 @@ test('mcpAdd: ввод, submit, результат', () => {
   s = reducer(s, 'enter', rc(envs(1)));
   assert.equal(s.create?.view, 'mcp-submitting');
   assert.equal(s.create?.mcpAdd?.name, 'docs2');
-  const docs2: McpServer = { name: 'docs2', type: 'stdio', command: 'npx', args: [], env: {} };
+  const docs2: McpServer = { name: 'docs2', type: 'stdio', command: 'npx', args: [], env: {}, headers: {} };
   s = reducer(s, { type: 'mcp-result', ok: true, message: '', scope: 'create', list: [...envMcp, docs2] }, rc(envs(1)));
   assert.equal(s.create?.view, 'mcp');
   assert.equal(s.create?.mcpAdd, null);
@@ -187,7 +188,7 @@ test('Список create: X — бездействие', () => {
 });
 
 test('edit-start: envMcp из action', () => {
-  const s = reducer(initialState(catalog), { type: 'edit-start', name: 'dev', settings: {}, mcp: envMcp }, rc(envs(1)));
+  const s = reducer(initialState(catalog), { type: 'edit-start', name: 'dev', path: '/root/dev', main: false, settings: {}, mcp: envMcp }, rc(envs(1)));
   assert.deepEqual(s.create?.envMcp, envMcp);
 });
 

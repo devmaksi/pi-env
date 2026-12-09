@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { render } from '../src/render.js';
-import { initialState, freshMcpForm, freshCreate, freshEdit, type AppState, type Catalog } from '../src/state.js';
+import { initialState, freshMcpForm, freshCreate, freshEdit, type AppState } from '../src/state.js';
+import type { Catalog } from '../src/catalog.js';
 import { Environment } from '../src/environments.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
@@ -54,9 +55,9 @@ function assertBalancedRowEnds(frame: string): void {
 
 const mcpServers: McpServer[] = [
   { name: 'docs', type: 'http', args: [], env: {}, url: 'https://e/mcp', headers: {}, exposure: 'deferred' },
-  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: {} },
+  { name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: {}, headers: {} },
 ];
-const envMcp: McpServer[] = [{ name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'other'], env: {} }];
+const envMcp: McpServer[] = [{ name: 'fs', type: 'stdio', command: 'npx', args: ['-y', 'other'], env: {}, headers: {} }];
 const catalog: Catalog = { providers: [], tools: [], packages: [], skills: [], mcp: mcpServers };
 const base = { root: '/root', useColor: false, status: null };
 const envs: Environment[] = [];
@@ -244,10 +245,10 @@ test('Детализация окружения: MCP', () => {
 });
 
 test('ANSI не обрывается (useColor) — вкладка и форма', () => {
-  const tab = render({ state: mcpState(), envs, width: 100, height: 14, useColor: true, status: null });
+  const tab = render({ state: mcpState(), envs, width: 100, height: 14, ...base, useColor: true });
   assertBalancedRowEnds(tab);
   const form = mcpState({ mcp: { view: 'add', form: { ...freshMcpForm(), name: 'fs', caret: 2 }, removing: null } });
-  assertBalancedRowEnds(render({ state: form, envs, width: 100, height: 16, useColor: true, status: null }));
+  assertBalancedRowEnds(render({ state: form, envs, width: 100, height: 16, ...base, useColor: true }));
 });
 
 // --- живой статус MCP (pi mcp list) ---

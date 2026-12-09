@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import {
   initialState, emptyCatalog, reducer, listLength, freshTrash, makeCtx,
-  type AppState, type Catalog, type ReducerCtx,
+  type AppState, type ReducerCtx,
 } from '../src/state.js';
+import type { Catalog } from '../src/catalog.js';
 
 const CATALOG: Catalog = emptyCatalog();
 const NAMES = ['e0', 'e1', 'e2'];

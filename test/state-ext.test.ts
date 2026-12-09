@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import {
   initialState, reducer, freshExt, busyProcessView, makeCtx,
-  type AppState, type PackageConflict, type PkgItem, type ReducerCtx,
+  type AppState, type PackageConflict, type ReducerCtx,
 } from '../src/state.js';
+import type { PkgItem } from '../src/catalog.js';
 import { conflictSourcesOf } from '../src/state-ext.js';
 import { type RegistryGap } from '../src/environments.js';
 import { junkKeys } from './csi-input.js';

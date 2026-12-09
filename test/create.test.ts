@@ -19,10 +19,10 @@ test('validateName: корректные имена', () => {
 
 test('validateName: ошибки', () => {
   assert.match(validateName('', [])!, /имя/i);
-  assert.match(validateName('a b', []), /буквы/i);
-  assert.match(validateName('апрод', []), /буквы/i);
-  assert.match(validateName('a.b', []), /буквы/i);
-  assert.match(validateName('prod', ['prod']), /уже есть/i);
+  assert.match(validateName('a b', [])!, /буквы/i);
+  assert.match(validateName('апрод', [])!, /буквы/i);
+  assert.match(validateName('a.b', [])!, /буквы/i);
+  assert.match(validateName('prod', ['prod'])!, /уже есть/i);
 });
 
 test('createEnvironment: базовое окружение без опций', () => {
@@ -544,7 +544,7 @@ test('cloneEnvironment: источника нет — err.not-found', () => {
 test('cloneEnvironment: сбой копирования не оставляет неполной копии', () => {
   const root = tmpDir();
   try {
-    const src = makeSource(root, 'src');
+    makeSource(root, 'src');
     // Сбой вводится инжекцией копии: права доступа под root не работают, а симлинки теперь
     // сохраняются и копирование не прерывают.
     const res = cloneEnvironment(root, join(root, 'src'), 'dst', ['src'], 'ru', () => { throw new Error('EIO'); });
@@ -590,6 +590,7 @@ test('updateEnvironmentAt: rename:false — переименование игн�
     const res = updateEnvironmentAt(envDir, { name: 'other' }, { allTools: [], allSkills: [] },
       { rename: false, syncResources: true });
     assert.equal(res.ok, true);
+    assert.ok(res.ok);
     assert.equal(res.path, envDir);
     assert.ok(existsSync(envDir));
     assert.equal(existsSync(join(root, 'other')), false);
@@ -722,7 +723,7 @@ test('createEnvironment с пакетным хранилищем: npm/ и git/ �
   const storeFile = join(store, 'models', 'models.json');
   writeFileSync(join(agent, 'models.json'), '{"providers":{}}');
   const res = createEnvironment(root, { name: 'e4' }, agent, 'ru', { storeFile, storeModels: true, storeDir: store, storeRoots: true });
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   assert.equal(lstatSync(join(root, 'e4', 'npm')).isSymbolicLink(), true);
   assert.equal(lstatSync(join(root, 'e4', 'git')).isSymbolicLink(), true);
   assert.ok(existsSync(join(store, 'npm')), 'общие корни созданы');
@@ -732,7 +733,7 @@ test('createEnvironment без пакетного хранилища: своих
   const root = tmpDir();
   const agent = tmpDir();
   const res = createEnvironment(root, { name: 'e5' }, agent, 'ru', {});
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   assert.equal(existsSync(join(root, 'e5', 'npm')), false);
   assert.equal(existsSync(join(root, 'e5', 'git')), false);
 });
@@ -752,7 +753,7 @@ test('createEnvironment со связанными корнями: файлы н�
   const skill = { name: 'shared-a', path: join(store, 'skills', 'shared-a') };
   const res = createEnvironment(root, { name: 'e6', skills: [skill] }, agent, 'ru',
     { storeFile, storeModels: true, storeDir: store, storeRoots: true });
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   const settings = JSON.parse(readFileSync(join(root, 'e6', 'settings.json'), 'utf8'));
   assert.deepEqual(settings.skills, ['-skills/shared-b'], 'отмеченный общий предмет не получает запись, неотмеченный — снимается');
   assert.equal(lstatSync(join(root, 'e6', 'skills')).isSymbolicLink(), true);
@@ -769,7 +770,7 @@ test('createEnvironment со связанными корнями: предмет
   writeFileSync(join(agent, 'skills', 'own', 'SKILL.md'), 'own');
   const res = createEnvironment(root, { name: 'e7', skills: [{ name: 'own', path: join(agent, 'skills', 'own') }] },
     agent, 'ru', { storeFile: join(store, 'models', 'models.json'), storeModels: true, storeDir: store, storeRoots: true });
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   const settings = readSettings(join(root, 'e7'))!;
   assert.deepEqual(settings.skills, [join(agent, 'skills', 'own')]);
   assert.equal(existsSync(join(store, 'skills', 'own')), false, 'в общий каталог ничего не скопировано');
@@ -794,7 +795,7 @@ test('updateEnvironmentAt на связанном окружении: файлы
   const res = updateEnvironmentAt(env, { name: 'e8', skills: [{ name: 'shared-a', path: join(store, 'skills', 'shared-a') }] },
     { allTools: [], allSkills: [{ name: 'shared-a', path: join(store, 'skills', 'shared-a') }, { name: 'shared-b', path: join(store, 'skills', 'shared-b') }] },
     { rename: true, syncResources: true, storeDir: store, linkedRoots: ['extensions', 'skills'] }, 'ru');
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   assert.ok(existsSync(join(store, 'skills', 'shared-b', 'SKILL.md')), 'файл общего каталога не удалён');
   assert.ok(existsSync(join(store, 'extensions', 'shared.ts')));
   const settings = readSettings(env)!;
@@ -817,7 +818,7 @@ test('updateEnvironmentAt на связанном окружении: отмет
   const res = updateEnvironmentAt(env, { name: 'e9', skills: [{ name: 'a', path: join(store, 'skills', 'a') }] },
     { allTools: [], allSkills: [] },
     { rename: true, syncResources: true, storeDir: store, linkedRoots: ['extensions', 'skills'] }, 'ru');
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
   assert.equal(raw.skills, undefined, 'снимать нечего — ключ убирается (автообход включает всё общее)');
   assert.deepEqual(raw.themes, ['-themes/x.json'], 'список корня, который форма не правит, сохранён как есть');
@@ -836,7 +837,7 @@ test('updateEnvironment: переименование переносит сни�
   writeFileSync(join(store, storeRootSnapshotName('skills', oldKey, 1000), 'dup', 'SKILL.md'), 'копия old');
 
   const res = updateEnvironment(root, 'old', { name: 'new' }, { allTools: [], allSkills: [] }, 'ru', store);
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   assert.ok(existsSync(join(store, storeRootSnapshotName('skills', newKey, 1000))), 'снимок переехал под новый ключ агента');
   assert.equal(existsSync(join(store, storeRootSnapshotName('skills', oldKey, 1000))), false);
   assert.deepEqual(storeRootConflicts(store, newKey), ['skills/dup'], 'конфликт виден после переименования');
@@ -860,7 +861,7 @@ test('updateEnvironmentAt на связанных промптах и темах
     artifactMarks: { extensions: [], skills: [], prompts: ['deploy.md'], themes: [] },
   }, { allTools: [], allSkills: [] },
     { rename: true, syncResources: true, storeDir: store, linkedRoots: ['prompts', 'themes'] }, 'ru');
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
   assert.equal(raw.prompts, undefined, 'отмеченный предмет не получает снятие — ключ убирается');
   assert.deepEqual(raw.themes, ['-themes/dark.json'], 'неотмеченный предмет снимается как раньше');
@@ -892,7 +893,7 @@ test('updateEnvironmentAt: смешанное состояние — extensions 
       name: 'e-mixed',
       tools: [{ name: 'searxng-search.ts', path: join(store, 'extensions', 'searxng-search.ts') }],
       skills: [{ name: 'own-skill', path: join(envDir, 'skills', 'own-skill') }],
-      artifactMarks: { skills: [], prompts: ['deploy.md'], themes: [] },
+      artifactMarks: { extensions: [], skills: [], prompts: ['deploy.md'], themes: [] },
     }, {
       allTools: [{ name: 'searxng-search.ts', path: join(store, 'extensions', 'searxng-search.ts') }],
       allSkills: [{ name: 'own-skill', path: join(envDir, 'skills', 'own-skill') }],
@@ -933,7 +934,7 @@ test('updateEnvironmentAt: основная форма (syncResources:false) п�
     artifactMarks: { extensions: [], skills: [], prompts: ['deploy.md'], themes: [] },
   }, { allTools: [], allSkills: [] },
     { rename: false, syncResources: false, storeDir: store, linkedRoots: ['prompts', 'themes'] }, 'ru');
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
   assert.equal(raw.prompts, undefined, 'отмеченный промпт не получает снятие — ключ не пишется');
   assert.deepEqual(raw.themes, ['-themes/dark.json'],
@@ -964,7 +965,7 @@ test('updateEnvironmentAt: основная форма пишет состав �
     artifactMarks: { extensions: ['marked-ext.ts'], skills: [], prompts: [], themes: [] },
   }, { allTools: [], allSkills: [] },
     { rename: false, syncResources: false, storeDir: store, linkedRoots: ['extensions', 'skills'] }, 'ru');
-  assert.equal(res.ok, true, res.error);
+  assert.equal(res.ok, true, res.ok ? '' : res.error);
   const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
   assert.deepEqual(raw.extensions, ['-extensions/unmarked-ext.ts'],
     'отмеченное расширение не снимается, неотмеченное — пишется снятие');

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import { ROW_MODELS, ROW_STORE, ROW_TOOLS, ROW_PACKAGES, ROW_SKILLS, ROW_MCP, ROW_ACTION, ROW_DELETE, FORM_ROWS, modelRows, PAGE_SIZE } from '../src/state.js';
 import assert from 'node:assert';
-import { emptyCatalog, initialState, reducer, freshCreate, freshEdit, type AppState, type ReducerCtx, type Catalog } from '../src/state.js';
-import type { CatalogPkg } from '../src/catalog.js';
+import { emptyCatalog, initialState, reducer, freshCreate, freshEdit, type AppState, type ReducerCtx } from '../src/state.js';
+import type { Catalog, CatalogPkg } from '../src/catalog.js';
 import { junkKeys } from './csi-input.js';
 
 /** Контекст reducer: имена окружений + раскладка. */
@@ -30,8 +30,8 @@ const catalog: Catalog = {
   mcp: [],
 };
 
-function withCreate() {
-  return { ...initialState(catalog), sub: 'create' as const, create: freshCreate() };
+function withCreate(): AppState {
+  return { ...initialState(catalog), sub: 'create', create: freshCreate() };
 }
 
 test('ввод имени: печатные символы, backspace, caret', () => {
@@ -359,7 +359,7 @@ test('freshEdit: коллизирующий скилл предмечается 
 });
 
 test('edit packages: строки env-only и кнопка «Установить» в конце', () => {
-  let s = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', { packages: ['npm:env-only'] }, catalog) };
+  let s: AppState = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', { packages: ['npm:env-only'] }, catalog) };
   s = openPackages(s);
   // строки: pkg-a(0), pkg-b(1), env-only(2), Обновить все(3), Установить(4)
   s = reducer(s, 'down', rc([]));
@@ -387,7 +387,7 @@ test('install: навигация, Enter → installing, результат ok �
     { name: 'pi-a', types: ['extension'], downloads: 5, description: null, author: null },
     { name: 'pi-b', types: ['skill'], downloads: 9, description: null, author: null },
   ];
-  let s = {
+  let s: AppState = {
     ...initialState(catalog),
     sub: 'create' as const,
     create: { ...freshEdit('dev', {}, catalog), view: 'install' as const, installCatalog: items, installStatus: 'ready' as const },
@@ -513,7 +513,7 @@ test('строки формы: «Модели» и «Хранилище» иду
   assert.equal(FORM_ROWS, 9);
 });
 
-const editModels = () => ({
+const editModels = (): AppState => ({
   ...initialState(catalog), sub: 'create' as const,
   create: freshEdit('e1', { defaultProvider: 'cpp', defaultModel: 'Bonsai-2' }, catalog, [], false, true, true, false, ['cpp/Bonsai-2']),
 });
@@ -561,7 +561,7 @@ test('пикер моделей: сохранённая ссылка вне ка
 });
 
 test('строка «Хранилище»: Enter при выключенном — подтверждение, Enter в подтверждении — операция', () => {
-  let s = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('e1', {}, catalog, [], false, false) };
+  let s: AppState = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('e1', {}, catalog, [], false, false) };
   for (let i = 0; i < ROW_STORE; i++) s = reducer(s, 'down', rc([]));
   s = reducer(s, 'enter', rc([]));
   assert.equal(s.create!.view, 'store-confirm');
@@ -573,7 +573,7 @@ test('строка «Хранилище»: Enter при выключенном �
 });
 
 test('строка «Хранилище»: Enter при включённом — подтверждение выключения, не мгновенная операция', () => {
-  let s = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('e1', {}, catalog, [], false, true) };
+  let s: AppState = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('e1', {}, catalog, [], false, true) };
   for (let i = 0; i < ROW_STORE; i++) s = reducer(s, 'down', rc([]));
   s = reducer(s, 'enter', rc([]));
   assert.equal(s.create!.view, 'store-confirm');
@@ -596,10 +596,10 @@ test('create-open: обычно хранилище включено, «из ос
 });
 
 test('create-open: пикер «Модели» получает каталог, store-result ставит storeTouched', () => {
-  const cat = { ...emptyCatalog(), providers: [{ id: 'p', name: 'P', models: [{ id: 'm', name: 'M' }] }] };
+  const cat = { ...emptyCatalog(), providers: [{ name: 'P', models: [{ id: 'm' }] }] };
   const st = reducer(initialState(cat), { type: 'create-open' }, rc([]));
-  assert.deepEqual(st.create!.modelCatalog.map((x) => x.id), ['p']);
-  const after = reducer(st, { type: 'store-result', ok: true, message: '', store: false }, rc([]));
+  assert.deepEqual(st.create!.modelCatalog.map((x) => x.name), ['P']);
+  const after = reducer(st, { type: 'store-result', ok: true, message: '', store: false, storeRoots: false }, rc([]));
   assert.equal(after.create!.storeTouched, true);
   assert.equal(after.create!.store, false);
 });
@@ -738,7 +738,7 @@ test('пикер моделей: PgDn зажимает курсор границ
 test('список MCP формы: PgUp/PgDn шагают серверами на страницу', () => {
   const many: Catalog = {
     ...catalog,
-    mcp: Array.from({ length: 12 }, (_, i) => ({ name: `s${i}`, type: 'stdio' as const, command: 'x', args: [], env: {} })),
+    mcp: Array.from({ length: 12 }, (_, i) => ({ name: `s${i}`, type: 'stdio' as const, command: 'x', args: [], env: {}, headers: {} })),
   };
   let s: AppState = { ...initialState(many), sub: 'create', create: { ...freshCreate(), view: 'mcp', cursor: 0 } };
   s = reducer(s, 'pagedown', rc([]));
@@ -792,8 +792,8 @@ test('formRows с двумя дополнительными строками: п
 });
 
 test('форма связанной: Enter открывает пикеры промптов и тем, Space отмечает, Esc на строку', () => {
-  const s = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers, linkedMarks) };
-  let t = s;
+  const s: AppState = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', {}, catalog, [], false, true, true, false, [], catalog.providers, linkedMarks) };
+  let t: AppState = s;
   for (let i = 0; t.create!.cursor < 7; i++) t = reducer(t, 'down', rc([]));
   assert.equal(t.create!.cursor, 7);
   t = reducer(t, 'enter', rc([]));
@@ -819,8 +819,8 @@ test('форма связанной: Enter открывает пикеры пр�
 });
 
 test('форма без связанных корней: строки промптов и тем не появляются', () => {
-  const s = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', {}, catalog, [], false, false, false, false, [], catalog.providers) };
-  let t = s;
+  const s: AppState = { ...initialState(catalog), sub: 'create' as const, create: freshEdit('dev', {}, catalog, [], false, false, false, false, [], catalog.providers) };
+  let t: AppState = s;
   t = toRow(t, 7);
   assert.equal(t.create!.cursor, 7);                                  // строка MCP — запас 7
   t = reducer(t, 'enter', rc([]));

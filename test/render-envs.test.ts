@@ -32,7 +32,7 @@ function walk(line: string, cells: (ch: string) => number, width: number, onChar
 
 function lastCol(line: string, cells: (ch: string) => number, width: number): number {
   let last = 0;
-  walk(line, cells, width, (ch, col) => {
+  walk(line, cells, width, (_ch, col) => {
     last = col;
   });
   return last;
@@ -116,7 +116,7 @@ test('кадр с ⚠: средняя граница на колонке leftWid
     const mid = L.leftWidth + 2;
     const s = render({ state: st, envs: [brokenSettings], width, height: 20, ...base });
     const lines = s.split('\n');
-    const contentRows = frameCtx({ state: st, envs: [brokenSettings], width, height: 20, useColor: false }).contentRows;
+    const contentRows = frameCtx({ state: st, envs: [brokenSettings], root: '/root', width, height: 20, useColor: false }).contentRows;
     for (let i = 2; i < 2 + contentRows; i++) {
       assert.equal(borderCols(lines[i], () => 1, width)[1], mid, `1-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
       assert.equal(borderCols(lines[i], wide, width)[1], mid, `2-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
@@ -213,7 +213,7 @@ test('кадр с основной записью: средняя граница
     const mid = L.leftWidth + 2;
     const s = render({ state: { ...st, selected: 0 }, envs: [mainOutside], width, height: 20, ...base });
     const lines = s.split('\n');
-    const contentRows = frameCtx({ state: { ...st, selected: 0 }, envs: [mainOutside], width, height: 20, useColor: false }).contentRows;
+    const contentRows = frameCtx({ state: { ...st, selected: 0 }, envs: [mainOutside], root: '/root', width, height: 20, useColor: false }).contentRows;
     for (let i = 2; i < 2 + contentRows; i++) {
       assert.equal(borderCols(lines[i], () => 1, width)[1], mid, `1-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
       assert.equal(borderCols(lines[i], wide, width)[1], mid, `2-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);

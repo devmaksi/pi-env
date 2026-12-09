@@ -122,8 +122,8 @@ test('deleteTrashForever: dirName с ".." — err.trash-bad-name', () => {
 test('formatTs/trashLabel: "dev-supo · 2026-10-24 12:03"; без метки — только имя', () => {
   const ts = new Date(2026, 9, 24, 12, 3, 0).getTime();
   assert.equal(formatTs(ts), '2026-10-24 12:03');
-  assert.equal(trashLabel({ dirName: 'dev-supo@' + ts, name: 'dev-supo', ts, path: '/r/.trash/dev-supo@' + ts }), 'dev-supo · 2026-10-24 12:03');
-  assert.equal(trashLabel({ dirName: 'no-ts', name: 'no-ts', ts: null, path: '/r/.trash/no-ts' }), 'no-ts');
+  assert.equal(trashLabel({ kind: 'dir', dirName: 'dev-supo@' + ts, name: 'dev-supo', ts, path: '/r/.trash/dev-supo@' + ts }), 'dev-supo · 2026-10-24 12:03');
+  assert.equal(trashLabel({ kind: 'dir', dirName: 'no-ts', name: 'no-ts', ts: null, path: '/r/.trash/no-ts' }), 'no-ts');
 });
 
 test('TRASH_DIR/trashRoot: корзина — скрытый каталог корня', () => {
@@ -225,13 +225,13 @@ test('корзина файлов: имя окружения с «--» разб�
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'models.json'), '{"own":true}');
   const res = moveFileToTrash(root, 'a--b', 'models.json', 1234, 'ru');
-  assert.ok(res.ok, res.error);
+  assert.ok(res.ok, res.ok ? '' : res.error);
   const entries = listTrash(root);
   assert.equal(entries.length, 1);
   assert.equal(entries[0]!.name, 'a--b');
   assert.equal(entries[0]!.fileName, 'models.json');
   const back = restoreTrashFile(root, entries[0]!.dirName, 'ru');
-  assert.ok(back.ok, back.error);
+  assert.ok(back.ok, back.ok ? '' : back.error);
   assert.equal(readFileSync(join(dir, 'models.json'), 'utf8'), '{"own":true}');
 });
 
@@ -242,7 +242,7 @@ test('корзина файлов: не-файл на месте models.json н�
   writeFileSync(join(dir, 'inner'), 'x');
   const res = moveFileToTrash(root, 'e0', 'models.json', 100, 'ru');
   assert.equal(res.ok, false);
-  assert.match(res.error!, new RegExp(t('ru', 'err.trash-not-file', { name: 'e0/models.json' }).slice(0, 12)));
+  if (!res.ok) assert.match(res.error, new RegExp(t('ru', 'err.trash-not-file', { name: 'e0/models.json' }).slice(0, 12)));
   assert.equal(readFileSync(join(dir, 'inner'), 'utf8'), 'x');
   assert.equal(listTrash(root).length, 0);
 });

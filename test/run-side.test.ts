@@ -7,9 +7,11 @@ import { join } from 'node:path';
 import { runSideEffects, type Loop, type PrevSnap } from '../src/run-side.js';
 import {
   initialState, emptyCatalog, freshCreate, freshExt, freshMcpForm, freshMcpTab, freshTrash,
-  type AppState, type Catalog, type CreateState, type Environment, type McpServer,
+  type AppState, type CreateState,
 } from '../src/state.js';
-import { writeMcpFile } from '../src/mcp.js';
+import type { Catalog } from '../src/catalog.js';
+import type { Environment } from '../src/environments.js';
+import { writeMcpFile, type McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
 import { listTrash } from '../src/trash.js';
 
@@ -18,7 +20,7 @@ const CATALOG: Catalog = { ...emptyCatalog(), packages: [PKG_A] };
 const ENV0: Environment = { name: 'e0', path: '/root/e0', details: { hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } };
 
 /** Фиксированный снимок до обработки клавиши. */
-const prev = (p: Partial<PrevSnap>): PrevSnap => ({ view: null, ext: null, mcp: null, tab: 'envs', mcpCheck: 'idle', createMcpCheck: 'idle', cancelRequested: false, ...p });
+const prev = (p: Partial<PrevSnap>): PrevSnap => ({ view: null, ext: null, mcp: null, tab: 'envs', mcpCheck: 'idle', createMcpCheck: 'idle', selfCheck: 'idle', cancelRequested: false, ...p });
 
 function makeLoop(initial: AppState, root = '/root', agentDir = '/agent', envs: Environment[] = [ENV0]) {
   let state = initial;
@@ -49,6 +51,8 @@ function makeLoop(initial: AppState, root = '/root', agentDir = '/agent', envs: 
     trashNames: () => [],
     invalidate: () => { log.push('invalidate'); },
     storeFile: () => null,
+    runSelfUpdate: () => { log.push('runSelfUpdate'); },
+    loadChangelog: () => { log.push('loadChangelog'); },
   };
   return { loop, log, get state() { return state; } };
 }
@@ -514,7 +518,7 @@ test('create (edit): удаление пакета из включённого �
   mkdirSync(envDir, { recursive: true });
   symlinkSync(join(storeDir, 'npm'), join(envDir, 'npm'), 'dir');
   const st: AppState = {
-    ...cr({ view: 'removing', mode: 'edit', origName: 'e0', packages: [PKG_A], removing: 'pkg-a', store: true, storeRoots: true }),
+    ...cr({ view: 'removing', mode: 'edit', origName: 'e0', packages: ['npm:pkg-a'], removing: 'pkg-a', store: true, storeRoots: true }),
     language: 'ru',
   };
   const h = makeLoop(st, root, join(root, 'main-agent'), [ENV0]);
@@ -803,7 +807,7 @@ test('включение хранилища: всё уже в реестре —
 });
 
 test('включение хранилища: своё содержимое main переезжает раньше содержимого окружения', async () => {
-  const { root, agent, env } = rootWithOwnRoots();
+  const { root, agent } = rootWithOwnRoots();
   mkdirSync(join(agent, 'npm', 'node_modules', 'pi-ssh-remote'), { recursive: true });
   mkdirSync(join(agent, 'git'), { recursive: true });
   const h = await storeRun(storeCr({ view: 'store-op' }), root, agent);
@@ -815,7 +819,7 @@ test('включение хранилища: своё содержимое main 
 });
 
 test('включение хранилища: у main своего содержимого нет — симлинки ставятся после окружения', async () => {
-  const { root, agent, env } = rootWithOwnRoots();
+  const { root, agent } = rootWithOwnRoots();
   await storeRun(storeCr({ view: 'store-op' }), root, agent);
   assert.equal(lstatSync(join(agent, 'npm')).isSymbolicLink(), true);
   assert.ok(existsSync(join(root, '.store', 'npm', 'node_modules', 'pi-zentui')), 'своё содержимое окружения стало общим');

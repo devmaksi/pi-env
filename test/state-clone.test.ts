@@ -123,7 +123,7 @@ test('↑/↓ в суб-экране не двигают список окруж
 test('clone-result (успех) закрывает суб-экран и ставит курсор на копию', () => {
   const s = applyCloneResult(
     { ...open({ pending: true }), selected: 0 },
-    { type: 'clone-result', ok: true, message: '/root/two-copy', name: 'two-copy' },
+    { ok: true, message: '/root/two-copy', name: 'two-copy' },
     makeCtx(['one', 'two', 'two-copy'], true),
   );
   assert.equal(s.clone, null);
@@ -133,7 +133,7 @@ test('clone-result (успех) закрывает суб-экран и став
 test('clone-result: курсор на копии — индекс по строкам экрана (основная запись — строка списка)', () => {
   const s = applyCloneResult(
     { ...open({ pending: true }), selected: 0 },
-    { type: 'clone-result', ok: true, message: '/root/two-copy', name: 'two-copy' },
+    { ok: true, message: '/root/two-copy', name: 'two-copy' },
     makeCtx(['agent', 'one', 'two', 'two-copy'], true, [], ['one', 'two', 'two-copy']),
   );
   assert.equal(s.selected, 3);
@@ -143,7 +143,7 @@ test('clone-result: имя копии совпало с именем основ�
   // Основная запись вне `<root>` называется «agent»; копия получила то же имя — строки совпадают.
   const s = applyCloneResult(
     { ...open({ pending: true }), selected: 0 },
-    { type: 'clone-result', ok: true, message: '/root/agent', name: 'agent' },
+    { ok: true, message: '/root/agent', name: 'agent' },
     makeCtx(['agent', 'agent', 'two'], true, [], ['agent', 'two']),
   );
   assert.equal(s.selected, 1);
@@ -164,7 +164,7 @@ test('clone-result (ошибка) оставляет суб-экран с тек
   const err = 'Окружение с таким именем уже есть';
   const s = applyCloneResult(
     { ...open({ pending: true }), selected: 0 },
-    { type: 'clone-result', ok: false, message: err, name: 'two' },
+    { ok: false, message: err, name: 'two' },
     makeCtx(['one', 'two'], true),
   );
   assert.ok(s.clone !== null);
@@ -176,7 +176,7 @@ test('clone-result (ошибка) оставляет суб-экран с тек
 test('clone-result (успех) без копии в снимке — курсор в границах списка', () => {
   const s = applyCloneResult(
     { ...open({ pending: true }), selected: 0 },
-    { type: 'clone-result', ok: true, message: '/root/gone', name: 'gone' },
+    { ok: true, message: '/root/gone', name: 'gone' },
     makeCtx([], true),
   );
   assert.equal(s.clone, null);

@@ -15,6 +15,7 @@ import {
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
   pruneRootSnapshots, renameStoreRootSnapshots,
   storeRootConflicts, storeRootSnapshotName, storeAgentKey,
+  type StoreRoot,
 } from '../src/store.js';
 import { t } from '../src/i18n.js';
 
@@ -482,7 +483,7 @@ test('семь корней: включение ставит семь симли
     move: (root) => { mkdirSync(store, { recursive: true }); renameSync(envRootDir(env, root), storePackagesRoot(store, root)); return { ok: true }; },
     undo: () => {},
   });
-  assert.equal(r.ok, true, r.error);
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
   for (const root of STORE_ROOTS) {
     assert.equal(rootLinkState(env, store, root), 'linked', `корень ${root} связан`);
   }
@@ -511,7 +512,7 @@ test('mergeRootContents: свободные имена переезжают, з�
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
   writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'копия хранилища');
   const r = mergeRootContents(env, store, 'skills', K('e1'), 1000);
-  assert.equal(r.ok, true, r.error);
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
   assert.deepEqual(r.merged.moved, ['mine']);
   assert.deepEqual(r.merged.conflicts, ['dup']);
   assert.ok(existsSync(join(store, 'skills', 'mine', 'SKILL.md')), 'свободное имя переехало в хранилище');
@@ -530,7 +531,7 @@ test('mergeRootContents: без конфликтов снимок не плод�
   mkdirSync(join(store, 'themes'), { recursive: true });
   writeFileSync(join(store, 'themes', 'theirs.json'), '{}');
   const r = mergeRootContents(env, store, 'themes', K('e2'), 2000);
-  assert.equal(r.ok, true, r.error);
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
   assert.deepEqual(r.merged.conflicts, []);
   assert.ok(existsSync(join(store, 'themes', 'mine.json')));
   assert.ok(existsSync(join(store, 'themes', 'theirs.json')));
@@ -749,7 +750,7 @@ test('disableStoreRoots: провал копирования оставляет 
   symlinkSync(join(store, 'git'), join(env, 'git'), 'dir');
   const r = disableStoreRoots(env, store, STORE_ROOTS, 'ru', () => { throw new Error('ENOSPC'); });
   assert.equal(r.ok, false);
-  assert.notEqual(r.error, t('ru', 'err.link-root'), 'ошибка копирования отличается от ошибки связывания');
+  if (!r.ok) assert.notEqual(r.error, t('ru', 'err.link-root'), 'ошибка копирования отличается от ошибки связывания');
   assert.equal(rootLinkState(env, store, 'npm'), 'linked', 'окружение остаётся связанным');
   assert.deepEqual(readdirSync(env).filter((n) => n.includes('tmp')), []);
 });
@@ -781,7 +782,7 @@ test('enableStoreRoots: общего корня нет — он создаётс
 test('disableStoreRoots: у окружения нет симлинка — no-op без ошибки', () => {
   const { env } = mkStoreEnv();
   const r = disableStoreRoots(env, join(env, '..', '.store'), STORE_ROOTS, 'ru');
-  assert.equal(r.ok, true, r.error);
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
 });
 
 test('disableStoreRoots: симлинк в несуществующий общий корень — ошибка, а не тихая потеря', () => {
@@ -794,7 +795,7 @@ test('disableStoreRoots: симлинк в несуществующий общи
 test('mergeStoreRegistry: первый реестр собирается из объявлений подключённых каталогов', () => {
   const store = tmpDir();
   const r = mergeStoreRegistry(store, ['npm:pi-zentui', 'npm:@sfroment/pi-obsidian'], 'ru');
-  assert.equal(r.ok, true, r.error);
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
   assert.deepEqual(storeRegistrySources(store), ['npm:pi-zentui', 'npm:@sfroment/pi-obsidian']);
 });
 
@@ -887,7 +888,7 @@ test('mergeRootContents: повторные конфликты одной пар
     mkdirSync(join(env, 'skills', 'dup'), { recursive: true });
     writeFileSync(join(env, 'skills', 'dup', 'SKILL.md'), `копия ${at}`);
     const r = mergeRootContents(env, store, 'skills', K('e9'), at);
-    assert.equal(r.ok, true, r.error);
+    assert.equal(r.ok, true, r.ok ? '' : r.error);
     assert.deepEqual(r.merged.conflicts, ['dup']);
   }
   const left = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e9')}-`)).sort((a, b) => a.localeCompare(b));
@@ -973,7 +974,7 @@ test('mergeRootContents: разрешённые снимки уходят и п�
     mkdirSync(join(env, 'skills', name), { recursive: true });
     writeFileSync(join(env, 'skills', name, 'SKILL.md'), `копия ${name}`);
     const r = mergeRootContents(env, store, 'skills', K('e9'), at);
-    assert.equal(r.ok, true, r.error);
+    assert.equal(r.ok, true, r.ok ? '' : r.error);
     assert.deepEqual(r.merged.conflicts, [name]);
   }
   assert.equal(snaps().length, 7, 'копия каждого неразрешённого имени остаётся сверх окна');

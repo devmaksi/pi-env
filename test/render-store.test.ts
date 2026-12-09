@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { render, visibleWidth } from '../src/render.js';
+import { render } from '../src/render.js';
 import { initialState, freshCreate, freshEdit, type AppState, type CreateState } from '../src/state.js';
-import { emptyCatalog, ROW_STORE, formRows } from '../src/state.js';
+import { emptyCatalog, ROW_STORE } from '../src/state.js';
 import { formReducer, storeEnableIntent } from '../src/state-form.js';
 import { t } from '../src/i18n.js';
 
@@ -17,7 +17,6 @@ function editForm(over: Partial<CreateState>): AppState {
 const rowsOf = (s: string): string[] => s.split('\n');
 
 test('Enter на «Хранилище»: подтверждение в обе стороны, из partial — тоже подтверждение', () => {
-  const rows = formRows('edit', false);
   const at = (over: Partial<CreateState>): CreateState | null =>
     formReducer({ ...freshEdit('e0', {}, emptyCatalog()), cursor: ROW_STORE, ...over },
       'enter', ['e0'], 'ru');

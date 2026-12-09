@@ -137,7 +137,7 @@ test('scan: каталоги с точкой в начале пропускаю�
     mkdirSync(join(dir, '.hidden'));
     writeFileSync(join(dir, '.pi-env.json'), '{}');
     mkdirSync(join(dir, 'ok'));
-    assert.deepEqual(scan(dir).map((e) => e.name), ['ok']);
+    assert.deepEqual(scan(dir)!.map((e) => e.name), ['ok']);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -200,7 +200,7 @@ test('withMain: несуществующий агентский каталог �
 });
 
 test('scan: у обычных окружений main не проставлен', () => {
-  assert.equal(scan(tmpFixtureWithEnv('dev'))[0].main, undefined);
+  assert.equal(scan(tmpFixtureWithEnv('dev'))![0].main, undefined);
 });
 
 test('realEnvNames: основная запись исключена', () => {

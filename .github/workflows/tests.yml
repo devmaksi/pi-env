@@ -24,6 +24,11 @@ jobs:
 
       - run: npm ci
 
+      # Типы тестов: сборочный гейт (`tsc -p .`) видит только src/, и дрейф фикстур
+      # (PkgItem против CatalogPkg, CmdResult против code и т.п.) остаётся невидимым.
+      # tsconfig.test.json проверяет src/ и test/ разом.
+      - run: npm run typecheck
+
       - run: npm run build
 
       - run: npm test

@@ -33,7 +33,7 @@ function okCmd(log: Launch[]): RunFn {
   return (cmd, args, timeoutMs, opts = {}) => {
     log.push({ cmd, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
     void opts.signal;
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
   };
 }
 
@@ -338,7 +338,7 @@ test('сквозной: нечитаемый реестр — разрывы н�
   const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
     launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
     void opts.signal;
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
   };
   // TAB — вкладка, S — попытка открыть приведение, два Enter — подтверждение, ↓×2 — финал команды
   const { painted } = await driveAt(rt, ['tab', 'S', 'enter', 'enter', 'down', 'down', 'ctrlc'], agent, cmd);
@@ -372,7 +372,7 @@ test('сквозной: файл реестра исчез во время ра�
     launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
     void opts.signal;
     if (args[0] === 'remove') unlinkSync(regFile);
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
   };
   // TAB — вкладка, X по строке пакета, Enter — подтверждение, ↓×2 — время финалу команды
   const { painted } = await driveAt(rt, ['tab', 'x', 'enter', 'down', 'down', 'ctrlc'], agent, cmd);
@@ -471,10 +471,10 @@ test('сквозной: провал pi remove останавливает чис
     if (args[0] === 'remove') {
       removes++;
       if (removes === 2) {
-        return Promise.resolve({ ok: false, stdout: '', stderr: 'boom', code: 1, timedOut: false, timeoutMs } satisfies CmdResult);
+        return Promise.resolve({ ok: false, stdout: '', stderr: 'boom', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
       }
     }
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
   };
   const launches: Launch[] = [];
   // ↓×5 — строка чистки: пакеты 0-2, «Обновить все» 3, «Установить» 4, чистка 5
@@ -526,7 +526,7 @@ const KEYS_RESOLVE = ['tab', 'S', 'enter', 'enter', 'ctrlc'];
 
 test('сквозной: S разрешает конфликт — объявления всех окружений группы и основной агент', async () => {
   const fx = conflictRoot();
-  const { painted, launches } = await driveAt(fx.rt, KEYS_RESOLVE, fx.agent);
+  const { painted } = await driveAt(fx.rt, KEYS_RESOLVE, fx.agent);
   const all = painted.join('\n');
   assert.ok(all.includes(t('ru', 'ext.store.conflict', { name: 'npm:pi-open-tui' })), all.slice(0, 1200));
   assert.ok(all.includes(t('ru', 'ext.conflict.hint')), all.slice(0, 1200));
@@ -678,7 +678,7 @@ test('сквозной: недоведённый шаг в хранилище �
       if (args[0] === 'remove') set.delete(args[1]); else set.add(args[1]);
       writeFileSync(file, JSON.stringify({ ...cur, packages: [...set] }));
     }
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
   };
   const opsOf = (log: Launch[]): string[][] =>
     log.filter((l) => l.cmd === 'pi' && (l.args[0] === 'remove' || l.args[0] === 'install')).map((l) => l.args);
@@ -741,7 +741,7 @@ test('сквозной: замок хранилища занят — приве�
         resolve({ ok: false, stdout: '', stderr: '', cancelled: true, timedOut: false, timeoutMs });
       }, { once: true }));
     }
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
   };
 
   // down/e — форма e0; три down — строка «Хранилище»; enter+enter — включить; esc — из формы;
@@ -815,14 +815,14 @@ test('сквозной: X по строке без файлов убирает �
 test('сквозной: после переустановки строка становится обычной', async () => {
   const { rt, store } = noFilesRoot();
   const agent = agentWithPackage();
-  const runFn: RunFn = (cmd, args, timeoutMs, opts = {}) => {
+  const runFn: RunFn = (_cmd, args, timeoutMs, opts = {}) => {
     if (args[0] === 'install') {
       const dir = join(store, 'npm', 'node_modules', 'pi-gone');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'pi-gone', version: '1.2.3' }));
     }
     void opts.signal;
-    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0, timedOut: false, timeoutMs } satisfies CmdResult);
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
   };
   const { painted } = await driveAt(rt, ['tab', 'enter', 'ctrlc'], agent, runFn);
   const last = painted[painted.length - 1] ?? '';
@@ -1190,7 +1190,6 @@ test('сквозной: пользовательские ! и + в settings.<к�
 
 test('сквозной: предмет, снятый пользовательским !glob, остаётся снятым после включения', async () => {
   const { rt, agent } = rootWithArtifacts();
-  const env = join(rt, 'e0');
   // у e0 есть свой скилл, который он сам снял глобом: включение не обязано его открывать
   file(join(rt, 'e0', 'skills', 'private', 'inner', 'SKILL.md'), 'p');
   writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ skills: ['!skills/private/**'] }));
@@ -1276,7 +1275,7 @@ test('сквозной: пикер инструментов связанного
   assert.ok(paintedHas(painted, '✓ pkg/index.ts'), painted.join('\n').slice(-700));
 
   // Снять отметку (Enter), Esc, 6 ↓ → «Сохранить» (строка 10), Enter: запись `-extensions/pkg/index.ts`.
-  const saved = await driveAt(rt, ['down', 'e', ...Array(4).fill('down'), 'enter', 'enter', 'esc', ...Array(6).fill('down'), 'enter', 'ctrlc'], agent);
+  await driveAt(rt, ['down', 'e', ...Array(4).fill('down'), 'enter', 'enter', 'esc', ...Array(6).fill('down'), 'enter', 'ctrlc'], agent);
   const env = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
   assert.deepEqual(env.extensions, ['-extensions/pkg/index.ts'], `снятый предмет общего корня записан: ${JSON.stringify(env)}`);
 });

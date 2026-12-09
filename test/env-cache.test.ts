@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createScanCache, scanSignature } from '../src/env-cache.js';
-import { scan } from '../src/environments.js';
+import { scan, type Environment } from '../src/environments.js';
 import { listTrash } from '../src/trash.js';
 
 const dirs: string[] = [];
@@ -30,7 +30,7 @@ test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: tru
 
 const real = (envs: { name: string; main?: boolean }[] | null) => (envs ?? []).filter((e) => e.main !== true);
 const names = (envs: { name: string; main?: boolean }[] | null): string[] => real(envs).map((e) => e.name);
-const dev = (envs: { name: string }[] | null) => (envs ?? []).find((e) => e.name === 'dev')!;
+const dev = (envs: Environment[] | null) => (envs ?? []).find((e) => e.name === 'dev')!;
 
 test('подпись не изменилась → scan вызван один раз на много get()', () => {
   const root = tmpRoot();

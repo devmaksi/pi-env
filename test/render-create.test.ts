@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { render } from '../src/render.js';
-import { initialState, freshCreate, freshEdit, type AppState, type Catalog, type CreateState } from '../src/state.js';
+import { initialState, freshCreate, freshEdit, type AppState, type CreateState } from '../src/state.js';
+import type { Catalog } from '../src/catalog.js';
 import { renderCreate } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
 import type { Environment } from '../src/environments.js';

@@ -5,7 +5,7 @@ import { freshExt, initialState, type AppState } from '../src/state.js';
 import { renderExtTab } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
 import { type Environment } from '../src/environments.js';
-import { type CatalogPkg, type PkgItem } from '../src/catalog.js';
+import { type PkgItem } from '../src/catalog.js';
 import { t } from '../src/i18n.js';
 
 const WIDE = ['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋', '⏳'];
@@ -33,7 +33,7 @@ const det = (over: Partial<Environment['details']> = {}): Environment['details']
 const env = (name: string, packages: string[]): Environment => ({
   name, path: '/root/' + name, details: det({ packages, rootLinks: { npm: 'linked', git: 'linked', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }),
 });
-const pkg = (name: string): CatalogPkg => ({
+const pkg = (name: string): PkgItem => ({
   source: 'npm:' + name, name, path: '/store/npm/node_modules/' + name,
   version: '1.0.0', description: null, extensions: [], skills: [],
 });
@@ -43,7 +43,7 @@ const st = { ...initialState(), tab: 'extensions' as const, selected: 0 };
 
 test('вкладка «Расширения»: заголовок хранилища и счётчик «N окр.»', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui']), env('admin', ['npm:pi-zentui']), env('test-ai', [])];
-  const state = { ...st, storePackages: [pkg('pi-zentui')] };
+  const state: AppState = { ...st, storePackages: [pkg('pi-zentui')] };
   const s = render({ state, envs, width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.title.store')), s);
   assert.ok(s.includes(t('ru', 'ext.store.usage', { n: 2 })), s);
@@ -51,7 +51,7 @@ test('вкладка «Расширения»: заголовок хранили
 
 test('вкладка «Расширения»: конфликт источников помечен в списке и в инфо-панели', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
-  const state = { ...st, storePackages: [pkg('pi-open-tui')] };
+  const state: AppState = { ...st, storePackages: [pkg('pi-open-tui')] };
   const s = render({ state, envs, width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.conflict', { name: 'npm:pi-open-tui' })), s);
   assert.ok(s.includes('npm:pi-open-tui@0.4.6'), s);
@@ -61,7 +61,7 @@ test('вкладка «Расширения»: конфликт источник
 // счётчик, конфликт и предупреждение при удалении работают и на scoped-пакетах.
 test('вкладка «Расширения»: scoped-пакет считает окружения и конфликт по своему источнику', () => {
   const envs = [env('dev-supo', ['npm:@wangjq4214/pi-open-tui']), env('dev-vtb', ['npm:@wangjq4214/pi-open-tui@0.4.6'])];
-  const state = { ...st, storePackages: [pkg('@wangjq4214/pi-open-tui')] };
+  const state: AppState = { ...st, storePackages: [pkg('@wangjq4214/pi-open-tui')] };
   const s = render({ state, envs, width: 110, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.usage', { n: 2 })), s);
   assert.ok(s.includes(t('ru', 'ext.store.conflict', { name: 'npm:@wangjq4214/pi-open-tui' })), s);
@@ -71,7 +71,7 @@ test('вкладка «Расширения»: scoped-пакет считает 
 // ни общего счётчика, ни конфликта источников.
 test('вкладка «Расширения»: scoped- и unscoped-объявление — разные пакеты', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:@wangjq4214/pi-open-tui'])];
-  const state = { ...st, storePackages: [pkg('pi-open-tui')] };
+  const state: AppState = { ...st, storePackages: [pkg('pi-open-tui')] };
   const s = render({ state, envs, width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.usage', { n: 1 })), s);
   assert.ok(!s.includes(t('ru', 'ext.store.conflict', { name: 'npm:pi-open-tui' })), s);
@@ -82,7 +82,7 @@ test('вкладка «Расширения»: scoped- и unscoped-объявл�
 // удаления последнего пакета (`X` по последнему пакету, чистка осиротевших). Это не
 // «хранилище не подключено»: подсказка «включите хранилище» отправляет включать уже включённое.
 test('пустой реестр при включённом хранилище: «реестр пуст», без подсказки включить', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
   const s = render({ state, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
@@ -92,7 +92,7 @@ test('пустой реестр при включённом хранилище: 
 
 // Реестр на месте, а общего пакетного корня нет: причина — корень, лечит его `R` на окружении.
 test('пустой список без общего пакетного корня: говорит про корень, а не про включение', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: false };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: false };
   const s = render({ state, envs: [env('test-ai', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
   assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
@@ -104,7 +104,7 @@ test('пустой список без общего пакетного корн�
 // а связь окружения останется: форма скажет «общие каталоги», и подсказка «включите
 // хранилище» соврёт — при связи `linked` Enter строки «Хранилище» её выключает.
 test('файла реестра нет, но корни окружения связаны: «реестр пуст», а не «не подключено»', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: true };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: true };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
@@ -122,7 +122,7 @@ test('файла реестра нет, но корни окружения св�
 // совет жать `R` на окружении, которого для этого корня и нет. Первой должна быть
 // подключённость, иначе подсказка отправит чинить то, что никогда не включалось.
 test('хранилища нет и общего корня тоже: советует включить, а не чинить корень', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
@@ -134,7 +134,7 @@ test('хранилища нет и общего корня тоже: совет�
 // Порядок решений: связь с хранилищем есть, а общего пакетного корня нет — причина в корне,
 // и лечит её `R` на окружении, даже когда файла реестра тоже нет.
 test('связанные корни без общего каталога: говорит про корень, а не про включение', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
   assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
@@ -148,7 +148,7 @@ test('связанные корни без общего каталога: гов
 // на месте — это отдельный факт снимка, а не догадка кадра), и цель ссылки показана рядом.
 test('реестр не читается и установка его восстановит: строка, цель ссылки и подсказка установить', () => {
   const target = '/root/.store/real/settings.json';
-  const state = {
+  const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
     storeRegistryBroken: { target, installRepairs: true },
   };
@@ -167,7 +167,7 @@ test('реестр не читается и установка его восст
 // про ручную починку, а цель ссылки по-прежнему показана.
 test('реестр не читается и установка не поможет: подсказка про ручную починку, не про установку', () => {
   const target = '/old/place/settings.json';
-  const state = {
+  const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
     storeRegistryBroken: { target, installRepairs: false },
   };
@@ -182,7 +182,7 @@ test('реестр не читается и установка не поможе
 // Каталог (иная запись-не-файл) на пути `<store>/settings.json`: ни ссылки, ни установки —
 // ссылка на чужой путь была бы выдумкой, подсказка остаётся ручной починкой.
 test('на пути реестра каталог: «не читается», без пути ссылки и без обещания установки', () => {
-  const state = {
+  const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
     storeRegistryBroken: { target: null, installRepairs: false },
   };
@@ -197,7 +197,7 @@ test('на пути реестра каталог: «не читается», б
 // Забытое поле деталей не имеет права оборачиваться обещанием установки: без фактов вкладка
 // выбирает самую осторожную подсказку.
 test('без деталей поломки подсказка осторожная: ручная починка, а не установка', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
@@ -207,7 +207,7 @@ test('без деталей поломки подсказка осторожна
 // Длинная цель ссылки — самый вероятный способ порвать рамку в правой колонке.
 test('нечитаемый реестр с длинной целью ссылки: кадр ровно height строк фиксированной ширины', () => {
   const target = '/store/' + 'a-b-c/'.repeat(30) + 'settings.json';
-  const state = {
+  const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
     storeRegistryBroken: { target, installRepairs: true },
   };
@@ -228,7 +228,7 @@ test('нечитаемый реестр с длинной целью ссылк�
 // Порядок при оборванной ссылке: если общего пакетного корня тоже нет, первой звучит строка
 // про корень — это единственный автоматический ремонт из TUI (`R` на окружении).
 test('оборванная ссылка реестра и нет общего корня: сначала про корень', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
   assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
@@ -239,7 +239,7 @@ test('оборванная ссылка реестра и нет общего к
 // то есть хранилище включали. Поэтому читаемый файл подключает хранилище и без связанного
 // окружения, в отличие от нечитаемого (тест ниже): два края одного условия `storeOn`.
 test('читаемый пустой реестр без связанного окружения: «реестр пуст», а не «не подключено»', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.registry-empty')), s);
@@ -254,7 +254,7 @@ test('читаемый пустой реестр без связанного о�
 // а «Хранилище не подключено» при этом не появлялось бы вовсе.
 // Пограничный снимок: `broken` + off-связи + нет корня — ответ про включение, а не про ремонт.
 test('реестр не читается, а хранилище не включено: «не подключено», а не совет жать R', () => {
-  const state = {
+  const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
     storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
   };
@@ -270,7 +270,7 @@ test('реестр не читается, а хранилище не включ�
 // Читаемый реестр без общего корня и без связей: `R` жать негде (связей нет), поэтому честен
 // ответ про включение, а не «нет общего каталога пакетов» с подсказкой про `R`.
 test('читаемый реестр, но ни связей, ни общего корня: ответ про включение, не про R', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: false };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: false };
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.empty')), s);
@@ -284,7 +284,7 @@ test('читаемый реестр, но ни связей, ни общего �
 // совала бы «включите хранилище» там, где нужен документированный `R`.
 test('связи окружения биты, файла реестра нет и общего корня нет: подсказка про R', () => {
   const broken = { name: 'dev', path: '/root/dev', details: det({ rootLinks: { npm: 'broken', git: 'broken', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }) };
-  const state = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'absent', storeNpmRoot: false };
   const s = render({ state, envs: [broken], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.noroot')), s);
   assert.ok(s.includes(t('ru', 'ext.store.noroot.hint')), s);
@@ -297,7 +297,7 @@ test('связи окружения биты, файла реестра нет �
 // про включение. Включение формы при нечитаемом реестре отвечает `err.store-registry`, так что
 // пользователь получает причину там, а не совет жать `R`.
 test('нечитаемый реестр и несвязанное окружение: говорит про включение, а не про корень', () => {
-  const state = {
+  const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
     storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
   };
@@ -313,7 +313,7 @@ test('нечитаемый реестр и несвязанное окружен
 // А когда окружение с общими корнями связано, нечитаемый реестр показывается честно:
 // подключённость даёт связь, а не файл.
 test('нечитаемый реестр и связанное окружение: строка про реестр, а не про включение', () => {
-  const state = {
+  const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
     storeRegistryBroken: { target: '/root/.store/gone/settings.json', installRepairs: false },
   };
@@ -338,7 +338,7 @@ test('реестра хранилища нет вовсе: пустой спис
 // Новая строка содержит «＋» (широкий глиф) — граница рамки обязана держаться на обоих
 // предположениях о ширине символа.
 test('пустой реестр включённого хранилища: кадр ровно height строк фиксированной ширины', () => {
-  const state = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
+  const state: AppState = { ...st, storePackages: [], storeRegistryFile: 'present', storeNpmRoot: true };
   for (const width of [40, 62, 90]) {
     const s = render({ state, envs: [env('test-ai', [])], width, height: 20, ...base });
     const lines = s.split('\n');
@@ -353,7 +353,7 @@ test('пустой реестр включённого хранилища: ка�
 
 test('кадр вкладки хранилища: ровно height строк фиксированной ширины', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui']), env('dev-vtb', ['npm:@wangjq4214/pi-open-tui'])];
-  const state = { ...st, storePackages: [pkg('pi-zentui'), pkg('pi-open-tui')] };
+  const state: AppState = { ...st, storePackages: [pkg('pi-zentui'), pkg('pi-open-tui')] };
   for (const width of [40, 62, 90]) {
     const s = render({ state, envs, width, height: 20, ...base });
     const lines = s.split('\n');
@@ -368,7 +368,7 @@ test('кадр вкладки хранилища: ровно height строк �
 
 test('подтверждение удаления из хранилища: список окружений, которые лишатся пакета', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui']), env('admin', ['npm:pi-zentui'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storePackages: [pkg('pi-zentui')],
     ext: freshExt({ view: 'confirm-remove', removing: 'npm:pi-zentui' }),
@@ -382,7 +382,7 @@ test('подтверждение удаления из хранилища: сп�
 // (окружение в корзине или снята отметка) — вкладка обязана это показать.
 test('осиротевший пакет: ⚠ у счётчика «0 окр.», текст и подсказка в инфо-панели', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')],
     storeOrphans: ['npm:pi-orphan-ext'],
@@ -398,7 +398,7 @@ test('осиротевший пакет: ⚠ у счётчика «0 окр.», 
 
 test('не осиротевший пакет: обычная подсказка удаления, пометки «0 окр.» нет', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = { ...st, storePackages: [pkg('pi-zentui')] };
+  const state: AppState = { ...st, storePackages: [pkg('pi-zentui')] };
   const s = render({ state, envs, width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'hint.delete')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.hint.remove')), s);
@@ -411,7 +411,7 @@ test('осиротевшие пакеты: сводка есть и когда �
   // 2 — «Обновить все», 3 — «Установить», 4 — строка чистки: сводка обязана оставаться и
   // на кнопке, иначе выбранная строка прятала бы объяснение, зачем она появилась.
   for (const selected of [0, 1, 2, 3, 4]) {
-    const state = {
+    const state: AppState = {
       ...st,
       storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')],
       storeOrphans: ['npm:pi-orphan-ext'],
@@ -425,7 +425,7 @@ test('осиротевшие пакеты: сводка есть и когда �
 // Строка пакета с ⚠ остаётся ровно leftWidth: построчный дифф живёт на фиксированной ширине.
 test('кадр с осиротевшим пакетом: ровно height строк фиксированной ширины', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = { ...st, storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')], selected: 1 };
+  const state: AppState = { ...st, storePackages: [pkg('pi-zentui'), pkg('pi-orphan-ext')], selected: 1 };
   for (const width of [40, 62, 90]) {
     const s = render({ state, envs, width, height: 20, ...base });
     const lines = s.split('\n');
@@ -440,7 +440,7 @@ test('кадр с осиротевшим пакетом: ровно height ст�
 
 test('подтверждение удаления осиротевшего пакета: не используется, список окружений не врал бы', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storePackages: [pkg('pi-orphan-ext')],
     ext: freshExt({ view: 'confirm-remove', removing: 'npm:pi-orphan-ext' }),
@@ -482,7 +482,7 @@ test('суб-экран выбора победителя: уникальные 
     env('dev-java', ['npm:pi-open-tui']), env('dev-supo', ['npm:pi-open-tui']),
     env('search', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6']),
   ];
-  const state = { ...st, ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui' }) };
+  const state: AppState = { ...st, ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui' }) };
   // ширина 110: список источников длинный, и «Этот источник объявили: …» не должен обрезаться
   const s = render({ state, envs, width: 110, height: 20, ...base });
   // заголовок суб-экрана обрезается шириной колонки — проверяем идентичность в кавычках
@@ -499,7 +499,7 @@ test('суб-экран выбора победителя: уникальные 
 test('суб-экран выбора победителя: курсор переводится по вариантам', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
   for (const cursor of [0, 1]) {
-    const state = { ...st, ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor }) };
+    const state: AppState = { ...st, ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor }) };
     const s = render({ state, envs, width: 90, height: 20, ...base });
     assert.ok(s.includes('> ' + ['npm:pi-open-tui', 'npm:pi-open-tui@0.4.6'][cursor]), `cursor=${cursor}: ${s}`);
   }
@@ -510,7 +510,7 @@ test('суб-экран выбора победителя: курсор пере
 // Отбор — по идентичности, как в `doResolveConflict`: реестр стоит на проигравшем.
 test('суб-экран выбора победителя: источник в реестре, что уйдёт из хранилища и что установится', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storeRegistry: ['npm:pi-open-tui@0.4.6'],
     ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor: 0 }),
@@ -526,7 +526,7 @@ test('суб-экран выбора победителя: источник в �
 
 test('суб-экран выбора победителя: подтверждение — после Enter, и называет выбранный источник', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storeRegistry: ['npm:pi-open-tui@0.4.6'],
     ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor: 1, confirm: true }),
@@ -539,7 +539,7 @@ test('суб-экран выбора победителя: подтвержде�
 
 test('суб-экран выбора победителя: пакета в реестре нет — removal не обещается, установка показана', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storeRegistry: [],
     ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui', cursor: 0 }),
@@ -554,14 +554,14 @@ test('суб-экран выбора победителя: пакета в ре�
 // идентичности (`pkgIdentity`) на короткое имя. На корректной группировке его нет.
 test('группа конфликта одного пакета не помечена «это разные пакеты»', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-open-tui@0.4.6'])];
-  const state = { ...st, ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui' }) };
+  const state: AppState = { ...st, ext: freshExt({ view: 'resolve', conflictName: 'npm:pi-open-tui' }) };
   const s = render({ state, envs, width: 110, height: 22, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.conflict', { name: 'npm:pi-open-tui' })), s);
   assert.ok(!s.includes(t('ru', 'ext.conflict.foreign', { v: 'npm:pi-open-tui' })), s);
 });
 
 test('экран приведения хранилища: текст операции и подсказка отмены', () => {
-  const state = { ...st, ext: freshExt({ view: 'resolving', conflictName: 'npm:pi-open-tui', resolving: 'npm:pi-open-tui' }) };
+  const state: AppState = { ...st, ext: freshExt({ view: 'resolving', conflictName: 'npm:pi-open-tui', resolving: 'npm:pi-open-tui' }) };
   const s = render({ state, envs: [env('dev-supo', ['npm:pi-open-tui'])], width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'busy.resolving', { name: 'npm:pi-open-tui' })), s);
   assert.ok(s.includes(t('ru', 'hint.kill')), s);
@@ -575,7 +575,7 @@ test('кадр суб-экрана выбора источника: ровно h
   for (const view of ['resolve', 'resolving'] as const) {
     for (const confirm of [false, true]) {
     for (const width of [40, 62, 90]) {
-      const state = {
+      const state: AppState = {
         ...st,
         storeRegistry: ['npm:pi-open-tui'],
         ext: freshExt({ view, confirm, conflictName: 'npm:pi-open-tui', resolving: 'npm:pi-open-tui@0.4.6', cursor: 1 }),
@@ -597,7 +597,7 @@ test('кадр суб-экрана выбора источника: ровно h
 // объяснён в инфо-панели: иначе остаток отменённого шага в хранилище был бы невидим.
 test('разрыв реестра: метка в списке, инфо-панель и подсказка S', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storePackages: [pkg('pi-open-tui')],
     storeGaps: [{ identity: 'npm:pi-open-tui', declared: 'npm:pi-open-tui', registered: ['npm:pi-open-tui@0.4.6'] }],
@@ -618,7 +618,7 @@ test('подсказка приведения только при разрыве
 
 test('суб-экран приведения реестра: разрывы, что в реестре и что применится', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui']), env('dev-vtb', ['npm:pi-zentui'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storePackages: [pkg('pi-open-tui'), pkg('pi-zentui')],
     ext: freshExt({ view: 'gap', cursor: 0 }),
@@ -647,7 +647,7 @@ test('суб-экран приведения реестра: разрывы, ч�
 // подтверждение появляется только по Enter и называет применяемое объявление.
 test('суб-экран приведения реестра: подтверждение — после Enter, до него строки применения нет', () => {
   const envs = [env('dev-supo', ['npm:pi-open-tui'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storeRegistry: ['npm:pi-open-tui@0.4.6'],
     ext: freshExt({ view: 'gap', cursor: 0, confirm: true }),
@@ -681,7 +681,7 @@ const nofiles = (source: string, name: string): PkgItem => ({
 
 test('объявление без файлов: ⚠ и подпись в строке, текст, путь и подсказки в инфо-панели', () => {
   const envs = [env('dev-supo', ['npm:pi-gone'])];
-  const state = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone')] };
+  const state: AppState = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone')] };
   const s = render({ state, envs, width: 120, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.nofiles.row')), s);
   // счётчик окружений остаётся: объявления окружений настоящие, нет только файлов
@@ -696,7 +696,7 @@ test('объявление без файлов: ⚠ и подпись в стр�
 // Обновлять нечего,latest не сравнить: обычного маркера и обычной подсказки Enter нет.
 test('объявление без файлов: маркера обновления и подсказки «обновить пакет» нет', () => {
   const envs = [env('dev-supo', ['npm:pi-gone'])];
-  const state = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone')] };
+  const state: AppState = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone')] };
   const s = render({ state, envs, width: 120, height: 20, ...base });
   assert.ok(!s.includes(t('ru', 'ext.hint.enter')), s);
   assert.ok(!s.includes(t('ru', 'pkg.up-to-date')), s);
@@ -705,7 +705,7 @@ test('объявление без файлов: маркера обновлен�
 // У установленного пакета пометки быть не должно — иначе вкладка пугает на пустом месте.
 test('установленный пакет: обычной подсказки хватает, пометки «нет файлов» нет', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = { ...st, storePackages: [pkg('pi-zentui')] };
+  const state: AppState = { ...st, storePackages: [pkg('pi-zentui')] };
   const s = render({ state, envs, width: 120, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.hint.enter')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.nofiles')), s);
@@ -715,7 +715,7 @@ test('установленный пакет: обычной подсказки �
 // Чистить хранилище нужно не только у выбранного пакета: сводка видна и на кнопках.
 test('объявления без файлов: сводка есть и на пакете, и на строках кнопок', () => {
   const envs = [env('dev-supo', ['npm:pi-zentui', 'npm:pi-gone'])];
-  const state = { ...st, storePackages: [pkg('pi-zentui'), nofiles('npm:pi-gone', 'pi-gone')] };
+  const state: AppState = { ...st, storePackages: [pkg('pi-zentui'), nofiles('npm:pi-gone', 'pi-gone')] };
   // 0,1 — пакеты; 2 — «Обновить все»; 3 — «Установить»
   for (const selected of [0, 1, 2, 3]) {
     const s = render({ state: { ...state, selected }, envs, width: 90, height: 20, ...base });
@@ -726,7 +726,7 @@ test('объявления без файлов: сводка есть и на п
 // Строка с «⚠ нет файлов» обязана оставаться ровно leftWidth: построчный дифф на этом живёт.
 test('кадр с объявлением без файлов: ровно height строк фиксированной ширины', () => {
   const envs = [env('dev-supo', ['npm:pi-gone'])];
-  const state = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone'), pkg('pi-zentui')] };
+  const state: AppState = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone'), pkg('pi-zentui')] };
   for (const width of [40, 62, 90]) {
     const s = render({ state, envs, width, height: 20, ...base });
     const lines = s.split('\n');
@@ -748,7 +748,7 @@ test('осиротевшее закреплённое объявление: по
     version: '1.2.3', description: null, extensions: [], skills: [],
   };
   const envs = [env('dev-supo', ['npm:pi-zentui'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storePackages: [pkg('pi-zentui'), pinned],
     storeOrphans: ['npm:pi-orphan@1.2.3'],
@@ -770,7 +770,7 @@ test('осиротевшее закреплённое объявление: по
 // прятала бы одну причину за N пометками.
 test('общий каталог пакетов отсутствует: одно объяснение вместо сводки по пакетам', () => {
   const envs = [env('dev-supo', ['npm:pi-gone', 'npm:pi-gone2'])];
-  const state = {
+  const state: AppState = {
     ...st,
     storePackages: [nofiles('npm:pi-gone', 'pi-gone'), nofiles('npm:pi-gone2', 'pi-gone2')],
     storeNpmRoot: false,
@@ -789,7 +789,7 @@ test('общий каталог пакетов отсутствует: одно 
 // на вопрос «куда класть файлы».
 test('объявление без файлов: путь в хранилище читается и на узком кадре', () => {
   const envs = [env('dev-supo', ['npm:pi-gone'])];
-  const state = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone')] };
+  const state: AppState = { ...st, storePackages: [nofiles('npm:pi-gone', 'pi-gone')] };
   for (const width of [90, 110, 120]) {
     const s = render({ state, envs, width, height: 20, ...base });
     assert.ok(s.includes('npm/node_modules/pi-gone'), `width=${width}: ${s}`);
@@ -834,7 +834,7 @@ test('инфо-панель строки чистки: что уйдёт из р
 });
 
 test('подтверждение чистки: список убираемых и вопрос вместо запуска', () => {
-  const state = {
+  const state: AppState = {
     ...purgeState(5),
     ext: freshExt({ view: 'confirm-orphans', purge: ['npm:pi-orphan-ext', 'npm:pi-lost-ext'] }),
   };
@@ -847,7 +847,7 @@ test('подтверждение чистки: список убираемых �
 });
 
 test('процесс чистки: говорит, на каком объявлении очередь стоит, и снимается Esc', () => {
-  const state = {
+  const state: AppState = {
     ...purgeState(5),
     ext: freshExt({
       view: 'removing-orphans', purge: ['npm:pi-orphan-ext', 'npm:pi-lost-ext'], removing: 'npm:pi-orphan-ext',

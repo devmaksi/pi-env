@@ -31,7 +31,7 @@ function walk(line: string, cells: (ch: string) => number, width: number, onChar
 
 function lastCol(line: string, cells: (ch: string) => number, width: number): number {
   let last = 0;
-  walk(line, cells, width, (ch, col) => {
+  walk(line, cells, width, (_ch, col) => {
     last = col;
   });
   return last;
@@ -70,7 +70,7 @@ const ENVS = [dev, test1];
 /** Суб-экран клонирования окружения «dev». */
 const opened = (over: Partial<NonNullable<AppState['clone']>> = {}): AppState => ({
   ...initialState(),
-  clone: { ...freshClone('dev', 'ru'), ...over },
+  clone: { ...freshClone('dev', '/root/dev', 'ru'), ...over },
 });
 
 const base = { root: '/root', status: null };
@@ -149,7 +149,7 @@ test('кадр суб-экрана: средняя граница на коло�
     const L = computeLayout({ width, height: 20 });
     const mid = L.leftWidth + 2;
     const lines = frame(opened(), ENVS, width, 20);
-    const contentRows = frameCtx({ state: opened(), envs: ENVS, width, height: 20, useColor: false }).contentRows;
+    const contentRows = frameCtx({ state: opened(), envs: ENVS, root: '/root', width, height: 20, useColor: false }).contentRows;
     for (let i = 2; i < 2 + contentRows; i++) {
       assert.equal(borderCols(lines[i], () => 1, width)[1], mid, `1-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
       assert.equal(borderCols(lines[i], wide, width)[1], mid, `2-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
