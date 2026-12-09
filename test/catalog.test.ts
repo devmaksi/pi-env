@@ -68,6 +68,7 @@ test('listProviders: битый JSON пропускается, читаемый 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
 
 // Терпимость — политика читателя pi-env, а не свойство файлов пи: сам pi строг
 // (эмпирически pi 1.8.0: Warning и файл считается пустым).
@@ -84,7 +85,6 @@ test('listProviders: trailing commas в каталоге допустимы', ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
 });
 
 test('listCustomTools: файлы из extensions/ (директории пропускаются)', () => {
