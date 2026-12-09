@@ -103,6 +103,12 @@ class MarkerWaitTest(unittest.TestCase):
         self.assertIn("s", text)
 
 
+@unittest.skipUnless(
+    AGG.is_file(),
+    "demo/bin/agg отсутствует: бинарник скачивается по требованию "
+    "(demo.ptycast.ensure_agg, делает это `python3 -m demo.capture`), "
+    "в git не попадает — свежий клон пропускает тест вместо FileNotFoundError",
+)
 class RenderAggTest(unittest.TestCase):
     def test_render_agg_writes_a_non_empty_gif_with_the_real_binary(self):
         with tempfile.TemporaryDirectory() as d:

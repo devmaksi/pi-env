@@ -623,7 +623,10 @@
   `--font-*`, `--keep-cast`; `demo/bin/agg` и `demo/out/` в `.gitignore`)
 - `python3 -m unittest demo.test_ptycast demo.test_capture demo.test_ptycheck` — тесты
   Python-стенда съёмки и PTY-регрессии (cast, alt-screen-самопроверка, маркеры, закреплённые
-  настройки; проверки `ptycheck` на синтетическом кадре и дереве песочницы)
+  настройки; проверки `ptycheck` на синтетическом кадре и дереве песочницы). Без
+  `demo/bin/agg` agg-тест рендера в `demo.test_ptycast` пропускается (`skipUnless`):
+  бинарник скачивается по требованию (`ensure_agg`, делает его `npm run demo`) и в git
+  не попадает, поэтому свежий клон обязан оставаться зелёным
 - `PI_ENV_NO_UPDATE_CHECK=1 npx tsx src/index.ts` — запуск без сетевого запроса о собственной версии (используется и в дубле GIF: `demo/capture.py` передаёт её всегда)
 - `PI_ENV_DEBUG=1 npx tsx src/index.ts` — запуск с журналом отладки `<root>/.pi-env.log`
   (проблемы конфигурации окружений и сбои фонового чтения; без переменной файлов не создаётся)
