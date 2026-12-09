@@ -329,7 +329,9 @@ test('нечитаемый реестр и связанное окружение
 // поэтому «не подключено / включите хранилище» скрыло бы настоящую причину, а «нет общего
 // каталога» была бы неправдой (корень есть, он недоступен). Снимок — ровно тот, что даёт run()
 // при chmod 000: связей нет, и `storeRootExists` тоже false (stat по пути тоже падает).
-test('реестр не читается из-за прав и окружение не связано: строка про реестр, а не про включение', () => {
+// Подсказка — про восстановление доступа: «пересоздайте вручную» вело бы к средству не по
+// причине (пересоздание без прав чтение не возвращает).
+test('реестр не читается из-за прав и окружение не связано: строка про реестр, подсказка про права', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
     storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
@@ -337,7 +339,8 @@ test('реестр не читается из-за прав и окружени�
   const own = { name: 'test-ai', path: '/root/test-ai', details: det() };
   const s = render({ state, envs: [own], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
-  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint-unreadable')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
   assert.ok(!s.includes(t('ru', 'ext.hint.store-off')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
@@ -346,23 +349,26 @@ test('реестр не читается из-за прав и окружени�
 
 // Второй край: и для связанного окружения «нет общего каталога + R» не показывается — `R`
 // права не чинит, а каталог существует (просто недоступен).
-test('реестр не читается из-за прав и связанное окружение: строка про реестр, а не про корень', () => {
+test('реестр не читается из-за прав и связанное окружение: строка про реестр, подсказка про права', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
     storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
   };
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint-unreadable')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.noroot')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.noroot.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
 });
 
 // Ревью-находка: unreadable с ИЗВЕСТНОЙ целью ссылки (симлинк на нечитаемую запись) — путь цели
-// показывается (как у broken-ветки ниже), а подсказка остаётся ручной: установка по недоступной
-// ссылке ничего не создаст. installRepairs:true при unreadable:true не обещает установку —
-// нечитаемость проверяется раньше и перекрывает обещание.
-test('unreadable-реестр с известной целью: путь цели и ручная починка, без обещания установки', () => {
+// показывается (как у broken-ветки ниже), а подсказка — про восстановление доступа: установка
+// по недоступной ссылке ничего не создаст, да и «пересоздайте вручную» права не возвращает.
+// installRepairs:true при unreadable:true не обещает установку — нечитаемость проверяется
+// раньше и перекрывает обещание.
+test('unreadable-реестр с известной целью: путь цели и подсказка про права, без обещания установки', () => {
   const state: AppState = {
     ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
     storeRegistryBroken: { target: '/store/sub/settings.json', installRepairs: true, unreadable: true },
@@ -370,8 +376,32 @@ test('unreadable-реестр с известной целью: путь цел�
   const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
   assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
   assert.ok(s.includes(t('ru', 'ext.store.registry-broken.path', { v: '/store/sub/settings.json' })), s);
-  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint-unreadable')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+});
+
+// Подсказка unreadable-ветки на обоих языках и узком кадре: текст длиннее прежней подсказки,
+// поэтому правая колонка при ширине 40 режет её — кадр обязан остаться ровно height строк
+// фиксированной видимой ширины на обеих моделях клеток.
+test('unreadable-подсказка про права: ru и en, узкий кадр держит инвариант рамки', () => {
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: true,
+    storeRegistryBroken: { target: null, installRepairs: false, unreadable: true },
+  };
+  for (const lang of ['ru', 'en']) {
+    const s = render({ state: { ...state, language: lang }, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+    assert.ok(s.includes(t(lang, 'ext.store.registry-broken.hint-unreadable')), `${lang}`);
+    assert.ok(!s.includes(t(lang, 'ext.store.registry-broken.hint')), `${lang}`);
+  }
+  const narrow = render({ state: { ...state, language: 'ru' }, envs: [env('dev-supo', [])], width: 40, height: 20, ...base });
+  const lines = narrow.split('\n');
+  assert.equal(lines.length, 20);
+  for (const line of lines) {
+    assert.equal(lastCol(line, () => 1, 40), 40, JSON.stringify(line));
+    assert.equal(lastCol(line, wide, 40), 40, JSON.stringify(line));
+    assert.equal(visibleWidth(line) <= 40, true, JSON.stringify(line));
+  }
 });
 
 // Ни файла реестра, ни окружения с общими корнями — это и есть «хранилище не подключено»,
