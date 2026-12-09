@@ -5,8 +5,8 @@ import { initialState, freshMcpForm, freshCreate, freshEdit, type AppState, type
 import { Environment } from '../src/environments.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
-import { renderMcpTab, type Ctx } from '../src/sections.js';
-import { computeLayout } from '../src/layout.js';
+import { renderMcpTab } from '../src/sections.js';
+import { sectionCtx } from './helpers-ctx.js';
 
 // Колонка, где нарисован последний символ строки (все символы по 1 клетке).
 function lastCol(line: string, cells: (ch: string) => number, width: number): number {
@@ -142,12 +142,7 @@ test('Форма окружения: подсказка X — только на 
 // курсор в окне). Строка между списком и кнопкой — разделитель, при пустом списке — «— пусто —»,
 // поэтому индекс кнопки нельзя выводить арифметикой из числа серверов.
 function mcpSection(state: AppState, width = 100, height = 24) {
-  const L = computeLayout({ width, height });
-  const ctx: Ctx = {
-    state, envs, L, useColor: false, inner: width - 2, contentRows: height - 4,
-    twoCol: L.twoColumns, root: '/root', lang: 'ru',
-  };
-  return renderMcpTab(null, ctx);
+  return renderMcpTab(null, sectionCtx(state, width, height, envs));
 }
 
 test('Вкладка MCP: cursorRow — фактический индекс строки курсора в left', () => {

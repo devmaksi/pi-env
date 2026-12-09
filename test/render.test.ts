@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert';
-import { render, scrollTop, catalogPickerLines, visibleWidth, truncateVisible, padRight, wideCount } from '../src/render.js';
+import { render, frameCtx, scrollTop, catalogPickerLines, visibleWidth, truncateVisible, padRight, wideCount } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
 import { initialState, freshExt, freshCreate, type AppState, type Catalog } from '../src/state.js';
 import { Environment } from '../src/environments.js';
@@ -39,6 +39,25 @@ const base = { root: '/root', useColor: false, status: null };
 test('слишком малый терминал — предупреждение', () => {
   const s = render({ state: initialState(), envs, width: 20, height: 4, ...base });
   assert.equal(s, 'Терминал слишком мал');
+});
+
+// `frameCtx` — то же построение Ctx, что зовёт `render`, поэтому тесты секций (`test/helpers-ctx.ts`)
+// не считают размеры кадра своей арифметикой. Здесь величина считается ОТ КАДРА — по его структуре
+// (таб-бар и разделитель сверху, две строки футера снизу) — и сверяется с контекстом: если Ctx
+// разъедется с раскладкой, разойдётся именно это.
+test('frameCtx: contentRows — строки контента между разделителем и футером кадра', () => {
+  const MARK = 'Статус-строка';
+  for (const [width, height] of [[62, 20], [80, 14], [110, 24]] as const) {
+    const state = { ...initialState(), tab: 'extensions' as const };
+    const lines = render({ state, envs, width, height, ...base, status: MARK }).split('\n');
+    const status = lines.findIndex((l) => l.includes(MARK));
+    assert.equal(status, height - 1, `w=${width} h=${height}: статус не в нижней строке кадра`);
+    assert.equal(lines.findIndex((l) => l.startsWith('├')), 1, `w=${width} h=${height}: разделитель не под таб-баром`);
+    const lastContent = status - 2; // футер — две последние строки кадра
+    const ctx = frameCtx({ state, envs, root: '/root', width, height, useColor: false });
+    // контент — строки 2..lastContent включительно
+    assert.equal(lastContent - 1, ctx.contentRows, `w=${width} h=${height}`);
+  }
 });
 
 test('широкий режим: рамка, таб-бар, разделитель', () => {

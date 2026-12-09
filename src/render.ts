@@ -202,20 +202,37 @@ export function scrollTop(cursorRow: number, len: number, height: number): numbe
   return Math.max(0, Math.min(cursorRow - (height - 1), len - height));
 }
 
+/**
+ * Контекст секций из размеров кадра: ЕДИНОЕ место, где производные размеры (`inner`,
+ * `contentRows`, `twoCol`) считаются из `width`/`height`.
+ *
+ * Тесты секций строят свой Ctx этой же функцией (`test/helpers-ctx.ts`). Своя арифметика
+ * в тесте (`inner = width - 2`, `contentRows = height - 4`) ничем не связана с источником:
+ * при изменении числа служебных строк кадра такие тесты остаются зелёными на раскладке,
+ * которой больше нет.
+ */
+export function frameCtx(a: Pick<RenderArgs, 'state' | 'envs' | 'root' | 'width' | 'height' | 'useColor'>): Ctx {
+  const L = computeLayout({ width: a.width, height: a.height });
+  // «О программе» — центрированный текст на всю ширину, двухколоночная сетка его режет пополам
+  // «О программе» и «Обновление» — текст на всю ширину: двухколоночная сетка их режет пополам
+  const twoCol = L.twoColumns && a.state.tab !== 'about' && a.state.tab !== 'update';
+  return {
+    state: a.state, envs: a.envs, L, useColor: a.useColor,
+    inner: a.width - 2,
+    contentRows: a.height - CHROME_ROWS, // таб-бар(1) + разделитель(1) + футер(2)
+    twoCol, root: a.root, lang: a.state.language,
+  };
+}
+
 export function render(a: RenderArgs): string {
-  const { state, envs, root, width, height, useColor } = a;
+  const { state, envs, width, height, useColor } = a;
 
   if (width < NARROW_MIN || height < LOW_MIN) {
     return center(t(state.language, 'terminal.too-small'), width);
   }
 
-  const L = computeLayout({ width, height });
-  // «О программе» — центрированный текст на всю ширину, двухколоночная сетка его режет пополам
-  // «О программе» и «Обновление» — текст на всю ширину: двухколоночная сетка их режет пополам
-  const twoCol = L.twoColumns && state.tab !== 'about' && state.tab !== 'update';
-  const inner = width - 2;
-  const contentRows = height - CHROME_ROWS; // таб-бар(1) + разделитель(1) + футер(2)
-  const ctx: Ctx = { state, envs, L, useColor, inner, contentRows, twoCol, root, lang: state.language };
+  const ctx = frameCtx(a);
+  const { L, twoCol, inner, contentRows } = ctx;
   const lines: string[] = [];
 
   // Таб-бар

@@ -925,7 +925,9 @@
   `mcpFormStep`/`mcpFormRows`, `MCP_ENUM_ROWS`/`enumValues` (закрытые списки значений формы: `type`, `exposure`),
   `mcpListNames`, `applyMcpLiveMain`/`onRefreshMcp` + `mcpMachine`; UI-поля `McpFormAdd` — `cursor`/`caret`/`error`
   (`select` удалён: `cursor` — только индекс строки формы, enum-значение меняется клавишами ←/→) (чистые)
-- `src/render.ts` — `render(args)` → строки ANSI, `pkgMarker` (вкладка) и
+- `src/render.ts` — `render(args)` → строки ANSI, `frameCtx(args)` — построение `Ctx` секций
+  (единственное место, где `inner`/`contentRows`/`twoCol` считаются из `width`/`height`; его же
+  зовёт `render`, и из него берёт размеры `test/helpers-ctx.ts`), `pkgMarker` (вкладка) и
   `formPkgMarker` (форма, по карте outdated окружения), `scrollTop` (окно списка),
   `visibleWidth`/`truncateVisible`/`wideCount`, `mcpInfoLines` (инфо-панель
   MCP-сервера) (чистые)
@@ -1085,6 +1087,9 @@
   `app-main-row.test.ts` — сквозной `run()` при основном агенте отдельной строкой списка: ↓ доезжает
   до «Корзина (2)» и Enter открывает корзину, Enter по «Создать» открывает форму создания (язык
   корня закреплён `saveAppSettings`, кадры сверяются через `t('ru', …)`)
+- `test/helpers-ctx.ts` — `sectionCtx(state, width, height, envs?)`: `Ctx` секции для теста через
+  продакшн-`frameCtx` (своя арифметика кадра в тестах запрещена — см. конвенции), язык берётся
+  из `state.language`, как в кадре
 - `test/glob-golden.ts` — golden-таблица пар (маска, путь, ожидание) против `minimatch`: значения
   сняты ОДНОРАЗОВЫМ прогоном `minimatch(path, pattern, { dot: false })` из dist pi 1.7.0 и
   зафиксированы как данные (рантайм-зависимости у теста нет); отдельный блок EXTGLOB — маски,
@@ -1138,6 +1143,14 @@
 ## Конвенции
 
 - Вся логика, не требующая TTY, — чистые функции, тестируемые `node:test`.
+- Тест секции строит `Ctx` только через `frameCtx` (`src/render.ts`, обёртка — `sectionCtx` в
+  `test/helpers-ctx.ts`): производные размеры кадра (`inner = width - 2`, `contentRows = height -
+  CHROME_ROWS`, правило `twoCol`) — арифметика продакшна, и её копия в тесте ничем не связана
+  с источником: при изменении числа служебных строк кадра (`CHROME_ROWS`) тесты остались бы
+  зелёными на раскладке, которой больше нет. `CHROME_ROWS` при этом остаётся приватной —
+  наружу отдаётся готовый контекст, а не константа. Структура кадра (таб-бар и разделитель
+  сверху, две строки футера снизу) закреплена тестом `frameCtx: contentRows — …` в
+  `test/render.test.ts`: он считает строки контента от самого кадра и сверяет с контекстом.
 - Терминальный слой тонкий; UI-логику в `terminal.ts` не переносить.
 - Вывод терминала наружу — только через `withShutdown` (`src/shutdown.ts`): `term.stop()` вне него не вызывать (исключение — `launchPi`, который сознательно отдаёт терминал дочернему `pi`).
 - Отрисовка — только через `term.paint(...)` (полный кадр или `rows`-патч из `src/diff.ts`); отдельного `clear()` в `Term` больше нет (полный кадр пишет очистку экрана сам), а `process.stdout.write` из `run.ts` не добавлять. Кадр обязан оставаться ровно `height` строк фиксированной видимой ширины (иначе построчный дифф инвалидируется); новый кадр с другой раскладкой узнаётся по `frameKey`, а не «на глаз».

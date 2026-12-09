@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { render, visibleWidth } from '../src/render.js';
 import { freshExt, initialState, type AppState } from '../src/state.js';
-import { renderExtTab, type Ctx } from '../src/sections.js';
-import { computeLayout } from '../src/layout.js';
+import { renderExtTab } from '../src/sections.js';
+import { sectionCtx } from './helpers-ctx.js';
 import { type Environment } from '../src/environments.js';
 import { type CatalogPkg, type PkgItem } from '../src/catalog.js';
 import { t } from '../src/i18n.js';
@@ -924,12 +924,7 @@ test('подсказка X только на строках пакетов: на
 // курсор в окне). Перед кнопками идут «— пусто —» (пустой реестр) или строка-разделитель
 // (непустой), поэтому индекс кнопки нельзя выводить арифметикой из числа пакетов.
 function extSection(state: AppState, envs: Environment[], width = 110, height = 24) {
-  const L = computeLayout({ width, height });
-  const ctx: Ctx = {
-    state, envs, L, useColor: false, inner: width - 2, contentRows: height - 4,
-    twoCol: L.twoColumns, root: '/root', lang: 'ru',
-  };
-  return renderExtTab(null, ctx);
+  return renderExtTab(null, sectionCtx(state, width, height, envs));
 }
 // Курсорная строка помечена «> », но индекс нужен и у строк без курсора — ищем по тексту.
 const rowOf = (s: { left: string[] }, label: string): number => s.left.findIndex((l) => l.includes(label));

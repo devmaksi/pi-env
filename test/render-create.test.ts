@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { render } from '../src/render.js';
 import { initialState, freshCreate, freshEdit, type AppState, type Catalog, type CreateState } from '../src/state.js';
-import { renderCreate, type Ctx } from '../src/sections.js';
-import { computeLayout } from '../src/layout.js';
+import { renderCreate } from '../src/sections.js';
+import { sectionCtx } from './helpers-ctx.js';
 import type { Environment } from '../src/environments.js';
 import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
@@ -351,12 +351,8 @@ const catMcp: Catalog = { ...catalog, mcp: [srv('fs'), srv('docs')] };
 
 function createSection(cr: CreateState, cat: Catalog) {
   const W = 110, H = 24;
-  const L = computeLayout({ width: W, height: H });
-  const ctx: Ctx = {
-    state: { ...initialState(cat), sub: 'create', create: cr }, envs, L,
-    useColor: false, inner: W - 2, contentRows: H - 4, twoCol: L.twoColumns, root: '/root', lang: 'ru',
-  };
-  return renderCreate(cr, ctx);
+  const state: AppState = { ...initialState(cat), sub: 'create', create: cr };
+  return renderCreate(cr, sectionCtx(state, W, H, envs));
 }
 const rowOf = (s: { left: string[] }, label: string): number => s.left.findIndex((l) => l.includes(label));
 
