@@ -365,7 +365,11 @@
   требует, чтобы КАТАЛОГ ЦЕЛИ был каталогом: `statSync(target, { throwIfNoEntry: false })` гасит и
   ENOENT, и ENOTDIR, поэтому один он не отличает «цели нет» от «цели негде создаться» (родитель —
   обычный файл); в этой форме pi 1.7.0 тоже выходит 0 с «Installed» и не пишет ничего, так что
-  проверка `existsSync(dirname(target))` была бы недостаточна. `installRepairs` →
+  проверка `existsSync(dirname(target))` была бы недостаточна. Существование каталога не
+  доказывает и ЗАПИСЬ в него: `installRepairs` требует `W_OK` на каталог цели (`canWriteDir` в
+  `src/store.ts`) — 0555-родитель цели даёт `pi install` коду 0 «Installed» и ноль файлов
+  (эмпирика pi 1.7.0), без проверки guard `doInstall` пропускал бы такой путь, а вкладка
+  обещала бы установку, которая ничего не создаст. `installRepairs` →
   `ext.store.registry-empty.hint`, иначе `ext.store.registry-broken.hint` («пересоздайте вручную»);
   каталог вместо файла установкой не лечится и деталей о ссылке не имеет (`target: null`). Случай без
   прав (`unreadable: true`) — файл на месте, но путь не читается: подсказка отдельная,
@@ -1221,8 +1225,9 @@
   `doInstall` (при установке в `<store>` прежде всего спрашивает `storeRegistryUnreadable`/
   `storeRegistryUnparsable` и `broken` с `installRepairs === false` — `pi install` на таком реестре
   выходит кодом 0 «Installed» и файл не перезаписывает, при отказе ноль pi-команд и причина в
-  статусе `status.install-refused`; `broken` с `installRepairs` проходит — запись по ссылке выйдет;
-  установка в каталог окружения не под guard'ом — реестр хранилища не её файл),
+  статусе `status.install-refused`; `broken` с `installRepairs` проходит — запись по ссылке выйдет
+  (каталог цели существует И записываем: `W_OK`); установка в каталог окружения не под guard'ом —
+  реестр хранилища не её файл),
   `doResolveConflict(name, winner, mode)` — mode
   `'conflict'`/`'store'`; при нечитаемом реестре (`storeRegistryUnreadable`) И при файле, который
   pi не разберёт (`storeRegistryUnparsable` — `pi install` выходит кодом 0 «Installed» и ничего
@@ -2317,6 +2322,22 @@
   контроль — ссылка в существующий каталог: установка запускается, `status.installed`);
   четыре мутации веток guard'а («unreadable/unparsable/pathBroken-ветка всегда false» и «broken
   всегда отказ») роняют каждый свой тест.
+- Готов: `installRepairs` не обещает установку там, куда pi не запишет (follow-up карточки
+  guard'а `doInstall`): существование каталога цели — не доказательство записи в него. Симлинк
+  реестра в 0555-каталог цели: `pi install` выходит кодом 0 «Installed» и не создаёт ни реестра,
+  ни дерева пакета (эмпирика pi 1.7.0), но прежняя формула `isDirectory(dirname(target))` давала
+  `installRepairs: true` — guard `doInstall` пропускал такой путь (`status.installed` — ложный
+  рапорт), а вкладка советовала «Установить» там, где установка ничего не создаст. Формула
+  теперь требует и `W_OK` на каталог цели (`canWriteDir` в `src/store.ts`): 0555-родитель
+  попадает в ветку `broken && !installRepairs` — guard отказывает (`err.store-registry-path-broken`),
+  вкладка показывает ручную подсказку; подсказка и guard меняются одной формулой, второй точки
+  решения нет. Граница root: `W_OK` под root проходит всегда — chmod-тесты со скипом под root.
+  Тесты: юнит `store.test.ts` (0555-каталог цели — `installRepairs: false`, `unreadable: false`;
+  контроль 0755 — true), сквозной `app-store.test.ts` (подмена ссылки и режима в окне между
+  «tab» и Enter: ноль pi install, `status.install-refused` с причиной). PTY-фазы `registry-*`
+  перераспределения не получили: фикстуры `apply_registry_state` пишут в записываемые tmp-каталоги
+  (у `dangling` каталог цели `sub` создаётся штатным режимом), `installRepairs` там и так true.
+  Мутации: «убрать `canWriteDir` из формулы» и «`installRepairs` всегда false» убивают свои тесты.
 - Готов: строки «Промпты» и «Темы» формы — для связанных корней; пиккер — предметы общего каталога
   (`artifactItems`), предзаполнение — по записям `settings.prompts/themes` (`itemEnabled`), отметка —
   предмет виден, снятие — `-prompts/<имя>` / `-themes/<имя>` (`compositionOf` + `outsideEntries`),

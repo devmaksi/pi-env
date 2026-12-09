@@ -736,6 +736,33 @@ test('storeRegistryBrokenInfo: цель ссылки и можно ли восс
   assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
 });
 
+// Существование каталога цели — не доказательство ЗАПИСИ в него: pi 1.7.0 на симлинк реестра
+// в 0555-каталог выходит кодом 0 «Installed» и не создаёт ни реестра, ни дерева пакета
+// (эмпирика, память c307b1af). Без W_OK-проверки installRepairs был бы true — guard doInstall
+// пропускал бы такой путь (status.installed — ложный рапорт), а вкладка обещала бы установку
+// там, где она ничего не создаст. Под root права не работают — прогон там не выполняется.
+test('storeRegistryBrokenInfo: каталог цели без прав на запись — installRepairs false', {
+  skip: process.getuid?.() === 0 ? 'chmod под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  const ro = join(store, 'ro');
+  mkdirSync(ro, { recursive: true });
+  symlinkSync(join(ro, 'settings.json'), storeSettingsFile(store), 'file');
+  try {
+    chmodSync(ro, 0o555);
+    const info = storeRegistryBrokenInfo(store);
+    assert.equal(info.installRepairs, false, 'pi не пишет в не записываемый каталог — обещание установки было бы неправдой');
+    assert.equal(info.unreadable, false, 'цель отсутствует (ENOENT), а не недоступна из-за прав');
+    assert.equal(storeRegistryFileState(store), 'broken');
+    // контроль: тот же каталог с записью — установка восстановит реестр
+    chmodSync(ro, 0o755);
+    assert.equal(storeRegistryBrokenInfo(store).installRepairs, true, 'записываемый каталог цели — установка выйдет');
+  } finally {
+    // без восстановления прав очистка tmpDir (rmSync) не смогла бы удалить каталог
+    chmodSync(ro, 0o755);
+  }
+});
+
 // Каталог хранилища без прав на чтение (chmod 000): путь не читается, но каталог существует —
 // «absent» было бы неправдой, и вкладка отправила бы пользователя включать уже включённое
 // хранилище, скрыв настоящую причину. Под root права не работают (root их игнорирует) — такой

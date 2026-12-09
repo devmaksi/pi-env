@@ -1294,6 +1294,51 @@ test('сквозной: переустановка при ссылке реес�
   assert.ok(frames.includes(t('ru', 'status.installed', { name: 'npm:pi-gone' })), frames.slice(-3000));
 });
 
+// Реестр — симлинк в СУЩЕСТВУЮЩИЙ, но не записываемый каталог цели (0555): installRepairs
+// теперь требует и W_OK на каталог цели, поэтому guard отказывает как broken && !installRepairs.
+// До правки 0555-родитель проходил guard (каталог «на месте»), а pi install на таком пути
+// выходит кодом 0 «Installed» и не пишет ничего (эмпирика pi 1.7.0) — status.installed был бы
+// ложным рапортом того же класса. Подмена — в окне между загрузкой списка и Enter (строка
+// берётся из снимка целого реестра), как у chmod-окна guard'а нечитаемого реестра.
+// Под root права не работают — такой прогон там не выполняется.
+test('сквозной: переустановка при ссылке реестра в не записываемый каталог цели — ноль pi install, причина в статусе', {
+  skip: process.getuid?.() === 0 ? 'chmod под root не работает' : false,
+}, async () => {
+  const { rt, store } = noFilesRoot();
+  const regFile = join(store, 'settings.json');
+  const ro = join(store, 'ro');
+  mkdirSync(ro, { recursive: true });
+  const launches: Launch[] = [];
+  let swapDone = false;
+  const cmd: RunFn = (c, args, timeoutMs, opts = {}) => {
+    launches.push({ cmd: c, args, agentDir: opts.env?.PI_CODING_AGENT_DIR ?? '' });
+    void opts.signal;
+    // Внешняя подмена в окне между загрузкой списка и нажатием Enter: первый вызов —
+    // `npm outdated` нажатия 'tab' (список уже перечитан, реестр ещё цел и записываем).
+    if (!swapDone) {
+      swapDone = true;
+      chmodSync(ro, 0o555);
+      unlinkSync(regFile);
+      symlinkSync(join(ro, 'settings.json'), regFile);
+    }
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', cancelled: false, timedOut: false, timeoutMs } satisfies CmdResult);
+  };
+  try {
+    const { painted } = await driveAt(rt, ['tab', 'enter', 'ctrlc'], agentWithPackage(), cmd);
+    assert.ok(swapDone, 'внешняя подмена ссылки и режима обязана состояться в ходе прогона');
+    const inst = launches.filter((l) => piLaunch(l) && l.args[0] === 'install');
+    assert.deepEqual(inst, [], 'pi install в хранилище, куда pi не запишет, не запускается: ' + JSON.stringify(launches));
+    const frames = painted.join('\n');
+    const reasonHead = t('ru', 'err.store-registry-path-broken').split(' — ')[0];
+    assert.ok(frames.includes(t('ru', 'status.install-refused', { name: 'npm:pi-gone', reason: reasonHead })), frames.slice(-3000));
+    assert.ok(!frames.includes(t('ru', 'status.installed', { name: 'npm:pi-gone' })), 'ложный рапорт установки: ' + frames.slice(-3000));
+  } finally {
+    // без восстановления прав очистка tmpDir (rmSync) не смогла бы удалить каталог
+    chmodSync(ro, 0o755);
+    unlinkSync(regFile);
+  }
+});
+
 test('сквозной: X по строке без файлов убирает объявление из реестра хранилища', async () => {
   const { rt, store } = noFilesRoot();
   const { launches, painted } = await driveAt(rt, ['tab', 'x', 'enter', 'ctrlc'], agentWithPackage());

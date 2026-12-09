@@ -648,7 +648,11 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * Показывается первый шаг цепочки ссылок (`readlink`), а существование цели проверяется `stat`
  * со прохождением всей цепочки. `{ throwIfNoEntry: false }` гасит и ENOENT, и ENOTDIR, поэтому
  * «цели нет» бывает и когда путь негде создать: родителя обязательно проверяет `isDirectory`,
- * иначе обещание установки оказалось бы данным там, где запись невозможна.
+ * иначе обещание установки оказалось бы данным там, где запись невозможна. Существование
+ * каталога цели — ещё не доказательство ЗАПИСИ в него: каталог в режиме 0555 (r-x, без записи)
+ * даёт pi install коду 0 «Installed» и ноль созданных файлов (эмпирика pi 1.7.0), поэтому
+ * `installRepairs` требует и `W_OK` на каталог цели — иначе guard `doInstall` пропускал бы
+ * такой путь и `status.installed` оставался бы ложным рапортом.
  *
  * `unreadable` — путь хранилища или сам файл реестра не читается (EACCES/EPERM: нет прав на
  * каталог либо на запись), либо реестр — симлинк на нечитаемую запись (файл-цель без прав,
@@ -680,6 +684,19 @@ function entryAt(path: string) {
   }
 }
 
+/** Записываем ли в каталог (accessSync W_OK; любой сбой — «нет»: обещать запись нельзя).
+ *  Существование каталога не доказывает запись в него: 0555-каталог цели — для pi install
+ *  код 0 «Installed» и ноль файлов (эмпирика pi 1.7.0). Под root W_OK проходит всегда —
+ *  chmod-тесты этого состояния скипаются под root. */
+function canWriteDir(path: string): boolean {
+  try {
+    accessSync(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   const file = storeSettingsFile(storeDir);
   let link: string | null = null;
@@ -706,7 +723,8 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   }
   const target = isAbsolute(link) ? link : resolve(dirname(file), link);
   // цель уже есть (в том числе каталог) → запись по пути не выйдет; каталог цели отсутствует →
-  // pi молчит и ничего не пишет; обычный файл на месте каталога цели — то же самое (ENOTDIR)
+  // pi молчит и ничего не пишет; обычный файл на месте каталога цели — то же самое (ENOTDIR);
+  // каталог цели есть, но не записываем (0555) — pi install тоже выходит 0 и не пишет ничего
   const st = entryAt(target);
   // содержимое реестра не доказано пустым — тот же класс, что нечитаемый обычный файл
   // (ветка link === null): симлинк на нечитаемый ФАЙЛ-цель (chmod 000), либо путь к цели не
@@ -729,8 +747,10 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   }
   // Находка перепроверки: при unreadable installRepairs всегда false — запись по недоступному
   // пути невозможна (traversal закрыт: pi install сквозь него не напишет), и обещание установки
-  // там было бы неправдой. При unreadable:false формула прежняя
-  return { target, installRepairs: st === undefined && isDirectory(dirname(target)) && !unreadable, unreadable };
+  // там было бы неправдой. Запись в сам каталог цели обязательна (canWriteDir): существование
+  // каталога записи не доказывает — 0555-родитель цели проходил бы guard и получал обещание
+  // установки там, где pi ничего не создаст (эмпирика pi 1.7.0)
+  return { target, installRepairs: st === undefined && isDirectory(dirname(target)) && canWriteDir(dirname(target)) && !unreadable, unreadable };
 }
 
 /**
