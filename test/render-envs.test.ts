@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { render, visibleWidth } from '../src/render.js';
+import { render, frameCtx, visibleWidth } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
 import { initialState } from '../src/state.js';
 import { type Environment } from '../src/environments.js';
@@ -116,7 +116,8 @@ test('кадр с ⚠: средняя граница на колонке leftWid
     const mid = L.leftWidth + 2;
     const s = render({ state: st, envs: [brokenSettings], width, height: 20, ...base });
     const lines = s.split('\n');
-    for (let i = 2; i < 20 - 2; i++) {
+    const contentRows = frameCtx({ state: st, envs: [brokenSettings], width, height: 20, useColor: false }).contentRows;
+    for (let i = 2; i < 2 + contentRows; i++) {
       assert.equal(borderCols(lines[i], () => 1, width)[1], mid, `1-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
       assert.equal(borderCols(lines[i], wide, width)[1], mid, `2-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
     }
@@ -212,7 +213,8 @@ test('кадр с основной записью: средняя граница
     const mid = L.leftWidth + 2;
     const s = render({ state: { ...st, selected: 0 }, envs: [mainOutside], width, height: 20, ...base });
     const lines = s.split('\n');
-    for (let i = 2; i < 20 - 2; i++) {
+    const contentRows = frameCtx({ state: { ...st, selected: 0 }, envs: [mainOutside], width, height: 20, useColor: false }).contentRows;
+    for (let i = 2; i < 2 + contentRows; i++) {
       assert.equal(borderCols(lines[i], () => 1, width)[1], mid, `1-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
       assert.equal(borderCols(lines[i], wide, width)[1], mid, `2-клеточный w=${width} r=${i}: ${JSON.stringify(lines[i])}`);
     }

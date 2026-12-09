@@ -468,7 +468,7 @@ test('средняя граница: в колонке leftWidth+2 и на 1-к�
     const mid = L.leftWidth + 2;
     const s = render({ state: st, envs, width, height: 20, ...base });
     const lines = s.split('\n');
-    const contentRows = 20 - 4;
+    const contentRows = frameCtx({ state: st, envs, root: '/root', width, height: 20, useColor: false }).contentRows;
     for (let i = 0; i < contentRows; i++) {
       const line = lines[2 + i];
       assert.equal(borderCols(line, () => 1, width)[1], mid, `1-клеточный w=${width} r=${i}: ${JSON.stringify(line)}`);
