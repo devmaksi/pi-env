@@ -7,28 +7,8 @@ import { initialState, freshExt, freshCreate, type AppState } from '../src/state
 import type { Catalog } from '../src/catalog.js';
 import { Environment } from '../src/environments.js';
 import { t } from '../src/i18n.js';
-// Симуляция терминала: колонка, в которой нарисован последний символ строки.
-// cells(ch) — сколько клеток занимает символ; CUP (\x1b[<row>;<col>H) — прыжок.
-function lastCol(line: string, cells: (ch: string) => number, width: number): number {
-  let col = 1;
-  let last = 0;
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(line.slice(i));
-      if (m) {
-        if (m[0].endsWith('H')) col = Number(m[0].slice(2, -1).split(';')[1] ?? 1);
-        i += m[0].length;
-        continue;
-      }
-    }
-    if (col > width) col = 1; // wrap
-    last = col;
-    col += cells(line[i]);
-    i++;
-  }
-  return last;
-}
+// Симуляция терминала (lastCol/borderCols/wide) — общий хелпер test/helpers-frame.ts.
+import { lastCol, borderCols, wide } from './helpers-frame.js';
 
 const envs: Environment[] = [
   { name: 'dev', path: '/root/dev', details: { hasSettings: true, model: 'p1/m1', tools: ['tool1.ts'], skills: ['sk-a'], packages: ['npm:pkg-a'], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } },
@@ -416,7 +396,6 @@ test('truncateVisible: обрезка по видимым символам', () 
 });
 
 test('рамка: правая граница в колонке width и на 1-клеточном, и на 2-клеточном терминале', () => {
-  const wide = (ch: string) => ['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋'].includes(ch) ? 2 : 1;
   const st = { ...initialState(extCatalog), tab: 'extensions' as const, selected: 0 };
   for (const width of [62, 80, 120]) {
     const s = render({ state: st, envs, width, height: 16, ...base });
@@ -428,7 +407,6 @@ test('рамка: правая граница в колонке width и на 1-
 });
 
 test('рамка узкого режима: правая граница в колонке width на обеих моделях', () => {
-  const wide = (ch: string) => ['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋'].includes(ch) ? 2 : 1;
   const st = { ...initialState(extCatalog), tab: 'extensions' as const };
   for (const width of [40, 50]) {
     const s = render({ state: st, envs, width, height: 10, ...base });
@@ -439,30 +417,7 @@ test('рамка узкого режима: правая граница в ко�
   }
 });
 
-/** Колонки всех box-drawing «│» в потоке строки (с учётом CUP). */
-function borderCols(line: string, cells: (ch: string) => number, width: number): number[] {
-  const cols: number[] = [];
-  let col = 1;
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(line.slice(i));
-      if (m) {
-        if (m[0].endsWith('H')) col = Number(m[0].slice(2, -1).split(';')[1] ?? 1);
-        i += m[0].length;
-        continue;
-      }
-    }
-    if (col > width) col = 1;
-    if (line[i] === '│') cols.push(col);
-    col += cells(line[i]);
-    i++;
-  }
-  return cols;
-}
-
 test('средняя граница: в колонке leftWidth+2 и на 1-клеточном, и на 2-клеточном терминале', () => {
-  const wide = (ch: string) => ['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋'].includes(ch) ? 2 : 1;
   const st = { ...initialState(extCatalog), tab: 'extensions' as const, selected: 0 };
   for (const width of [62, 80, 120]) {
     const L = computeLayout({ width, height: 20 });
@@ -589,7 +544,6 @@ test('wideCount: ⏳ считается широким символом', () => 
 });
 
 test('рамка со счётчиком секунд: граница цела на 1- и 2-клеточном терминале', () => {
-  const wide = (ch: string) => ['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋', '⏳'].includes(ch) ? 2 : 1;
   for (const width of [62, 100]) {
     const s = render({ state: busyInstalling(12), envs, width, height: 14, ...base });
     const lines = s.split('\n');

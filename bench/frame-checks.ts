@@ -11,6 +11,11 @@
 
 import assert from 'node:assert/strict';
 import { visibleWidth, charWidth } from '../src/render.js';
+// Симуляция терминала (lastCol) — общий хелпер тестов рендера; реэкспортируется,
+// чтобы у замера и тестов была ОДНА модель, а не копия, разошедшаяся молча.
+import { lastCol } from '../test/helpers-frame.js';
+
+export { lastCol };
 
 /** Счётчик записанного: байты и число репаков. */
 export interface Measured { repaints: number; bytes: number }
@@ -21,27 +26,6 @@ export interface Measured { repaints: number; bytes: number }
 // с реальными числами замера держит test/bench-checks.test.ts.
 export const CURSOR_SHARE_MAX = 0.5;        // сдвиг курсора: доля байт diff от full (сейчас ~0.3)
 export const PROGRESS_PER_REPAINT_MAX = 500; // прогресс каталога: байт/репок (сейчас ~325)
-
-/**
- * Финальная колонка строки при данной модели клеток: правая граница обязана приходить ровно
- * на колонку `width` — и в 1-клеточном, и в 2-клеточном терминале (AGENTS.md «Конвенции»:
- * резерв под широкие символы и граница через CUP). CUP (`\x1b[<строка>;<колонка>H`) переносит
- * курсор — именно там граница дорисована; модель повторяет `lastCol` тестов рендера.
- */
-export function lastCol(line: string, cells: (ch: string) => number, width: number): number {
-  let col = 1;
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(line.slice(i));
-      if (m) { if (m[0].endsWith('H')) col = Number(m[0].slice(2, -1).split(';')[1] ?? 1); i += m[0].length; continue; }
-    }
-    if (col > width) col = 1;
-    col += cells(line[i]);
-    i++;
-  }
-  return col - 1;
-}
 
 /** Инвариант кадра: ровно `height` строк фиксированной видимой ширины (обе модели клеток). */
 export function assertFrameInvariant(lines: string[], width: number, height: number): void {

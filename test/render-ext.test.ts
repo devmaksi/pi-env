@@ -7,23 +7,8 @@ import { sectionCtx } from './helpers-ctx.js';
 import { type Environment } from '../src/environments.js';
 import { type PkgItem } from '../src/catalog.js';
 import { t } from '../src/i18n.js';
-
-const WIDE = ['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋', '⏳'];
-const wide = (ch: string): number => (WIDE.includes(ch) ? 2 : 1);
-function lastCol(line: string, cells: (ch: string) => number, width: number): number {
-  let col = 1;
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(line.slice(i));
-      if (m) { if (m[0].endsWith('H')) col = Number(m[0].slice(2, -1).split(';')[1] ?? 1); i += m[0].length; continue; }
-    }
-    if (col > width) col = 1;
-    col += cells(line[i]);
-    i++;
-  }
-  return col - 1;
-}
+// Симуляция терминала (lastCol/wide) — общий хелпер test/helpers-frame.ts.
+import { lastCol, wide } from './helpers-frame.js';
 
 const det = (over: Partial<Environment['details']> = {}): Environment['details'] => ({
   hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [],

@@ -8,28 +8,8 @@ import type { McpServer } from '../src/mcp.js';
 import { t } from '../src/i18n.js';
 import { renderMcpTab } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
-
-// Колонка, где нарисован последний символ строки (все символы по 1 клетке).
-function lastCol(line: string, cells: (ch: string) => number, width: number): number {
-  let col = 1;
-  let last = 0;
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(line.slice(i));
-      if (m) {
-        if (m[0].endsWith('H')) col = Number(m[0].slice(2, -1).split(';')[1] ?? 1);
-        i += m[0].length;
-        continue;
-      }
-    }
-    if (col > width) col = 1;
-    last = col;
-    col += cells(line[i]);
-    i++;
-  }
-  return last;
-}
+// Симуляция терминала (lastCol) — общий хелпер test/helpers-frame.ts.
+import { lastCol } from './helpers-frame.js';
 
 // Инвариант кадра: в конце каждой строки SGR-состояние чистое.
 function assertBalancedRowEnds(frame: string): void {

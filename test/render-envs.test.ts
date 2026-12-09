@@ -5,46 +5,9 @@ import { computeLayout } from '../src/layout.js';
 import { initialState } from '../src/state.js';
 import { type Environment } from '../src/environments.js';
 import { t } from '../src/i18n.js';
-
-// Симуляция терминала из test/render.test.ts: где на кадре стоит последний символ
+// Симуляция терминала из test/helpers-frame.ts: где на кадре стоит последний символ
 // и все box-drawing «│», с учётом CUP (\x1b[<row>;<col>H).
-const WIDE = ['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋'];
-const wide = (ch: string): number => (WIDE.includes(ch) ? 2 : 1);
-
-function walk(line: string, cells: (ch: string) => number, width: number, onChar: (ch: string, col: number) => void): void {
-  let col = 1;
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '\x1b') {
-      const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(line.slice(i));
-      if (m) {
-        if (m[0].endsWith('H')) col = Number(m[0].slice(2, -1).split(';')[1] ?? 1);
-        i += m[0].length;
-        continue;
-      }
-    }
-    if (col > width) col = 1;
-    onChar(line[i], col);
-    col += cells(line[i]);
-    i++;
-  }
-}
-
-function lastCol(line: string, cells: (ch: string) => number, width: number): number {
-  let last = 0;
-  walk(line, cells, width, (_ch, col) => {
-    last = col;
-  });
-  return last;
-}
-
-function borderCols(line: string, cells: (ch: string) => number, width: number): number[] {
-  const cols: number[] = [];
-  walk(line, cells, width, (ch, col) => {
-    if (ch === '│') cols.push(col);
-  });
-  return cols;
-}
+import { lastCol, borderCols, wide } from './helpers-frame.js';
 
 const details = (over: Partial<Environment['details']> = {}): Environment['details'] => ({
   hasSettings: true,
