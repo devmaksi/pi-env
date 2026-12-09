@@ -179,6 +179,37 @@ test('сквозной: «R» чинит висячую ссылку реест�
   assert.ok(!frames2.includes(t('ru', 'ext.store.gaps', { n: 1 })), frames2.slice(-2500));
 });
 
+// Петля ссылок реестра (ELOOP: settings.json -> loop-b -> settings.json) — тот же класс
+// dangling, что и висячая ссылка на отсутствующую цель: запись по петле невозможна, но у
+// ссылки нет содержимого, поэтому `R` снимает петлю и создаёт обычный файл — рапорт
+// «восстановлен» здесь правда.
+test('сквозной: «R» чинит петлю ссылок реестра — файл восстановлен и status.registry-restored', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ packages: ['npm:e2e-loop-pkg'] }));
+  const store = join(rt, '.store');
+  mkdirSync(join(store, 'npm', 'node_modules', 'e2e-loop-pkg'), { recursive: true });
+  writeFileSync(join(store, 'npm', 'node_modules', 'e2e-loop-pkg', 'package.json'),
+    JSON.stringify({ name: 'e2e-loop-pkg', version: '1.0.0' }));
+  writeFileSync(join(store, 'npm', 'package.json'), JSON.stringify({ dependencies: { 'e2e-loop-pkg': '1.0.0' } }));
+  mkdirSync(join(store, 'git'), { recursive: true });
+  symlinkSync(join(store, 'npm'), join(rt, 'e0', 'npm'), 'dir');
+  symlinkSync(join(store, 'git'), join(rt, 'e0', 'git'), 'dir');
+  // петля: settings.json -> loop-b -> settings.json
+  symlinkSync('loop-b', join(store, 'settings.json'), 'file');
+  symlinkSync('settings.json', join(store, 'loop-b'), 'file');
+  const { painted } = await driveAt(rt, ['down', 'r', 'ctrlc'], agent);
+  const reg = join(store, 'settings.json');
+  const frames = painted.join('\n');
+  assert.equal(lstatSync(reg).isSymbolicLink(), false, frames.slice(-1500));
+  const value = JSON.parse(readFileSync(reg, 'utf8')) as { packages?: string[] };
+  // объявление связанного e0 донесено в восстановленный реестр
+  assert.deepEqual(value.packages, ['npm:e2e-loop-pkg'], frames.slice(-1500));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'status.registry-restored'))), frames.slice(-2500));
+});
+
 // `R` на здоровом реестре молчит: файл не тронут и рапорта «восстановлен» нет —
 // repairStoreRegistry no-op для всего, кроме висячей ссылки.
 test('сквозной: «R» на здоровом реестре файл не трогает и молчит', async () => {

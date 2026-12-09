@@ -1297,6 +1297,44 @@ test('storeRegistryDanglingLink: true только для симлинка на 
   assert.equal(storeRegistryDanglingLink(store), true, 'симлинк на отсутствующую цель');
 });
 
+// Петля ссылок (ELOOP) — тот же класс dangling, что и висячая ссылка на отсутствующую цель:
+// stat по цепи падает, но это НЕ отказ в доступе и НЕ «цели нет» в ENOENT-смысле. Запись по
+// петле невозможна (writeFileSync через петлю тоже даёт ELOOP — эмпирика), поэтому установка
+// ничего не создаст (installRepairs false), а чинит состояние только R: у ссылки нет
+// содержимого, снятие петли ничего не теряет.
+test('storeRegistryDanglingLink/storeRegistryBrokenInfo: петля ссылок — dangling, installRepairs false', () => {
+  const store = tmpDir();
+  // a -> a (самоссылка)
+  symlinkSync('settings.json', storeSettingsFile(store), 'file');
+  assert.equal(storeRegistryFileState(store), 'broken', 'петля: stat падает, lstat видит ссылку — не absent и не present');
+  assert.equal(storeRegistryDanglingLink(store), true, 'петля лечится снятием');
+  let info = storeRegistryBrokenInfo(store);
+  assert.equal(info.dangling, true, 'R чинит петлю');
+  assert.equal(info.unreadable, false, 'ELOOP — не отказ в доступе');
+  assert.equal(info.installRepairs, false, 'запись по петле невозможна — установка ничего не создаст');
+  // a -> b -> a (двухузловая петля): цепочка не замыкается на самом файле
+  unlinkSync(storeSettingsFile(store));
+  symlinkSync('loop-b', storeSettingsFile(store), 'file');
+  symlinkSync('settings.json', join(store, 'loop-b'), 'file');
+  assert.equal(storeRegistryFileState(store), 'broken');
+  assert.equal(storeRegistryDanglingLink(store), true);
+  info = storeRegistryBrokenInfo(store);
+  assert.equal(info.dangling, true);
+  assert.equal(info.unreadable, false);
+  assert.equal(info.installRepairs, false);
+});
+
+test('repairStoreRegistry: петля ссылок — ссылка снята, обычный файл с объявлениями из sources', () => {
+  const store = tmpDir();
+  symlinkSync('loop-b', storeSettingsFile(store), 'file');
+  symlinkSync('settings.json', join(store, 'loop-b'), 'file');
+  const r = repairStoreRegistry(store, ['npm:pi-zentui', 'npm:pi-zentui@2.0.0'], 'ru');
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
+  assert.equal(lstatSync(storeSettingsFile(store)).isSymbolicLink(), false, 'петля снята');
+  const value = JSON.parse(readFileSync(storeSettingsFile(store), 'utf8')) as { packages?: string[] };
+  assert.deepEqual(value.packages, ['npm:pi-zentui']);
+});
+
 // Отказ в доступе — не доказательство отсутствия: файл без прав, симлинк на нечитаемую цель
 // и недоступный путь хранилища автопочинке не подлежат. Под root права не работают —
 // такой прогон там не выполняется.

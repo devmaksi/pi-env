@@ -644,7 +644,10 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * ссылке pi пишет реестр, только когда каталог цели на месте; если каталога цели нет, он
  * завершается кодом 0 с «Installed» и не создаёт ни реестра, ни файлов пакета (проверено и на
  * отсутствующем каталоге, и на обычном файле на месте каталога цели: код 0, «Installed», ноль файлов).
- * Каталог вместо файла установкой не лечится вовсе.
+ * Каталог вместо файла установкой не лечится вовсе. Петля ссылок (ELOOP) — отдельный случай:
+ * запись по пути с петлёй невозможна вовсе (writeFileSync через петлю тоже даёт ELOOP), поэтому
+ * `installRepairs` false; состояние чинит `R` (`dangling`: у ссылки нет содержимого, снятие
+ * ничего не теряет).
  *
  * Показывается первый шаг цепочки ссылок (`readlink`), а существование цели проверяется `stat`
  * со прохождением всей цепочки. `{ throwIfNoEntry: false }` гасит и ENOENT, и ENOTDIR, поэтому
@@ -666,7 +669,8 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * и обещание установки там было бы неправдой.
  *
  * `dangling` — состояние чинит клавиша `R` на вкладке «Окружения» (`storeRegistryDanglingLink` →
- * `repairStoreRegistry`): висячая ссылка с доказанно отсутствующей целью. Это НЕ вывод из двух
+ * `repairStoreRegistry`): висячая ссылка с доказанно отсутствующей целью и петля ссылок (ELOOP —
+ * запись по петле невозможна, лечит её только снятие). Это НЕ вывод из двух
  * других полей: broken && !unreadable && target !== null && !installRepairs объединяет висячую
  * ссылку без записываемого родителя (чинится `R`) и ссылку на каталог-цель (не чинится — замена
  * каталога файлом уничтожила бы данные), поэтому подсказка обязана опираться на этот факт,
@@ -740,11 +744,17 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   // отсутствует (висячая ссылка), и «нет в реестре» правда; каталог-цель — путь не файл,
   // реестра как читаемого файла нет, утверждение тоже правда
   let unreadable = false;
+  // Петля ссылок (ELOOP) — НЕ отказ в доступе: stat по цепи падает, но это не права. Запись по
+  // такому пути тоже невозможна (writeFileSync через петлю даёт ELOOP), поэтому installRepairs
+  // не имеет права обещать установку — состояние чинит `R` (`dangling`): у ссылки нет
+  // содержимого, снятие ничего не теряет.
+  let loop = false;
   if (st === undefined) {
     try {
       statSync(target);
     } catch (err) {
-      unreadable = isNoAccess(err);
+      if ((err as NodeJS.ErrnoException).code === 'ELOOP') loop = true;
+      else unreadable = isNoAccess(err);
     }
   } else if (st.isFile()) {
     try {
@@ -757,8 +767,9 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   // пути невозможна (traversal закрыт: pi install сквозь него не напишет), и обещание установки
   // там было бы неправдой. Запись в сам каталог цели обязательна (canWriteDir): существование
   // каталога записи не доказывает — 0555-родитель цели проходил бы guard и получал обещание
-  // установки там, где pi ничего не создаст (эмпирика pi 1.7.0)
-  return { target, installRepairs: st === undefined && isDirectory(dirname(target)) && canWriteDir(dirname(target)) && !unreadable, unreadable, dangling: storeRegistryDanglingLink(storeDir) };
+  // установки там, где pi ничего не создаст (эмпирика pi 1.7.0). Петля ссылок (ELOOP) — тот же
+  // класс: запись по петле невозможна, installRepairs false
+  return { target, installRepairs: st === undefined && !loop && isDirectory(dirname(target)) && canWriteDir(dirname(target)) && !unreadable, unreadable, dangling: storeRegistryDanglingLink(storeDir) };
 }
 
 /**
