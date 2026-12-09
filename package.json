@@ -44,6 +44,7 @@
   "scripts": {
     "build": "tsc && chmod +x dist/index.js && rm -rf dist/locales && cp -r src/locales dist/locales",
     "test": "tsx --test test/*.test.ts",
+    "test:ci": "LANG=C.UTF-8 LC_ALL= LANGUAGE= tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.test.json",
     "bench": "tsx bench/paint-bench.ts",
     "mutate": "node scripts/mutate.mjs",

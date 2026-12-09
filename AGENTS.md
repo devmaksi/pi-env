@@ -616,6 +616,10 @@
 - `npm run build` — компиляция `src/` → `dist/` и `chmod +x dist/index.js` (bin-файл; без него
   `pi-env`, установленный `npm link` на это дерево, перестаёт запускаться)
 - `npm test` — `tsx --test test/*.test.ts`
+- `npm run test:ci` — те же тесты с зафиксированной CI-локалью
+  (`LANG=C.UTF-8 LC_ALL= LANGUAGE= tsx --test test/*.test.ts`): `defaultLang` выводится из
+  LANG/LC_ALL/LANGUAGE, и без фиксации прогон локальной машины не воспроизводит раннер CI;
+  использовать перед тегом и для локального воспроизведения CI
 - `npm run typecheck` — `tsc -p tsconfig.test.json`: единая проверка `src/`, `test/` и `bench/` разом
   (сборочный гейт `tsconfig.json` видит только `src/`; `lib: ES2024` нужен `isWellFormed` в фикстурах)
 - `npm run bench` — проверка кадра (`bench/paint-bench.ts`: полный кадр против построчного диффа;
@@ -1912,7 +1916,7 @@
   литералом. Урок CI на 0.2.4 и повтор на 0.2.6 (`test/app-cancel.test.ts`: «Прервано: docs»
   и «⏳ 0 с» литералами): у GitHub-раннера `LANG=C.UTF-8` → `defaultLang` = «en», русская
   строка в кадре не находится — тесты зелёны локально (`LANG=ru_RU.UTF-8`) и красные в CI.
-  Проверка перед тегом: `LANG=C.UTF-8 LC_ALL= LANGUAGE= npm test`.
+  Проверка перед тегом: `npm run test:ci` (скрипт уже несёт `LANG=C.UTF-8 LC_ALL= LANGUAGE=`).
 - Тесты не зависят от прав пользователя: сбой файловой операции, смоделированный
   `chmod 0o000`, под root не работает (root прав не слушает). `test/create.test.ts`
   (`cloneEnvironment`: сбой копирования) под root ломает копию битым симлинком — `statSync`
