@@ -432,10 +432,11 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   async function doRemoveOrphans(sources: string[]): Promise<void> {
     const lang = state.language;
     // Файл, который pi не разберёт (trailing commas, битый JSON): терпимый парсер видит
-    // объявления, а pi считает файл пустым — `pi remove` отвечает «No matching package found»,
-    // код 0, и очередь рапортовала бы ложный успех (тот же класс, что guard докачки
-    // нечитаемого реестра). Команды не запускаем, причину говорим: осиротевшие остаются
-    // видимыми (`⚠`, строка с новым N), повтор операции идемпотентен после починки файла.
+    // объявления, а pi считает файл пустым — `pi remove` отвечает «No matching package found»
+    // и выходит кодом 1 (честный провал, но в статус очереди попал бы stack из stderr pi).
+    // Команды не запускаем, причину говорим: осиротевшие остаются видимыми (`⚠`, строка
+    // с новым N), повтор операции идемпотентен после починки файла (тот же класс, что guard
+    // докачки нечитаемого реестра).
     if (storeRegistryUnparsable(storeDir)) {
       statusMsg = t(lang, 'status.orphans-partial', { done: 0, n: sources.length }) + ': ' + t(lang, 'err.store-registry-unparsable');
       state = reducer(state, { type: 'remove-result', ok: false, message: statusMsg }, rctx());
@@ -528,9 +529,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
       return;
     }
     // Файл, который pi не разберёт (trailing commas, битый JSON — терпимый парсер видит
-    // объявления, а pi считает файл пустым): pi remove/install выходит кодом 0 («No matching
-    // package»/«Installed») и ничего не пишет (эмпирика pi 1.8.0) — тот же ложный рапорт,
-    // что и у нечитаемого реестра. Объявления не переписываем: конфликт остаётся видимым
+    // объявления, а pi считает файл пустым): `pi install` выходит кодом 0 «Installed» и
+    // ничего не пишет (ложный успех, эмпирика pi 1.8.0), `pi remove` — код 1 «No matching
+    // package» (честный провал, но в статус попал бы stack из stderr pi). Команды не
+    // запускаем, причину говорим. Объявления не переписываем: конфликт остаётся видимым
     // (⚠ и вход S на месте), после починки файла операция повторяема.
     if (storeRegistryUnparsable(storeDir)) {
       finish(false, failText(t(lang, 'err.store-registry-unparsable')));

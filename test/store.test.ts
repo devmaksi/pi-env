@@ -556,9 +556,11 @@ test('storeRegistryUnreadable: true только при нечитаемости
 // JSON.parse его не берёт (trailing commas, битый JSON) либо результат — примитив. Терпимый
 // парсер pi-env такой файл РАЗБИРАЕТ, и `storeRegistrySources` отдаёт объявления: операции,
 // доверяющие списку, слепы к расхождению. Эмпирика pi 1.8.0: pi install на таком файле выходит
-// кодом 0 с «Installed» и НЕ перезаписывает его, pi remove — «No matching package found", тоже
-// код 0: без guard'а операция рапортовала бы успех, оставив хранилище неприведённым.
-// Границы (тоже эмпирика pi 1.8.0): пустой/пробельный файл и массив pi ПИШЕТ штатно — не guard;
+// кодом 0 с «Installed» и НЕ перезаписывает его (ложный успех), pi remove/update — exit 1
+// «No matching package found» (падают честно, но guard даёт чистую причину вместо stack'а pi).
+// Границы (тоже эмпирика pi 1.8.0): по-настоящему пустой файл (короткое замыкание `!content`)
+// и массив pi ПИШЕТ штатно — не guard; файл из пробелов — ТОТЖЕ класс (JSON.parse падает,
+// save() пропускает запись); BOM перед валидным JSON pi снимает (stripBom) и пишет — не guard;
 // не `present` (absent/broken) — не класс разбора (права покрывает storeRegistryUnreadable).
 test('storeRegistryUnparsable: true для trailing commas и битого JSON — pi файл не перезаписывает', () => {
   const store = tmpDir();
@@ -581,16 +583,26 @@ test('storeRegistryUnparsable: примитивы (null, число, строк�
   }
 });
 
-test('storeRegistryUnparsable: разборчивое и записываемое pi — false (объект, массив, пустой, пробелы)', () => {
+test('storeRegistryUnparsable: разборчивое и записываемое pi — false (объект, массив, пустой, BOM+объект)', () => {
   const store = tmpDir();
   writeFileSync(storeSettingsFile(store), JSON.stringify({ packages: ['npm:pi-zentui'] }));
   assert.equal(storeRegistryUnparsable(store), false, 'читаемый объект — guard не нужен');
   writeFileSync(storeSettingsFile(store), '[]');
   assert.equal(storeRegistryUnparsable(store), false, 'массив: pi нормализует в объект и пишет (эмпирика 1.8.0)');
   writeFileSync(storeSettingsFile(store), '');
-  assert.equal(storeRegistryUnparsable(store), false, 'пустой файл: pi трактует как пустые настройки и пишет');
-  writeFileSync(storeSettingsFile(store), '   \n');
-  assert.equal(storeRegistryUnparsable(store), false, 'только пробелы — тот же случай, что пустой');
+  assert.equal(storeRegistryUnparsable(store), false, 'пустой файл: короткое замыкание !content, pi пишет');
+  writeFileSync(storeSettingsFile(store), '\uFEFF' + JSON.stringify({ packages: ['npm:pi-zentui'] }));
+  assert.equal(storeRegistryUnparsable(store), false, 'BOM перед валидным JSON: pi разбирает stripBom(content) и пишет');
+});
+
+test('storeRegistryUnparsable: пробельный файл — true (pi не пишет: JSON.parse падает, save() skip)', () => {
+  const store = tmpDir();
+  for (const content of ['   \n', '\n', '\t ']) {
+    writeFileSync(storeSettingsFile(store), content);
+    assert.equal(storeRegistryUnparsable(store), true, `содержимое ${JSON.stringify(content)}: pi не перезапишет (эмпирика 1.8.0)`);
+  }
+  writeFileSync(storeSettingsFile(store), '\uFEFF');
+  assert.equal(storeRegistryUnparsable(store), true, 'один BOM: pi парсит пустую строку после stripBom и падает');
 });
 
 test('storeRegistryUnparsable: не present — false (не класс разбора; права — дело storeRegistryUnreadable)', {

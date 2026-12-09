@@ -759,15 +759,19 @@ export function storeRegistryUnreadable(storeDir: string): boolean {
  * РАЗБИРАЕТ, и `storeRegistrySources` отдаёт из него объявления: слои операций слепы к
  * расхождению — пустой (или полный) список не доказывает, что pi запишет реестр.
  * Эмпирика pi 1.8.0: `pi install` на таком settings.json выходит кодом 0 с «Installed», но
- * файл НЕ перезаписан (объявление не записано; в stderr — Warning и stack JSON.parse),
- * `pi remove` — «No matching package found», тоже код 0: операция рапортовала бы успех,
- * оставив хранилище неприведённым. Поэтому перед pi-командами в хранилище спрашивают этот
- * предикат наряду с `storeRegistryUnreadable`: при `true` команды не запускают — говорят
- * причину (текст — про содержимое файла, а не про доступ).
+ * файл НЕ перезаписан (объявление не записано; в stderr — Warning и stack JSON.parse) — ложный
+ * успех; `pi remove`/`pi update` — exit 1 с «No matching package found» (падают честно, но в
+ * статус очереди/операции попал бы stack из stderr pi). Поэтому перед pi-командами в хранилище
+ * спрашивают этот предикат наряду с `storeRegistryUnreadable`: при `true` команды не запускают —
+ * говорят причину (текст — про содержимое файла, а не про доступ): для install это предотвращает
+ * ложный успех, для remove/чистки — чистую причину вместо stack'а pi.
  *
- * Границы (тоже эмпирика pi 1.8.0, НЕ этот класс):
- * - пустой или состоящий из пробелов файл — pi трактует его как пустые настройки и ПИШЕТ
- *   в него штатно (даже с Warning «Unexpected end of JSON input»), поэтому `false`;
+ * Границы (тоже эмпирика pi 1.8.0 — сим-прогон на SettingsManager из его dist):
+ * - по-настоящему пустой файл — `loadFromStorage` коротко замыкается на `!content` без ошибки
+ *   и `save()` пишет, поэтому `false`;
+ * - файл из пробелов — ТОТЖЕ класс guard'а: замыкание `!content` только на `''`, пробелы идут
+ *   через `JSON.parse` → ошибка → `save()` пропускает запись, поэтому `true`;
+ * - BOM перед валидным JSON — pi разбирает `stripBom(content)` и пишет, поэтому `false`;
  * - массив — pi нормализует его в объект и пишет, поэтому `false`;
  * - не `present` (отсутствие, висячая ссылка, каталог, отсутствие прав) — не класс разбора:
  *   отсутствие pi создаёт сам, права покрывает `storeRegistryUnreadable`, а висячая ссылка
@@ -785,10 +789,15 @@ export function storeRegistryUnparsable(storeDir: string): boolean {
     // не доказана — страхуемся guard'ом (тот же принцип, что у `isNoAccess`: сбой fs ≠ «разбирается»)
     return true;
   }
-  if (content.trim() === '') return false; // pi пишет в пустой файл как в пустые настройки
+  // pi'н loadFromStorage: `if (!content) return {}` — короткое замыкание только на по-настоящему
+  // пустом файле (ошибки нет, save() пишет); пробельный файл идёт через JSON.parse и падает,
+  // save() пропускает запись — пробелы уже класс guard'а (эмпирика pi 1.8.0)
+  if (content === '') return false;
+  // pi парсит stripBom(content) (dist pi 1.8.0, utils/text.js): BOM перед валидным JSON — не ошибка
+  const text = content.startsWith('\uFEFF') ? content.slice(1) : content;
   let value: unknown;
   try {
-    value = JSON.parse(content);
+    value = JSON.parse(text);
   } catch {
     return true; // trailing commas, битый JSON: pi предупреждает и файл не перезаписывает
   }
