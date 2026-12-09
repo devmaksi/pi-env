@@ -16,6 +16,7 @@ import os
 import pty
 import select
 import signal
+import shutil
 import struct
 import subprocess
 import termios
@@ -457,6 +458,20 @@ def write_cast(
             text = text.replace(ALT_SCREEN_ON, ALT_SCREEN_REPLACEMENT).replace(ALT_SCREEN_OFF, "")
         lines.append(json.dumps([round(at, 6), "o", text], ensure_ascii=False))
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def agg_ready(agg: Path, font_dir: Path) -> bool:
+    """Готов ли стенд рендера GIF: исполняемый agg, identify и каталог шрифтов.
+
+    Гард `RenderAggTest` в `demo.test_ptycast`: тест гоняется только при всех
+    трёх зависимостях, иначе пропускается вместо ложного падения — обрубленное
+    скачивание (0-байтовый или неисполняемый бинарник), отсутствие
+    ImageMagick (`identify`) и отсутствие каталога Nerd Fonts — состояние
+    окружения, а не изменения в коде.
+    """
+    return (agg.is_file() and os.access(agg, os.X_OK)
+            and shutil.which("identify") is not None
+            and font_dir.is_dir())
 
 
 def ensure_agg(dest: Path) -> Path:

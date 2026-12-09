@@ -9,7 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from demo.ptycast import TAIL_LIMIT, Step, record, record_ctrlc, record_hangup, render_agg, write_cast
+from demo.ptycast import (TAIL_LIMIT, Step, agg_ready, record, record_ctrlc,
+                          record_hangup, render_agg, write_cast)
 
 SHELL_ENV = {
     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -104,10 +105,12 @@ class MarkerWaitTest(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    AGG.is_file(),
-    "demo/bin/agg отсутствует: бинарник скачивается по требованию "
-    "(demo.ptycast.ensure_agg, делает это `python3 -m demo.capture`), "
-    "в git не попадает — свежий клон пропускает тест вместо FileNotFoundError",
+    agg_ready(AGG, FONT_DIR),
+    "стенд рендера GIF не готов (пропуск вместо ложного падения): нужны "
+    "исполняемый demo/bin/agg (скачивается по требованию через "
+    "demo.ptycast.ensure_agg — делает это `python3 -m demo.capture` / "
+    "`npm run demo`, в git не попадает), identify из ImageMagick в PATH "
+    "и каталог шрифтов Nerd Fonts",
 )
 class RenderAggTest(unittest.TestCase):
     def test_render_agg_writes_a_non_empty_gif_with_the_real_binary(self):
@@ -124,6 +127,47 @@ class RenderAggTest(unittest.TestCase):
             frames = subprocess.run(["identify", "-format", "%p", str(gif)],
                                     capture_output=True, text=True, check=True).stdout.strip()
             self.assertGreaterEqual(int(frames), 1)
+
+class AggReadyTest(unittest.TestCase):
+    """Предикат готовности гарда рендера: каждое отсутствующее условие — пропуск."""
+
+    def test_each_missing_dependency_disables_the_render_guard(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            fonts = tmp / "fonts"
+            fonts.mkdir()
+            agg = tmp / "agg"
+
+            # agg нет вовсе
+            self.assertFalse(agg_ready(agg, fonts))
+
+            # обрубленное скачивание: 0 байт
+            agg.write_bytes(b"")
+            self.assertFalse(agg_ready(agg, fonts))
+
+            # файл есть, но не исполняемый
+            agg.write_bytes(b"#!/bin/sh\nexit 0\n")
+            self.assertFalse(agg_ready(agg, fonts))
+
+            # исполняемый agg, но identify не в PATH
+            agg.chmod(0o755)
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            old_path = os.environ["PATH"]
+            os.environ["PATH"] = str(bindir)
+            try:
+                self.assertFalse(agg_ready(agg, fonts))
+                # identify появился — стенд готов
+                identify = bindir / "identify"
+                identify.write_text("#!/bin/sh\nexit 0\n")
+                identify.chmod(0o755)
+                self.assertTrue(agg_ready(agg, fonts))
+            finally:
+                os.environ["PATH"] = old_path
+
+            # каталог шрифтов отсутствует
+            self.assertFalse(agg_ready(agg, tmp / "no-such-fonts"))
+
 
 class MarkerTimeoutTest(unittest.TestCase):
     def test_timeout_carries_the_recorded_chunks(self):
