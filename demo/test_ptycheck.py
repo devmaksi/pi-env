@@ -4,9 +4,11 @@
 участвует. Здесь проверяется сам аппарат проверок: он обязан падать на битом кадре,
 видеть разницу «хранилище включено / выключено» в дереве песочницы, не расходиться со
 словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса), не выходить
-зелёным при списке проверок ниже порога `MIN_CHECKS` (порог непустоты прогона) и не быть
-вакуумной позитивной проверке привязки клавиш (`caret_checks`: каждый маркер ловит свою
-мутацию — снятая привязка Home/End/Delete и Delete==Backspace).
+зелёным при списке проверок ниже порога `MIN_CHECKS` (порог непустоты прогона), не быть
+вакуумным passing-тесту группы проверок (каждая группа хуков держит свой счётчик
+`*_CHECKS`: хук, ставший no-op, роняет свой тест, а не проходит с пустым списком) и не
+быть вакуумной позитивной проверке привязки клавиш (`caret_checks`: каждый маркер ловит
+свою мутацию — снятая привязка Home/End/Delete и Delete==Backspace).
 """
 
 import contextlib
@@ -31,6 +33,19 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
 
 COLS, ROWS = 100, 32
 RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
+
+# Ожидаемое число проверок каждой группы — не-вакуумность passing-тестов: хук, ставший
+# no-op (или потерявший цикл/проверку при рефакторинге), обязан ронять свой тест, а не
+# проходить вакуумно с пустым списком. Сводный порог `MIN_CHECKS` ловит только полный
+# обвал аппарата: потеря одной группы (например, `store_off_checks`) оставляет список
+# выше порога и не валит ни прогон, ни тесты. Числа сверены с `demo/ptycheck.py`;
+# правка хука обязана быть правкой и соответствующего счётчика.
+STREAM_CHECKS = 11  # stream_checks: 9 фиксированных + 2 иглы test_good_stream_passes
+TAB_CHECKS = 2      # tab_checks: порядок первой встречи вкладок + замыкание цикла
+CSI_CHECKS = 1      # csi_checks: одна отрицательная проверка мусора в имени
+CARET_CHECKS = 3    # caret_checks: Home, End, Delete
+LINKED_CHECKS = 30  # store_linked_checks: 7 корней × 3 связи + состав + модели + корзина + снимки + реестр
+OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых + деревья пакетов + models.json + артефакты
 
 
 def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: int = 1,
@@ -102,6 +117,7 @@ class StreamChecksTest(unittest.TestCase):
         checks: list[tuple[bool, str]] = []
         stream_checks(checks, fake_stream(), COLS, ROWS, (M_STORE_CONFIRM, M_STORE_ON))
         self.assertEqual(failures(checks), [])
+        self.assertGreaterEqual(len(checks), STREAM_CHECKS)
 
     def test_cup_outside_frame_fails(self):
         checks: list[tuple[bool, str]] = []
@@ -143,6 +159,7 @@ class TabChecksTest(unittest.TestCase):
         checks: list[tuple[bool, str]] = []
         tab_checks(checks, " ".join([M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_LIST]))
         self.assertEqual(failures(checks), [])
+        self.assertGreaterEqual(len(checks), TAB_CHECKS)
 
     def test_reordered_tabs_fail(self):
         checks: list[tuple[bool, str]] = []
@@ -162,6 +179,7 @@ class CsiChecksTest(unittest.TestCase):
         checks: list[tuple[bool, str]] = []
         csi_checks(checks, f"{M_CLONE} │ {M_CLONE_NAME} │")
         self.assertEqual(failures(checks), [])
+        self.assertGreaterEqual(len(checks), CSI_CHECKS)
 
     def test_junk_after_name_fails(self):
         # неразобранная CSI: `Delete` → `~`, `Shift+Right` → `;5C`, `PageUp` → `~`
@@ -222,6 +240,7 @@ class CaretChecksTest(unittest.TestCase):
         checks: list[tuple[bool, str]] = []
         caret_checks(checks, "│".join(caret_frames()))
         self.assertEqual(failures(checks), [])
+        self.assertGreaterEqual(len(checks), CARET_CHECKS)
 
     def test_home_binding_missing_fails(self):
         # без кадров «▌e0-copy» и «X▌e0-copy» (мутация: Home не двигает каретку,
@@ -333,6 +352,7 @@ class StoreChecksTest(unittest.TestCase):
             checks: list[tuple[bool, str]] = []
             store_linked_checks(checks, fx)
             self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), LINKED_CHECKS)
 
     def test_off_checks_are_not_vacuous_on_linked_state(self):
         with tempfile.TemporaryDirectory() as d:
@@ -350,6 +370,7 @@ class StoreChecksTest(unittest.TestCase):
             checks: list[tuple[bool, str]] = []
             store_off_checks(checks, fx)
             self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), OFF_CHECKS)
 
 
 class MarkerLocaleTest(unittest.TestCase):
