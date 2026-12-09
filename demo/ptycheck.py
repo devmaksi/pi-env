@@ -39,6 +39,12 @@
 * `R` на строке окружения чинит оборванные связи: между фазами симлинки `models.json` и
   всех семи корней становятся висячими, клавиша обязана восстановить их и сказать об этом
   (фаза `repair`, `repair_checks`);
+* `R` на строке окружения чинит и висячую ссылку реестра: `<store>/settings.json` —
+  висячая симлинк-ссылка при связном хранилище (зависимость «on»), клавиша обязана снять
+  её, донести объявления связанных агентов и сказать об этом статусом
+  «Реестр хранилища восстановлен», а кадр вкладки «Расширения» после TAB — без
+  «не читается» и со строкой пакета из объявления (фаза `registry-repair`,
+  `registry_repair_checks`);
 * `R` на строке окружения при chmod 000 на КАТАЛОГЕ хранилища говорит правду: связи целы,
   нечитаем лишь путь хранилища — рапорт «связь восстановлена» был бы ложным успехом,
   фаза ждёт статус «Хранилище не читается…» и проверяет, что `R` не тронул симлинки
@@ -211,6 +217,18 @@ M_CORRUPT_REASON = "settings.json не читается:"
 # Фаза `repair`: статус починки связей (начало status.store-repaired — полный текст с
 # «(модели, пакеты и артефакты)» в футер влезает, но префикс не зависит от его длины).
 M_STORE_REPAIRED = "Связь с хранилищем восстановлена"
+# Фаза `registry-repair` (карточка «PTY-фаза: R чинит висячую ссылку реестра»): статус
+# status.registry-restored — R починил ТОЛЬКО реестр: связи целы (setup фазы вешает
+# висячую ссылку только на реестр), и рапорт «связь восстановлена» был бы неправдой
+# (конвенция «рапортим только починенное», `src/run.ts`). Полный текст в футер влезает,
+# маркер — префикс (конвенция M_STORE_REPAIRED).
+M_REGISTRY_RESTORED = "Реестр хранилища восстановлен"  # status.registry-restored
+# Кадр вкладки «Расширения» после починки: строка пакета из объявления окружения — имя
+# + два пробела + счётчик использования (`extList` склеивает их «  », композиция
+# раскладки, как у «>   tool11» фазы «pgform»). Счётчик «1 окр.» детерминирован: пакет
+# объявлен ровно одним агентом (e0); TAB сбрасывает курсор на 0, поэтому первой строкой
+# (и выделенной) стоит main-pkg — из объявления основного агента.
+M_PKG_ROW = "demo-pkg  1 окр."
 # Фаза `store-unreadable` (карточка «PTY-фаза «хранилище без прав»»): chmod 000 на КАТАЛОГЕ
 # <store> — путь не читается (EACCES при обходе), связи целы (`unreadable` в `linkStateTo`):
 # `R` обязан сказать status.store-unreadable, рапорт починки (M_STORE_REPAIRED) — ложный
@@ -775,6 +793,36 @@ def gap_setup(fx: dict[str, Path]) -> None:
     truncate_pi_log(fx)
 
 
+def registry_repair_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой `registry-repair`: связанное хранилище + висячая ссылка реестра.
+
+    Корень — фикстурный: фаза зависит от «on» (окружение и основной агент связаны с
+    общими корнями), а связи ЦЕЛЫ — setup вешает висячую ссылку только на реестр, поэтому
+    единственная починка `R` — `repairStoreRegistry`, а рапорт «связь восстановлена»
+    был бы неправдой. Объявления — фикстурные: фазы conflict/gap перед этой перезаписывают
+    их, а доноска реестра (`mergeStoreRegistry` — те же источники, что при первом
+    включению) обязана дать детерминированный результат. Реестр — висячая симлинк-ссылка
+    с доказанно отсутствующей целью (ENOENT): единственное состояние `broken`, которое
+    чинит `R` (`storeRegistryDanglingLink`). Журнал вызовов `pi` обнуляется: починка —
+    файловая операция, и фаза проверяет, что pi-команд не было.
+    """
+
+    write_json(fx["env"] / "settings.json",
+               {"defaultProvider": "p1", "defaultModel": "m1", "packages": [ENV_PKG]})
+    agent_settings = read_json(fx["agent"] / "settings.json")
+    agent_settings["packages"] = [MAIN_PKG]
+    write_json(fx["agent"] / "settings.json", agent_settings)
+    reg = fx["store"] / "settings.json"
+    if reg.is_symlink():
+        reg.unlink()
+    elif reg.is_dir():
+        shutil.rmtree(reg)
+    elif reg.exists():
+        reg.unlink()
+    reg.symlink_to("gone/settings.json")
+    truncate_pi_log(fx)
+
+
 def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
     """Файловое состояние песочницы перед фазой (до запуска бинаря)."""
 
@@ -788,6 +836,8 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         conflict_unreadable_setup(fx)
     elif name == "enable-unreadable":
         enable_unreadable_setup(fx)
+    elif name == "registry-repair":
+        registry_repair_setup(fx)
     elif name in ("store-unreadable", "store-unreadable-ext"):
         store_dir_setup_unreadable(fx)
     elif name in (HANGUP_DIR, SIGINT_DIR):
@@ -1057,6 +1107,30 @@ def steps_repair() -> list[Step]:
         Step(keys=(), wait_for=M_STORE_REPAIRED, per_key=0.0, after=0.4),
         Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
         Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
+def steps_registry_repair() -> list[Step]:
+    """Фаза `registry-repair`: `R` на строке окружения чинит висячую ссылку реестра.
+
+    Путь как у `repair` (курсор на e0, `R`, гейт статуса следующим шагом без клавиш),
+    но состояние другое: связи целы (setup `registry_repair_setup` вешает висячую
+    ссылку только на реестр), поэтому статус обязан быть status.registry-restored —
+    рапорт «связь восстановлена» был бы неправдой (негатив фазы его исключает).
+    После статуса — TAB в «Расширения»: реестр там уже разобран, и кадр показывает
+    пакет из объявления (хук `registry_repair_checks` проверяет его вместе с
+    негативами: нет «не читается», нет подсказки про R).
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(DOWN,), wait_for=None, per_key=0.08, after=0.3),
+        Step(keys=("R",), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_REGISTRY_RESTORED, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_EXT, per_key=0.0, after=0.4),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
     ]
 
 
@@ -1489,6 +1563,47 @@ def repair_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
                and (store / name).is_dir() and not (store / name).is_symlink()
                and (store / name).resolve() == (env / name).resolve(),
                f"R восстановил связь корня {name}: {env / name} → {link_target(env / name)}")
+
+
+def registry_repair_checks(checks: list[tuple[bool, str]], text: str,
+                           fx: dict[str, Path]) -> None:
+    """Итог фазы `registry-repair`: `R` снял висячую ссылку реестра, кадр и диск говорят правду.
+
+    Пара не декоративная: если `R` ничего не сделал, статус не появится, кадр вкладки
+    всё ещё говорит «не читается» и советует `R`, а на диске висит висячая ссылка без
+    дописанных объявлений; если `R` дорапортовал бы и починку связей — они целы
+    (setup вешает ссылку только на реестр), и «рапортим только починенное»
+    (`src/run.ts`) нарушено. Диск: реестр — обычный файл с дописанными объявлениями
+    (`mergeStoreRegistry` — те же источники, что при первом включении), связи пакетных
+    корней не тронуты, а починка — файловая операция (ноль pi-команд).
+    """
+
+    pairs: list[tuple[str, bool, str]] = [
+        (M_REGISTRY_RESTORED, True,
+         "R починил висячую ссылку реестра: статус «Реестр хранилища восстановлен»"),
+        (M_PKG_ROW, True, "кадр вкладки после TAB: строка пакета из объявления «demo-pkg  1 окр.»"),
+        (M_REGISTRY_BROKEN, False, "после починки: «Реестр хранилища не читается» отсутствует"),
+        (M_REPAIR_HINT, False, "после починки: подсказка про R отсутствует (состояние больше не битое)"),
+        (M_STORE_REPAIRED, False,
+         "рапорт только починенного: связи целы — «Связь с хранилищем восстановлена» отсутствует"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
+    reg = fx["store"] / "settings.json"
+    expect(checks, reg.is_file() and not reg.is_symlink(),
+           f"R снял ссылку: реестр — обычный файл ({link_target(reg)})")
+    declared = read_json(reg).get("packages")
+    expect(checks, isinstance(declared, list) and ENV_PKG in declared and MAIN_PKG in declared,
+           f"реестр дописан объявлениями связанных агентов: {declared}")
+    for name in ("npm", "git"):
+        path = fx["env"] / name
+        expect(checks, path.is_symlink(),
+               f"R не тронул связь корня {name}: {path} → {link_target(path)}")
+    ops = _pi_ops(read_pi_log(fx))
+    expect(checks, ops == [], f"починка — файловая операция: pi-команд не было: {ops}")
 
 
 def store_unreadable_checks(checks: list[tuple[bool, str]], text: str,
@@ -2252,6 +2367,8 @@ PHASES = (
     ("registry-unreadable", "нечитаемый реестр: нет прав", (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
     ("registry-corrupt", "битое содержимое реестра",
      (M_REGISTRY_BROKEN, M_CORRUPT_REASON, M_MANUAL_HINT)),
+    ("registry-repair", "R чинит висячую ссылку реестра",
+     (M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW)),
     ("store-unreadable", "хранилище без прав (R)", (M_STORE_UNREADABLE,)),
     ("store-unreadable-ext", "хранилище без прав (вкладка «Расширения»)",
      (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
@@ -2310,6 +2427,7 @@ PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "registry-dir": ("on",),
     "registry-unreadable": ("on",),
     "registry-corrupt": ("on",),
+    "registry-repair": ("on",),
     "store-unreadable": ("on",),
     "store-unreadable-ext": ("on",),
     "page": ("off",),
@@ -2354,6 +2472,8 @@ def steps_of(name: str, fx: dict[str, Path] | None = None) -> list[Step]:
         return steps_page()
     if name == "repair":
         return steps_repair()
+    if name == "registry-repair":
+        return steps_registry_repair()
     if name == "conflict":
         return steps_conflict()
     if name == "gap":
@@ -2530,6 +2650,11 @@ def main(argv: Sequence[str]) -> int:
             store_linked_checks(checks, fx)
         elif name == "repair":
             repair_checks(checks, fx)
+        elif name == "registry-repair":
+            # Setup фазы — висячая ссылка реестра при ЦЕЛЫХ связях (registry_repair_setup,
+            # не PHASE_SETUPS): хук проверяет кадр ПОСЛЕ починки и диск (реестр — обычный
+            # файл с дописанными объявлениями, связи целы, pi-команд нет).
+            registry_repair_checks(checks, text, fx)
         elif name == "conflict":
             conflict_checks(checks, fx, read_pi_log(fx))
         elif name == "gap":

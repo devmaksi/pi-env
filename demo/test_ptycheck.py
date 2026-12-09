@@ -9,7 +9,10 @@
 (chmod 000 — подсказка про восстановление доступа, root-гард фазы и cleanup режима),
 обвязка фаз и файловые состояния `apply_registry_state`), непустоту фаз `repair`/`conflict`/`gap` (каждая связь
 после `R`, объявления и порядок `pi remove`/`pi install` после `S`, отрицательная
-проверка каталога команд), не-вакуумность фазы `store-unreadable` (chmod 000 на
+проверка каталога команд), непустоту фазы `registry-repair` (висячая ссылка реестра:
+парный кадр после `R` — статус и строка пакета из объявления, без «не читается» и без
+рапорта связей; диск — реестр обычный файл с объявлениями, связи целы, pi-команд нет),
+не-вакуумность фазы `store-unreadable` (chmod 000 на
 каталоге `<store>`: `R` сообщает status.store-unreadable и не пересоздаёт связи,
 cleanup возвращает режим, root-гард фазы), фазы `store-unreadable-ext` (то же
 состояние читает кадр вкладки «Расширения»: «Реестр хранилища не читается» без
@@ -58,8 +61,8 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            M_GAP_WILL_INSTALL, M_GAP_WILL_REMOVE, M_HOME_SPLIT, M_INSTALL_BTN,
                            M_INSTALL_HINT, M_LEFT_MID, M_LIST, M_MANUAL_HINT, M_MCP, M_MODELS_UNREADABLE, M_NAME_INVALID, M_NARROW_ABOUT, M_NARROW_ENVS,
                            M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_SETTINGS, M_NO_ACCESS_STORE, M_NO_INFO_PATH,
-                           M_NO_SPACE_HINT, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2,
-                           M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_REPAIR_HINT, M_SETTINGS,
+                           M_NO_SPACE_HINT, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2, M_PKG_ROW,
+                           M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_REGISTRY_RESTORED, M_REPAIR_HINT, M_SETTINGS,
                            M_SP1, M_SP2, M_SP3, M_SPUP, M_STORE_CONFIRM, M_STORE_LINKED,
                            M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_STORE_REPAIRED,
                            M_STORE_UNREADABLE,
@@ -79,10 +82,12 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            phase_dims, phase_skip_reason, proc_dead, proc_state,
                            proc_stat_state, read_json, read_pi_log,
                            registry_frame_checks,
-                           registry_path_marker, repair_checks, restore_registry_mode,
+                           registry_path_marker, registry_repair_checks, registry_repair_setup,
+                           repair_checks, restore_registry_mode,
                            steps_conflict, steps_conflict_unreadable, steps_enable_unreadable,
                            steps_gap, steps_narrow, steps_of, steps_on, steps_page, steps_pgform,
                            steps_pgsub,
+                           steps_registry_repair,
                            steps_repair, steps_store_unreadable, store_linked_checks, store_off_checks,
                            store_unreadable_checks, store_unreadable_ext_checks, stream_checks,
                            sub_page_checks, tab_checks, too_few_checks, write_json, child_env)
@@ -107,6 +112,7 @@ REGISTRY_CHECKS = {"empty": 3, "dangling": 6, "dangling-gone": 6, "dir": 5, "unr
                    "corrupt": 8}
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
+REGISTRY_REPAIR_CHECKS = 10  # registry_repair_checks: 5 пар кадра + реестр-файл + объявления + 2 связи + pi-команды
 STORE_UNREADABLE_CHECKS = 13  # store_unreadable_checks: 4 пары кадра + models.json + 7 корней + режим cleanup
 STORE_UNREADABLE_EXT_CHECKS = 7  # store_unreadable_ext_checks: 6 пар кадра вкладки + режим cleanup
 CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
@@ -539,6 +545,171 @@ class RepairChecksTest(unittest.TestCase):
         down_step = next(s for s in steps if DOWN in s.keys)
         self.assertLess(steps.index(down_step), steps.index(r_step),
                         "курсор обязан встать на окружение до R")
+
+
+class RegistryRepairChecksTest(unittest.TestCase):
+    """Фаза `registry-repair` не вакуумна: непочинённое состояние роняет пару кадра
+    и диск, ложный рапорт связей роняет негатив, смоделированная починка проходит."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)  # состояние после «on»: корни связаны с хранилищем
+        return fx
+
+    def repaired_disk(self, fx: dict[str, Path], packages: list[str] | None = None) -> None:
+        """Смоделированный итог `R` на диске: ссылка снята, реестр — обычный файл.
+
+        `packages` — что дописал `mergeStoreRegistry` (None — реестр не создан:
+        мутация «ссылку сняли, а объявления не дописали»).
+        """
+
+        registry_repair_setup(fx)
+        reg = fx["store"] / "settings.json"
+        reg.unlink()
+        if packages is not None:
+            write_json(reg, {"packages": packages})
+
+    def healthy_text(self) -> str:
+        """Кадр после `R`: статус починки, заголовок вкладки, строка пакета из объявления."""
+
+        return fake_stream(markers=(M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW))
+
+    def test_repaired_state_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_disk(fx, [MAIN_PKG, ENV_PKG])
+            checks: list[tuple[bool, str]] = []
+            registry_repair_checks(checks, self.healthy_text(), fx)
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), REGISTRY_REPAIR_CHECKS)
+
+    def test_unrepaired_state_fails(self):
+        # мутация «R ничего не сделал»: статуса нет, кадр всё ещё говорит «не читается»
+        # и советует R, на диске — висячая ссылка без объявлений
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            registry_repair_setup(fx)
+            text = fake_stream(markers=(M_EXT, M_REGISTRY_BROKEN, M_REPAIR_HINT))
+            checks: list[tuple[bool, str]] = []
+            registry_repair_checks(checks, text, fx)
+            failed = failures(checks)
+            self.assertEqual(len(failed), 6)
+            self.assertTrue(any("восстановлен" in f for f in failed))
+            self.assertTrue(any("строка пакета" in f for f in failed))
+            self.assertTrue(any("не читается" in f for f in failed))
+            self.assertTrue(any("подсказка про R" in f for f in failed))
+            self.assertTrue(any("обычный файл" in f for f in failed))
+            self.assertTrue(any("дописан" in f for f in failed))
+
+    def test_false_links_report_fails(self):
+        # мутация «R дорапортовал и починку связей»: связи целы — рапорт
+        # «Связь с хранилищем восстановлена» был бы неправдой
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_disk(fx, [MAIN_PKG, ENV_PKG])
+            text = fake_stream(markers=(M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW, M_STORE_REPAIRED))
+            checks: list[tuple[bool, str]] = []
+            registry_repair_checks(checks, text, fx)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn(M_STORE_REPAIRED, failures(checks)[0])
+
+    def test_broken_row_after_repair_fails(self):
+        # мутация «кадр после починки всё ещё говорит «не читается»» — негатив ловит
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_disk(fx, [MAIN_PKG, ENV_PKG])
+            text = fake_stream(markers=(M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW, M_REGISTRY_BROKEN))
+            checks: list[tuple[bool, str]] = []
+            registry_repair_checks(checks, text, fx)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn(M_REGISTRY_BROKEN, failures(checks)[0])
+
+    def test_declaration_not_merged_fails(self):
+        # мутация «реестр не дописан»: обычный файл, но без объявлений связанных
+        # агентов — пакет стал бы «пропавшим» у всех
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_disk(fx, [])
+            checks: list[tuple[bool, str]] = []
+            registry_repair_checks(checks, self.healthy_text(), fx)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("дописан", failures(checks)[0])
+
+    def test_links_touched_fails(self):
+        # R тронул связь пакетного корня — проверка ловит подмену
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_disk(fx, [MAIN_PKG, ENV_PKG])
+            (fx["env"] / "npm").unlink()
+            (fx["env"] / "npm").mkdir()
+            checks: list[tuple[bool, str]] = []
+            registry_repair_checks(checks, self.healthy_text(), fx)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("npm", failures(checks)[0])
+
+    def test_pi_commands_fail(self):
+        # починка ушла через pi — проверка ловит: repairStoreRegistry файловая
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_disk(fx, [MAIN_PKG, ENV_PKG])
+            (fx["home"] / PI_LOG_NAME).write_text(
+                json.dumps({"agent": str(fx["store"]), "argv": ["install", "npm:x@1.0.0"]}) + "\n",
+                encoding="utf-8")
+            checks: list[tuple[bool, str]] = []
+            registry_repair_checks(checks, self.healthy_text(), fx)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("pi-команд", failures(checks)[0])
+
+    def test_setup_state(self):
+        # setup фазы: висячая ссылка реестра (цель доказано отсутствует), объявления —
+        # фикстурные (конфликт/gap их перезаписали), журнал пуст
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            write_json(fx["env"] / "settings.json", {"packages": [PI_UNPINNED]})
+            write_json(fx["agent"] / "settings.json",
+                       {**read_json(fx["agent"] / "settings.json"), "packages": [PI_UNPINNED]})
+            registry_repair_setup(fx)
+            reg = fx["store"] / "settings.json"
+            self.assertTrue(reg.is_symlink())
+            self.assertFalse(reg.exists())  # цель доказано отсутствует (ENOENT)
+            self.assertEqual(os.readlink(reg), "gone/settings.json")
+            self.assertEqual(read_json(fx["env"] / "settings.json").get("packages"), [ENV_PKG])
+            self.assertEqual(read_json(fx["agent"] / "settings.json").get("packages"), [MAIN_PKG])
+            self.assertEqual(read_pi_log(fx), [])
+
+    def test_steps_shape(self):
+        # гейты и порядок: ↓ до R, статус — следующий шаг, вкладка открывается после статуса
+        steps = steps_registry_repair()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, None, M_REGISTRY_RESTORED, None, M_EXT, None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertIn("R", keys)
+        self.assertIn(DOWN, keys)
+        self.assertIn(TAB, keys)
+        down_step = next(s for s in steps if DOWN in s.keys)
+        r_step = next(s for s in steps if "R" in s.keys)
+        self.assertLess(steps.index(down_step), steps.index(r_step),
+                        "курсор обязан встать на окружение до R")
+        status_step = next(s for s in steps if s.wait_for == M_REGISTRY_RESTORED)
+        tab_step = next(s for s in steps if TAB in s.keys)
+        self.assertLess(steps.index(status_step), steps.index(tab_step),
+                        "вкладка открывается после статуса починки")
+
+    def test_phase_wired(self):
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("registry-repair", names)
+        # порядок: между состояниями реестра и «хранилищем без прав»
+        self.assertLess(names.index("registry-corrupt"), names.index("registry-repair"))
+        self.assertLess(names.index("registry-repair"), names.index("store-unreadable"))
+        needles = next(ns for name, _, ns in PHASES if name == "registry-repair")
+        for marker in (M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW):
+            self.assertIn(marker, needles)
+        # зависимость: включённое хранилище создаёт фаза «on»
+        self.assertEqual(PHASE_DEPS["registry-repair"], ("on",))
+        # setup фазы — свой (registry_repair_setup), а не состояние файла реестра
+        self.assertNotIn("registry-repair", PHASE_SETUPS)
+        self.assertEqual([s.wait_for for s in steps_of("registry-repair")],
+                         [M_LIST, None, None, M_REGISTRY_RESTORED, None, M_EXT, None, EXIT_MARK])
 
 
 class StoreUnreadableChecksTest(unittest.TestCase):
@@ -2323,7 +2494,7 @@ class RegistryChecksTest(unittest.TestCase):
         # её ключевые маркеры.
         names = [name for name, _, _ in PHASES]
         order = ("on", "repair", "conflict", "gap", "conflict-unreadable", "registry-empty",
-                 "registry-dir", "registry-unreadable", "registry-corrupt", "store-unreadable",
+                 "registry-dir", "registry-unreadable", "registry-corrupt", "registry-repair", "store-unreadable",
                  "store-unreadable-ext", "enable-unreadable", "off", "page", "narrow")
         for a, b in zip(order, order[1:]):
             self.assertLess(names.index(a), names.index(b), f"{a} обязана идти раньше {b}")
@@ -2345,6 +2516,10 @@ class RegistryChecksTest(unittest.TestCase):
         # фаза «битое содержимое»: иглы — строка состояния, причина разбора и ручная подсказка
         for marker in (M_REGISTRY_BROKEN, M_CORRUPT_REASON, M_MANUAL_HINT):
             self.assertIn(marker, needles["registry-corrupt"])
+        # фаза «R чинит висячую ссылку реестра»: иглы — статус починки, заголовок
+        # вкладки и строка пакета из объявления
+        for marker in (M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW):
+            self.assertIn(marker, needles["registry-repair"])
         self.assertIn(M_STORE_UNREADABLE, needles["store-unreadable"])
 
     def test_phase_setup_dispatch(self):
@@ -2386,6 +2561,16 @@ class RegistryChecksTest(unittest.TestCase):
             # файл (причина — содержимое, а не права); cleanup режим не нужен
             apply_phase_setup(fx, "registry-corrupt")
             self.assertEqual(reg.read_text(encoding="utf-8"), "{ не json")
+            # фаза «registry-repair»: свой setup — висячая ссылка реестра при фикстурных
+            # объявлениях (конфликт/gap их перезаписали) и ЦЕЛЫХ связях
+            write_json(fx["agent"] / "settings.json",
+                       {**read_json(fx["agent"] / "settings.json"), "packages": [PI_UNPINNED]})
+            apply_phase_setup(fx, "registry-repair")
+            self.assertTrue(reg.is_symlink())
+            self.assertFalse(reg.exists())
+            self.assertEqual(read_json(fx["env"] / "settings.json").get("packages"), [ENV_PKG])
+            self.assertEqual(read_json(fx["agent"] / "settings.json").get("packages"), [MAIN_PKG])
+            self.assertEqual(read_pi_log(fx), [])
             # фаза без setup (например «on») песочницу не трогает
             before = read_json(fx["env"] / "settings.json")
             apply_phase_setup(fx, "on")
@@ -2431,6 +2616,13 @@ class MarkerLocaleTest(unittest.TestCase):
         # маркеры фаз «починка связи» и «S» — тоже из словаря (статусы — по префиксу:
         # полный текст в футер влезает, но маркер не обязан нести его всю длину)
         self.assertTrue(ru["status.store-repaired"].startswith(M_STORE_REPAIRED))
+        # фаза «registry-repair»: статус и строка пакета кадра вкладки «Расширения» —
+        # из словаря (строка — композиция раскладки: имя + два пробела + счётчик
+        # использования, `extList` склеивает их «  »; счётчик «1 окр.» — пакет объявлен
+        # ровно одним агентом)
+        self.assertEqual(M_REGISTRY_RESTORED, ru["status.registry-restored"])
+        self.assertEqual(M_PKG_ROW, ENV_PKG.split("@")[0].removeprefix("npm:") + "  "
+                         + ru["ext.store.usage"].replace("{n}", "1"))
         # фаза «хранилище без прав»: статус и строки инфо-панели — тоже из словаря
         # (по префиксу: строка со списком корней длинная и режется колонкой, а полный
         # текст статуса в футер не влезает)
@@ -2506,6 +2698,7 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_INSTALL_HINT, M_MANUAL_HINT, M_REPAIR_HINT, M_UNREADABLE_HINT, M_STORE_NOT_CONNECTED,
                    M_REGISTRY_PATH, M_CORRUPT_REASON,
                    M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2, M_STORE_REPAIRED,
+                   M_REGISTRY_RESTORED, M_PKG_ROW,
                    M_STORE_UNREADABLE, M_MODELS_UNREADABLE, M_NO_ACCESS_STORE,
                    M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
                    M_CONFLICT_WILL_INSTALL, M_CONFLICT_CONFIRM, M_CONFLICT_BUSY,
@@ -2562,7 +2755,7 @@ class ThresholdTest(unittest.TestCase):
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
                    "page_checks", "sub_page_checks", "form_page_checks",
                    "store_linked_checks", "store_off_checks",
-                   "registry_frame_checks", "repair_checks", "store_unreadable_checks",
+                   "registry_frame_checks", "repair_checks", "registry_repair_checks", "store_unreadable_checks",
                    "store_unreadable_ext_checks", "conflict_checks", "gap_checks",
                    "conflict_unreadable_checks", "enable_unreadable_checks",
                    "narrow_layout_checks", "debug_log_check")
@@ -2611,6 +2804,17 @@ class ThresholdTest(unittest.TestCase):
             stream_checks(checks, fake_stream(markers=(M_STORE_REPAIRED,)), COLS, ROWS,
                           needles["repair"])
             repair_checks(checks, fx)
+            # фаза «registry-repair»: R починил висячую ссылку реестра — смоделированный
+            # итог на диске (setup фазы вешает ссылку, «починка» — обычный файл с
+            # дописанными объявлениями); фикстура в состоянии link_store — связи целы,
+            # как после «on»
+            registry_repair_setup(fx)
+            reg_rr = fx["store"] / "settings.json"
+            reg_rr.unlink()
+            write_json(reg_rr, {"packages": [MAIN_PKG, ENV_PKG]})
+            repair2_text = fake_stream(markers=(M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW))
+            stream_checks(checks, repair2_text, COLS, ROWS, needles["registry-repair"])
+            registry_repair_checks(checks, repair2_text, fx)
             # фаза «хранилище без прав»: состояние видно до R (панель), честный рапорт,
             # связи целы, режим cleanup (фикстура в состоянии link_store — как после «on»)
             unreadable_text = fake_stream(markers=(M_STORE_UNREADABLE, M_MODELS_UNREADABLE,
