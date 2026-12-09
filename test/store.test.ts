@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -277,6 +277,45 @@ test('rootLinkState: симлинк не в хранилище — broken', () =
   assert.equal(rootLinkState(env, store, 'npm'), 'broken');
 });
 
+// chmod 000 на путь хранилища: симлинк цел и указывает на общий путь, но путь не читается
+// (EACCES). `existsSync` возвращает false при ЛЮБОЙ ошибке — за счёт этого заведомо живая
+// связь выглядела 'broken', а ремонт пересоздавал верный симлинк и рапортовал ложный успех
+// (тот же класс, что `isNoAccess` в `storeRegistryFileState`: сбой fs ≠ отсутствие).
+// Под root права не работают (root их игнорирует) — такой прогон там не выполняется.
+test('rootLinkState/modelsLinkState: нет прав на путь хранилища — unreadable, а не broken', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = tmpDir();
+  const env = join(root, 'e1');
+  const store = join(root, STORE_DIR);
+  mkdirSync(env);
+  mkdirSync(join(store, 'npm'), { recursive: true });
+  mkdirSync(join(store, 'models'), { recursive: true });
+  writeFileSync(storeModelsFile(store), '{}');
+  symlinkSync(join(store, 'npm'), join(env, 'npm'), 'dir');
+  symlinkSync(storeModelsFile(store), join(env, 'models.json'));
+  try {
+    chmodSync(store, 0o000);
+    assert.equal(rootLinkState(env, store, 'npm'), 'unreadable', 'связь цела — нечитаем лишь путь хранилища');
+    assert.equal(modelsLinkState(env, storeModelsFile(store)), 'unreadable');
+  } finally {
+    // без восстановления прав очистка tmpDir (rmSync) не смогла бы войти в каталог
+    chmodSync(store, 0o755);
+  }
+});
+
+// Граница противоположная: ENOTDIR (родитель цели — файл) — это отсутствие, а не отказ
+// в доступе: «unreadable» здесь было бы неправдой, и `R` не починил бы такой путь.
+test('rootLinkState: родитель цели — файл (ENOTDIR) — broken, а не unreadable', () => {
+  const root = tmpDir();
+  const env = join(root, 'e1');
+  const store = join(root, STORE_DIR);
+  mkdirSync(env);
+  writeFileSync(store, 'не каталог');
+  symlinkSync(join(store, 'npm'), join(env, 'npm'), 'dir');
+  assert.equal(rootLinkState(env, store, 'npm'), 'broken');
+});
+
 test('storeLinkSummary: off / linked / partial / broken', () => {
   const root = tmpDir();
   const env = join(root, 'e1');
@@ -293,6 +332,29 @@ test('storeLinkSummary: off / linked / partial / broken', () => {
   assert.equal(storeLinkSummary(env, store), 'partial');
   rmSync(join(store, 'npm'), { recursive: true });                    // симлинк npm в никуда
   assert.equal(storeLinkSummary(env, store), 'broken');
+});
+
+test('storeLinkSummary: нечитаемый путь хранилища — unreadable; broken перевешивает', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = tmpDir();
+  const env = join(root, 'e1');
+  const store = join(root, STORE_DIR);
+  mkdirSync(env);
+  for (const r of STORE_ROOTS) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  try {
+    chmodSync(store, 0o000);
+    // «partial» было бы неправдой (части связи нет — связь цела), «broken» — послало бы к `R`,
+    // который права не чинит: агрегат говорит правду о состоянии.
+    assert.equal(storeLinkSummary(env, store), 'unreadable');
+  } finally {
+    chmodSync(store, 0o755);
+  }
+  rmSync(join(store, 'npm'), { recursive: true, force: true });
+  assert.equal(storeLinkSummary(env, store), 'broken', 'битая связь перевешивает: её чинит R');
 });
 
 // Один источник перечисления общих корней (находка 1 ревью `46daabe`): `PACKAGE_ROOTS` обязан
@@ -484,6 +546,34 @@ test('enableStoreRoots: уже linked — no-op без move', () => {
   });
   assert.equal(r.ok, true);
   assert.equal(calls, 0);
+});
+
+test('enableStoreRoots: нечитаемая связь цела — корень не трогается', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const env = join(root, 'e1');
+  mkdirSync(env);
+  const moved: StoreRoot[] = [];
+  for (const r of STORE_ROOTS) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  try {
+    chmodSync(store, 0o000);
+    const res = enableStoreRoots(env, store, STORE_ROOTS, 'ru', {
+      move: (r) => { moved.push(r); return { ok: true }; },
+      undo: () => {},
+    });
+    // Если включение приняло unreadable за «нужно пересоздать», оно позвало move и упало бы
+    // на mkdir внутри нечитаемого пути: этот assert его и ловит.
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    assert.deepEqual(moved, [], 'unreadable корень — целая связь: перенос и перезапуск симлинка не нужны');
+  } finally {
+    chmodSync(store, 0o755);
+  }
+  assert.ok(lstatSync(join(env, 'npm')).isSymbolicLink(), 'симлинк цел');
 });
 
 test('enableStoreRoots: путь окружения остался занят — ошибка и undo, симлинков нет', () => {
@@ -745,6 +835,29 @@ test('repairStoreRootLinks: чинит только broken, linked не трог
   assert.equal(r.ok, true);
   assert.equal(rootLinkState(env, store, 'npm'), 'linked');
   assert.equal(rootLinkState(env, store, 'git'), 'linked');
+});
+
+test('repairStoreRootLinks: нечитаемый путь — связь не трогается (ложного успеха нет)', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const env = join(root, 'e1');
+  mkdirSync(env);
+  for (const r of STORE_ROOTS) {
+    mkdirSync(join(store, r), { recursive: true });
+    symlinkSync(join(store, r), join(env, r), 'dir');
+  }
+  try {
+    chmodSync(store, 0o000);
+    // Связь цела — чинить нечего. Если ремонт принял бы unreadable за broken, он снял симлинк
+    // и упал бы на mkdir внутри нечитаемого пути: ok:false — этот тест его и ловит.
+    const res = repairStoreRootLinks(env, store, STORE_ROOTS, 'ru');
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    assert.equal(readlinkSync(join(env, 'npm')), join(store, 'npm'), 'симлинк остался прежним');
+  } finally {
+    chmodSync(store, 0o755);
+  }
 });
 
 test('repairStoreRootLinks: удалённый общий корень создаётся, а не остаётся битым симлинком', () => {

@@ -103,6 +103,11 @@ export interface CreateState {
   skillItems?: string[];
   /** Хотя бы одна связь хранилища оборвана — лечится `R` на окружении. */
   storeBroken: boolean;
+  /**
+   * Связь цела, но путь хранилища не читается (EACCES/EPERM): `R` это не чинит,
+   * и строка «Хранилище» не имеет права говорить «свои каталоги».
+   */
+  storeUnreadable: boolean;
   /** Хранилище в этой сессии формы переключали — каталог моделей при сохранении не перезаписываем. */
   storeTouched: boolean;
   mcpOp: { name: string; kind: 'copy' | 'remove' } | null;
@@ -162,7 +167,7 @@ export function freshCreate(over: Partial<CreateState> = {}): CreateState {
     name: '', caret: 0, cursor: 0, provider: null, model: null,
     mode: 'create', origName: null, main: false,
     tools: [], packages: [], skills: [], view: 'form', error: null, done: null,
-    modelsSel: [], modelCatalog: [], modelsTouched: false, store: true, storeRoots: true, storeBroken: false, storeTouched: false,
+    modelsSel: [], modelCatalog: [], modelsTouched: false, store: true, storeRoots: true, storeBroken: false, storeUnreadable: false, storeTouched: false,
     artifactsLinked: false,
     promptsLinked: false, themesLinked: false,
     prompts: [], themes: [], promptItems: [], themeItems: [],
@@ -174,8 +179,11 @@ export function freshCreate(over: Partial<CreateState> = {}): CreateState {
 }
 
 /** Агрегат связи окружения с общим хранилищем для строки формы. */
-export function storeSummaryOf(cr: Pick<CreateState, 'store' | 'storeRoots' | 'storeBroken'>): 'off' | 'linked' | 'partial' | 'broken' {
+export function storeSummaryOf(cr: Pick<CreateState, 'store' | 'storeRoots' | 'storeBroken' | 'storeUnreadable'>): 'off' | 'linked' | 'partial' | 'broken' | 'unreadable' {
   if (cr.storeBroken) return 'broken';
+  // Связь цела, но хранилище не читается: «свои каталоги» было бы неправдой —
+  // связь есть, недоступен лишь путь хранилища.
+  if (cr.storeUnreadable) return 'unreadable';
   if (cr.store && cr.storeRoots) return 'linked';
   if (!cr.store && !cr.storeRoots) return 'off';
   return 'partial';
@@ -185,6 +193,8 @@ export function storeSummaryOf(cr: Pick<CreateState, 'store' | 'storeRoots' | 's
  * Намерение по агрегату связи: `off`/`partial`/`broken` — включение (спец: «включить все» доводит
  * до конца все `off` и чинит все `broken`, уже `linked` не трогается), выключение — только из
  * `linked`. Иначе повторный Enter после частичного сбоя рвал бы рабочую связь моделей.
+ * `unreadable` до этой функции не доходит: диалог хранилища (`storeOperation`) на нём
+ * останавливается — ни включение, ни выключение на нечитаемом пути не выполняются.
  */
 export function storeEnableIntent(summary: 'off' | 'linked' | 'partial' | 'broken'): boolean {
   return summary !== 'linked';
@@ -208,6 +218,7 @@ export function freshEdit(
    * состав общего каталога, а не файлы окружения, и сохранение меняет только записи `-<root>/<имя>`.
    */
   marks?: ArtifactMarks | null,
+  storeUnreadable = false,
 ): CreateState {
   const ext = settings.extensions ?? [];
   const sk = settings.skills ?? [];
@@ -226,7 +237,7 @@ export function freshEdit(
     view: 'form',
     error: null,
     done: null,
-    modelsSel: [...enabledModels], modelCatalog, modelsTouched: false, store, storeRoots, storeBroken, storeTouched: false,
+    modelsSel: [...enabledModels], modelCatalog, modelsTouched: false, store, storeRoots, storeBroken, storeUnreadable, storeTouched: false,
     artifactsLinked: marks != null,
     promptsLinked: marks?.promptsLinked ?? false,
     themesLinked: marks?.themesLinked ?? false,

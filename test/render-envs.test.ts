@@ -66,6 +66,10 @@ const details = (over: Partial<Environment['details']> = {}): Environment['detai
 const plain: Environment = { name: 'plain', path: '/root/plain', details: details() };
 const brokenSettings: Environment = { name: 'broken', path: '/root/broken', details: details({ settingsError: 'битый JSON' }) };
 const brokenMcp: Environment = { name: 'mcpbad', path: '/root/mcpbad', details: details({ mcpError: 'не парсится', mcpSkipped: ['beta'] }) };
+const unreadableStore: Environment = {
+  name: 'noperm', path: '/root/noperm',
+  details: details({ modelsLink: 'unreadable', rootLinks: { npm: 'unreadable', git: 'unreadable', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }),
+};
 
 const base = { root: '/root', useColor: false, status: null };
 const st = { ...initialState(), tab: 'envs' as const, selected: 0 };
@@ -82,6 +86,17 @@ test('битый mcp.json и битая запись — ⚠ и обе стро�
   assert.ok(s.includes('mcpbad ⚠'), s);
   assert.ok(s.includes(t('ru', 'envs.problem.mcp', { v: 'не парсится' })), s);
   assert.ok(s.includes(t('ru', 'envs.problem.mcp-skipped', { v: 'beta' })), s);
+});
+
+// Связь цела, но хранилище не читается: это проблема окружения (⚠ и строки в инфо-панели),
+// но НЕ «связь оборвана» — она послала бы пользователя к `R`, который права не чинит.
+test('связь цела, хранилище не читается — ⚠ и строки unreadable, а не «связь оборвана»', () => {
+  const s = render({ state: st, envs: [unreadableStore], width: 120, height: 16, ...base });
+  assert.ok(s.includes('noperm ⚠'), s);
+  assert.ok(s.includes(t('ru', 'envs.problem.store-unreadable', { v: 'npm, git' })), s);
+  assert.ok(s.includes(t('ru', 'envs.problem.models-unreadable')), s);
+  assert.ok(!s.includes(t('ru', 'envs.problem.store', { v: 'npm, git' })), s);
+  assert.ok(!s.includes(t('ru', 'envs.problem.models')), s);
 });
 
 test('окружение без проблем — ни маркера, ни строк проблемы', () => {

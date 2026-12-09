@@ -143,6 +143,37 @@ test('сквозной: «R» чинит битый симлинк пакетн�
   assert.ok(painted.some((f) => f.includes(t('ru', 'status.store-repaired'))), painted.join('\n').slice(-1200));
 });
 
+// Путь хранилища не читается (chmod 000 на <root>/.store): связь окружения не оборвана —
+// она цела, но нечитаем (`existsSync` гасил EACCES как «нет», и связь выглядела битой).
+// `R` не имеет права рапортовать восстановление (он пересоздал бы заведомо верный
+// симлинк): он сообщает, что хранилище не читается. Под root права не работают —
+// такой прогон там не выполняется.
+test('сквозной: «R» на нечитаемом хранилище не рапортует восстановление', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  mkdirSync(join(store, 'npm'), { recursive: true });
+  mkdirSync(join(store, 'git'), { recursive: true });
+  symlinkSync(join(store, 'npm'), join(rt, 'e0', 'npm'), 'dir');
+  symlinkSync(join(store, 'git'), join(rt, 'e0', 'git'), 'dir');
+  try {
+    chmodSync(store, 0o000);
+    const { painted } = await driveAt(rt, ['down', 'r', 'ctrlc'], agent);
+    const frames = painted.join('\n');
+    assert.ok(painted.some((f) => f.includes(t('ru', 'status.store-unreadable'))), frames.slice(-2500));
+    assert.ok(!painted.some((f) => f.includes(t('ru', 'status.store-repaired'))), frames.slice(-2500));
+    // связь не «восстановлена», а осталась целой: симлинки на месте
+    assert.equal(readlinkSync(join(rt, 'e0', 'npm')), join(store, 'npm'));
+  } finally {
+    chmodSync(store, 0o755);
+  }
+});
+
 test('сквозной: выключение хранилища возвращает окружению обычные копии корней', async () => {
   const agent = agentWithPackage();
   const rt0 = tmpDir();

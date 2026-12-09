@@ -4,12 +4,12 @@ import { existsSync, mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
-  allRootsLinked, conflictSources, foreignSources, hasBrokenRoot, linkedArtifactRoots, scan, withMain,
+  allRootsLinked, conflictSources, foreignSources, hasBrokenRoot, hasUnreadableRoot, linkedArtifactRoots, scan, withMain,
   realEnvNames, packageConflicts, pkgIdentity, storeOrphanNames, storePackageUsage, storeRegistryGaps, type Environment,
 } from '../src/environments.js';
 import { renameStoreRootSnapshots, rewritePackages, storeAgentKey, storeLinkSummary, storeRootSnapshotName } from '../src/store.js';
 import { patchSettings } from '../src/create.js';
-import { symlinkSync, unlinkSync } from 'node:fs';
+import { chmodSync, symlinkSync, unlinkSync } from 'node:fs';
 
 test('scan: отсутствующий корень → null', () => {
   assert.equal(scan('/nonexistent/pi-env-path'), null);
@@ -384,6 +384,35 @@ test('scan: rootLinks по всем семи корням и missingPackages п�
     assert.deepEqual(plain.details.missingPackages, []);
   } finally {
     rmSync(root, { recursive: true });
+  }
+});
+
+// Связь цела, но путь хранилища не читается (chmod 000): снимок обязан различать это и
+// «связь оборвана» — от этого зависит, пошлёт ли UI пользователя к `R` (права он не чинит).
+// Под root права не работают — такой прогон там не выполняется.
+test('hasUnreadableRoot: связь цела, путь хранилища не читается', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const root = mkdtempSync(join(tmpdir(), 'pienv-'));
+  try {
+    const store = join(root, '.store');
+    mkdirSync(join(root, 'dev'), { recursive: true });
+    writeFileSync(join(root, 'dev', 'settings.json'), JSON.stringify({}));
+    for (const r of ['npm', 'git'] as const) {
+      mkdirSync(join(store, r), { recursive: true });
+      symlinkSync(join(store, r), join(root, 'dev', r), 'dir');
+    }
+    const linked = scan(root, store)!.find((e) => e.name === 'dev')!;
+    assert.equal(hasUnreadableRoot(linked.details), false);
+    assert.equal(hasBrokenRoot(linked.details), false);
+    chmodSync(store, 0o000);
+    const unreadable = scan(root, store)!.find((e) => e.name === 'dev')!;
+    assert.equal(unreadable.details.rootLinks.npm, 'unreadable');
+    assert.equal(hasUnreadableRoot(unreadable.details), true);
+    assert.equal(hasBrokenRoot(unreadable.details), false, 'связь не оборвана — R тут не при чём');
+  } finally {
+    try { chmodSync(join(root, '.store'), 0o755); } catch { /* уже нет прав — чистка не обязательна */ }
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

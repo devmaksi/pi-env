@@ -9,7 +9,7 @@ import {
 import { createScanCache } from './env-cache.js';
 import { repairModelsLink, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryFileState, storeRegistrySources, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
-import { allRootsLinked, hasBrokenRoot } from './environments.js';
+import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
 import { listProviders, loadCatalog, listRegistryPackages, fetchPackageCatalog, normalizePkgSource, type CatalogPkg } from './catalog.js';
 import { hotkey } from './keys.js';
@@ -702,6 +702,9 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
         // строки «Хранилище» выключал бы то, что пользователь собирался достроить.
         storeRoots: allRootsLinked(row.details),
         storeBroken: row.details.modelsLink === 'broken' || hasBrokenRoot(row.details),
+        // Связь цела, но путь хранилища не читается: строка «Хранилище» не имеет права
+        // говорить «свои каталоги» — связь есть, недоступен лишь путь хранилища.
+        storeUnreadable: row.details.modelsLink === 'unreadable' || hasUnreadableRoot(row.details),
         // Отметки инструментов и скиллов связанного окружения — состав общего каталога,
         // а не его файлы: предзаполнение берёт общие предметы, не снятые записями `-`.
         marks: artifactMarks(row, storeDir),
@@ -718,6 +721,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
         if (r.ok && rootsBroken) r = repairStoreRootLinks(row.path, storeDir, STORE_ROOTS, state.language);
         cache.invalidate();
         statusMsg = r.ok ? t(state.language, 'status.store-repaired') : r.error;
+      } else if (row.details.modelsLink === 'unreadable' || hasUnreadableRoot(row.details)) {
+        // Связи целы — нечитаем лишь путь хранилища (EACCES/EPERM): чинить нечего, и
+        // рапорт «связь восстановлена» был бы ложным успехом. Говорим правду о состоянии.
+        statusMsg = t(state.language, 'status.store-unreadable');
       }
     } else {
       state = reducer(state, key, rctx({ rows, tnames, names, conflicts: packageConflicts(envs) }));

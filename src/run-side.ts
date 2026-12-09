@@ -371,7 +371,18 @@ function startMcpCheck(loop: Loop, dir: string, scope: 'main' | 'create'): void 
 function storeOperation(loop: Loop, names: string[]): void {
   const cr = loop.state().create!;
   const lang = loop.state().language;
-  const wanted = storeEnableIntent(storeSummaryOf(cr));
+  const summary = storeSummaryOf(cr);
+  // Нечитаемое хранилище: включение невозможно (fs-операции на пути упадут), выключение
+  // тоже (взять содержимое неоткуда), а связь цела — сообщаем факт, операцию не запускаем.
+  // Экран `store-op` возвращается к форме тем же `store-result`: файлы не менялись,
+  // флаги остаются как есть.
+  if (summary === 'unreadable') {
+    const message = t(lang, 'status.store-unreadable');
+    loop.status(message);
+    loop.setState(reducer(loop.state(), { type: 'store-result', ok: false, message, store: cr.store, storeRoots: cr.storeRoots }, rctx(loop, names)));
+    return;
+  }
+  const wanted = storeEnableIntent(summary);
   // При создании окружения файловых операций нет: каталога ещё нет, флаги уйдут в createEnvironment.
   if (cr.mode !== 'edit') {
     loop.setState(reducer(loop.state(), { type: 'store-result', ok: true, message: '', store: wanted, storeRoots: wanted }, rctx(loop, names)));

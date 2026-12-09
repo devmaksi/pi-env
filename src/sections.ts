@@ -476,8 +476,14 @@ function envProblems(d: Environment['details'], lang: string): string[] {
   if (d.mcpError) out.push(t(lang, 'envs.problem.mcp', { v: d.mcpError }));
   if (d.mcpSkipped.length > 0) out.push(t(lang, 'envs.problem.mcp-skipped', { v: d.mcpSkipped.join(', ') }));
   if (d.modelsLink === 'broken') out.push(t(lang, 'envs.problem.models'));
+  else if (d.modelsLink === 'unreadable') out.push(t(lang, 'envs.problem.models-unreadable'));
   const brokenRoots = Object.entries(d.rootLinks).filter(([, s]) => s === 'broken').map(([r]) => r);
   if (brokenRoots.length > 0) out.push(t(lang, 'envs.problem.store', { v: brokenRoots.join(', ') }));
+  // Связь цела, но путь хранилища не читается: это тоже проблема (⚠ и строка инфо-панели).
+  // «Проблем нет» означало бы, что всё в порядке, а «связь оборвана» — послало бы к `R`,
+  // который права не чинит.
+  const unreadableRoots = Object.entries(d.rootLinks).filter(([, s]) => s === 'unreadable').map(([r]) => r);
+  if (unreadableRoots.length > 0) out.push(t(lang, 'envs.problem.store-unreadable', { v: unreadableRoots.join(', ') }));
   if (d.missingPackages.length > 0) out.push(t(lang, 'envs.problem.missing', { v: d.missingPackages.join(', ') }));
   if (d.artifactConflicts.length > 0) out.push(t(lang, 'envs.problem.artifact', { v: d.artifactConflicts.join(', ') }));
   return out;

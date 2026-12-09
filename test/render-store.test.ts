@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { render } from '../src/render.js';
 import { initialState, freshCreate, freshEdit, type AppState, type CreateState } from '../src/state.js';
 import { emptyCatalog, ROW_STORE } from '../src/state.js';
-import { formReducer, storeEnableIntent } from '../src/state-form.js';
+import { formReducer, storeEnableIntent, storeSummaryOf } from '../src/state-form.js';
 import { t } from '../src/i18n.js';
 
 const base = { root: '/root', useColor: false, status: null, envs: [] as never[] };
@@ -32,6 +32,13 @@ test('storeEnableIntent: partial и broken — достройка связи, в
   assert.equal(storeEnableIntent('linked'), false);
 });
 
+test('storeSummaryOf: unreadable — связь цела, хранилище не читается; broken перевешивает', () => {
+  assert.equal(storeSummaryOf({ store: false, storeRoots: false, storeBroken: false, storeUnreadable: true }), 'unreadable');
+  assert.equal(storeSummaryOf({ store: true, storeRoots: true, storeBroken: true, storeUnreadable: true }), 'broken',
+    'чинимое перевешивает: строка зовёт к R, который broken-связи починит');
+  assert.equal(storeSummaryOf({ store: true, storeRoots: true, storeBroken: false, storeUnreadable: false }), 'linked');
+});
+
 test('строка «Хранилище»: все корни связаны', () => {
   const s = render({ state: editForm({ store: true, storeRoots: true, storeBroken: false }), width: 80, height: 16, ...base });
   assert.ok(rowsOf(s).some((r) => r.includes(t('ru', 'store.linked'))), s);
@@ -45,6 +52,13 @@ test('строка «Хранилище»: частичное состояние
 test('строка «Хранилище»: связь оборвана', () => {
   const s = render({ state: editForm({ store: true, storeRoots: true, storeBroken: true }), width: 80, height: 16, ...base });
   assert.ok(rowsOf(s).some((r) => r.includes(t('ru', 'store.broken'))), s);
+});
+
+test('строка «Хранилище»: связь цела, хранилище не читается', () => {
+  const s = render({ state: editForm({ store: false, storeRoots: false, storeBroken: false, storeUnreadable: true }), width: 80, height: 16, ...base });
+  assert.ok(rowsOf(s).some((r) => r.includes(t('ru', 'store.unreadable'))), s);
+  // «свои каталоги» было бы неправдой: связь есть, недоступен лишь путь хранилища
+  assert.ok(!rowsOf(s).some((r) => r.includes(t('ru', 'store.off'))), s);
 });
 
 test('строка «Хранилище»: выключено', () => {

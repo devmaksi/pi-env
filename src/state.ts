@@ -158,7 +158,7 @@ export type Action =
   | Key
   | { type: 'create-result'; ok: boolean; message: string }
   | { type: 'edit-start'; name: string; path: string; main: boolean; settings: EnvSettings; mcp?: McpServer[];
-      store?: boolean; storeRoots?: boolean; storeBroken?: boolean; enabledModels?: string[]; modelCatalog?: Provider[];
+      store?: boolean; storeRoots?: boolean; storeBroken?: boolean; storeUnreadable?: boolean; enabledModels?: string[]; modelCatalog?: Provider[];
       marks?: ArtifactMarks | null }
   | { type: 'store-result'; ok: boolean; message: string; store: boolean; storeRoots: boolean }
   | { type: 'run-result'; ok: boolean }
@@ -353,6 +353,7 @@ function applyResults(state: AppState, action: Action, ctx: ReducerCtx): AppStat
         action.name, action.settings, state.catalog, action.mcp ?? [], action.main,
         action.store ?? false, action.storeRoots ?? false, action.storeBroken ?? false,
         action.enabledModels ?? [], action.modelCatalog ?? state.catalog.providers, action.marks ?? null,
+        action.storeUnreadable ?? false,
       ),
     };
   }

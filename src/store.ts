@@ -14,8 +14,13 @@ export const STORE_DIR = '.store';
 /** Каталог общего каталога моделей внутри хранилища. */
 export const STORE_MODELS_DIR = 'models';
 
-/** Как окружение получает каталог моделей. Файлово различимые состояния. */
-export type ModelsLink = 'off' | 'linked' | 'broken';
+/**
+ * Как окружение получает каталог моделей / общий корень. Файлово различимые состояния.
+ * `unreadable`: симлинк цел и указывает на общий путь, но путь хранилища не читается
+ * (EACCES/EPERM — нет прав). Связь не оборвана: `R` права не чинит, и пересоздание
+ * заведомо верного симлинка было бы рапортом ложного успеха.
+ */
+export type ModelsLink = 'off' | 'linked' | 'broken' | 'unreadable';
 
 export type StoreResult = { ok: true } | { ok: false; error: string };
 
@@ -119,12 +124,13 @@ export function rootLinkState(envDir: string, storeDir: string, root: StoreRoot)
 
 /**
  * Агрегат связи окружения с хранилищем: `linked` — все пакетные корни на хранилище,
- * `off` — ни один, `broken` — есть битый, `partial` — смесь (обычно после ручных
- * правок на диске; лечится починкой).
+ * `off` — ни один, `broken` — есть битый, `unreadable` — связи целы, но путь хранилища
+ * не читается, `partial` — смесь (обычно после ручных правок на диске; лечится починкой).
  */
-export function storeLinkSummary(envDir: string, storeDir: string): 'off' | 'linked' | 'partial' | 'broken' {
+export function storeLinkSummary(envDir: string, storeDir: string): 'off' | 'linked' | 'partial' | 'broken' | 'unreadable' {
   const states = STORE_ROOTS.map((root) => rootLinkState(envDir, storeDir, root));
   if (states.some((s) => s === 'broken')) return 'broken';
+  if (states.some((s) => s === 'unreadable')) return 'unreadable';
   if (states.every((s) => s === 'linked')) return 'linked';
   if (states.every((s) => s === 'off')) return 'off';
   return 'partial';
@@ -710,9 +716,16 @@ export function modelsLinkState(envDir: string, storeFile: string): ModelsLink {
 
 /**
  * Состояние связи одного пути окружения с общим путём хранилища:
- * `linked` — симлинк ровно на общий путь, `broken` — симлинк в никуда или не в
- * хранилище, `off` — своего файла/каталога нет либо это обычный объект (когда-то
- * заменённый симлинк отличить нельзя).
+ * `linked` — симлинк ровно на общий путь и цель читается, `broken` — симлинк в никуда
+ * (ENOENT/ENOTDIR) или не в хранилище, `unreadable` — симлинк указывает на общий путь,
+ * но путь хранилища не читается (EACCES/EPERM): связь цела, хранилище недоступно,
+ * `off` — своего файла/каталога нет либо это обычный объект (когда-то заменённый
+ * симлинк отличить нельзя).
+ *
+ * Цель проверяется `statSync` (он проходит всю цепочку симлинков), а не `existsSync`:
+ * тот возвращает false при ЛЮБОЙ ошибке, включая EACCES, и chmod 000 на хранилище
+ * делал заведомо живую связь 'broken', а ремонт пересоздавал верный симлинк и рапортовал
+ * успех (тот же класс, что `isNoAccess` в `storeRegistryFileState`: сбой fs ≠ отсутствие).
  */
 function linkStateTo(path: string, target: string): ModelsLink {
   let link;
@@ -722,10 +735,17 @@ function linkStateTo(path: string, target: string): ModelsLink {
     return 'off';
   }
   if (link === undefined || link === null || !link.isSymbolicLink()) return 'off';
-  if (!existsSync(path)) return 'broken';
   const dest = readlinkSync(path);
   const abs = isAbsolute(dest) ? resolve(dest) : resolve(dirname(path), dest);
-  return abs === resolve(target) ? 'linked' : 'broken';
+  if (abs !== resolve(target)) return 'broken';
+  try {
+    statSync(path);
+    return 'linked';
+  } catch (err) {
+    // цели нет (ENOENT/ENOTDIR) — висячая связь; отказ в доступе (EACCES/EPERM) —
+    // связь цела, но путь не читается
+    return isNoAccess(err) ? 'unreadable' : 'broken';
+  }
 }
 /** Снимок общего файла перед разрушительной операцией; старше `keep` удаляются. */
 export function snapshotStoreModels(storeFile: string, now: number, keep = 5): void {
@@ -907,7 +927,9 @@ function placeRootLink(envDir: string, storeDir: string, root: StoreRoot, lang: 
  * Включение общего хранилища на окружении: для каждого корня в состоянии `off` или
  * `broken` — сначала перенос своего содержимого (`own.move` решает, куда: переезд в
  * хранилище при первом включении или корзина), затем симлинк. Провал откатывает уже
- * сделанные корни через `own.undo`; `linked` корень не трогается (идемпотентность).
+ * сделанные корни через `own.undo`; `linked` и `unreadable` корни не трогается
+ * (идемпотентность: у `unreadable` желаемое состояние уже достигнуто — связь цела,
+ * нечитаем лишь путь хранилища).
  */
 export function enableStoreRoots(
   envDir: string,
@@ -930,7 +952,7 @@ export function enableStoreRoots(
   };
   for (const root of roots) {
     const state = rootLinkState(envDir, storeDir, root);
-    if (state === 'linked') continue;
+    if (state === 'linked' || state === 'unreadable') continue;
     if (state === 'broken') {
       try {
         unlinkSync(envRootDir(envDir, root));
@@ -1001,7 +1023,11 @@ export function disableStoreRoots(
   return { ok: true };
 }
 
-/** Починка: снимает битые симлинки корней и ставит новые. `linked` не пересоздаются. */
+/**
+ * Починка: снимает битые симлинки корней и ставит новые. `linked` не пересоздаются,
+ * `unreadable` не трогается: это не битая связь, а нет прав на путь хранилища —
+ * пересоздание верного симлинка не чинит права, а рапорт успеха был бы ложью.
+ */
 export function repairStoreRootLinks(
   envDir: string,
   storeDir: string,

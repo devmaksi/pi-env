@@ -87,7 +87,7 @@
   (`storeRegistrySources`), и все `pi install`/`pi update`/`pi remove`/`npm outdated` вкладки
   «Расширения» идут с `PI_CODING_AGENT_DIR=<store>` (`loop.storeDir`): вкладка = точка обновления
   пакетов для всех окружений. Состояние связи каждого корня — `EnvDetails.rootLinks`
-  (`off`/`linked`/`broken`, агрегат строки формы — `storeLinkSummary` → `store.linked|partial|broken|off`),
+  (`off`/`linked`/`broken`/`unreadable`, агрегат строки формы — `storeLinkSummary` → `store.linked|partial|broken|unreadable|off`),
   плюс `missingPackages` (объявлен, но отсутствует в реестре) и `packageConflicts` (один пакет по
   идентичности `pkgIdentity` объявлен разными источниками) — всё это даёт `⚠` в списке и строки проблемы в инфо-панели
   (`envs.problem.store`, `envs.problem.missing`). Строка «Хранилище» формы — один переключатель на
@@ -801,9 +801,9 @@
   `storeRegistryGaps(envs, registry)`/`RegistryGap` (разрыв реестра: окружения согласны, реестра нет),
   `EnvDetails.artifactConflicts` + `readRootLinks` (семь корней: `rootLinks`, снимки занятого имени;
   `readDetails` подаёт в `storeRootConflicts` только ЖИВЫЕ корни (`liveStoreRoots` — `off` отсечён,
-  `linked` и `broken` остаются), поэтому `⚠` конфликта не живёт на выключенном хранилище;
+  `linked`, `broken` и `unreadable` остаются), поэтому `⚠` конфликта не живёт на выключенном хранилище;
   `artifactConflicts` — артефакты, не переехавшие в хранилище) и предикторы формы
-  (`allRootsLinked`/`hasStoreRoots`/`hasBrokenRoot`/`usesPackageStore`/`linkedArtifactRoots`),
+  (`allRootsLinked`/`hasStoreRoots`/`hasBrokenRoot`/`hasUnreadableRoot`/`usesPackageStore`/`linkedArtifactRoots`),
   `foreignSources(identity, sources)` (объявления группы, чья идентичность ≠ идентичности группы:
   по меркам pi это разные пакеты — маркер «это разные пакеты» на суб-экране выбора и в инфо-панели
   конфликта; на корректной группировке по `pkgIdentity` пуст, это страховка от возврата к
@@ -868,7 +868,7 @@
   `updateMachine` (↑↓/Enter/R), `applySelfUpdateResult` (вкладка исчезла под курсором → соседняя), `updateListLength`/`selectedCommand`
 - `src/store.ts` — хранилище каталога моделей (чистое): `storeRoot` (приоритет `PI_ENV_STORE` →
   `storeDir` → `<root>/.store`; относительный `storeDir` — от корня окружений), `storeModelsFile`,
-  `envModelsFile`, `modelsLinkState` (`off`/`linked`/`broken` через `lstat`+`readlink`),
+  `envModelsFile`, `modelsLinkState` (`off`/`linked`/`broken`/`unreadable` через `lstat`+`readlink`+`stat`),
   `storeSnapshotName`/`snapshotStoreModels`/`pruneSnapshots` (5 последних), `ensureStoreModels`
   (источник — `models.json` main-агента, битый общий файл сначала в снимок), `linkModels`/
   `unlinkModels`/`repairModelsLink`, `enableModelsStorage` (порядок «общий файл → своя копия →
@@ -881,8 +881,11 @@
   `COMPOSED_ROOTS`/`isComposedRoot` (у каких корней есть состав записями `settings.<корень>`),
   `isArtifactRoot`,
   `storeSettingsFile` (реестр),
-  `storePackagesRoot`, `envRootDir`, `rootLinkState`, `storeLinkSummary` (агрегат
-  `off`/`linked`/`partial`/`broken`), `storeRegistrySources`,
+  `storePackagesRoot`, `envRootDir`, `rootLinkState`/`linkStateTo` (цель связи проверяется `statSync`, а не
+  `existsSync`: тот гасит EACCES как «нет», и chmod 000 на хранилище делал заведомо живую связь
+  'broken' — ENOENT/ENOTDIR это «висячая» (`broken`), EACCES/EPERM — связь цела, но путь не читается
+  (`unreadable`)), `storeLinkSummary` (агрегат
+  `off`/`linked`/`partial`/`broken`/`unreadable`), `storeRegistrySources`,
   `storeRegistryFileState`/`StoreRegistryFile` (файл реестра: `absent`/`present`/`broken` — висячая
   симлинк-ссылка и запись-не-файл неотличимы от «файла нет» по `statSync`; отказ в доступе EACCES/EPERM —
   `broken` через `isNoAccess`: отсутствие обязано быть доказано) и `storeRegistryBrokenInfo`/
@@ -920,8 +923,10 @@
   конфликта; объявления других пакетов не трогаются), `npmNameOfSource` и `gitPathOfSource`
   (имя npm-пакета со scope и `host/путь` git-репозитория),
   `enableStoreRoots` (перенос своего содержимого через `own.move` +
-  симлинк, откат по `own.undo`), `disableStoreRoots` (вместо симлинка — копия общего содержимого;
-  нет симлинка — no-op), `repairStoreRootLinks`
+  симлинк, откат по `own.undo`; `linked` и `unreadable` не трогает — у второго желаемое состояние
+  уже достигнуто), `disableStoreRoots` (вместо симлинка — копия общего содержимого;
+  нет симлинка — no-op), `repairStoreRootLinks` (чинит только `broken`; `unreadable` не трогает:
+  права пересозданием симлинка не чинятся, а рапорт успеха был бы ложью)
 - `src/artifacts.ts` — семантика артефактов pi (чистое): `parseEntries` (запись `+path` — включение,
   `-path` — снятие, `!pattern` — исключение), `disableEntry` (запись снятия относительно каталога
   агента: `-skills/foo`), `itemEnabled`/`itemDisabled` (совпадение с записью перекрывает снятие —
@@ -1159,7 +1164,10 @@
   `doResolveConflict`, второй с `mode: 'store'`; `confirm-orphans` → `removing-orphans` —
   ровно один запуск `doRemoveOrphans`, на репаке процесса — ни одного)
   (включение/выключение хранилища, снимок хранилища для каталога вне `<root>`, корзина файлов),
-  `store.test.ts` — путь хранилища, состояния связи, снимки, `link`/`unlink`/`repair`,
+  `store.test.ts` — путь хранилища, состояния связи (`rootLinkState`/`modelsLinkState`: chmod 000 на путь
+  хранилища — `unreadable`, висячая связь и ENOTDIR — `broken`, со скипом chmod-тестов под root),
+  `storeLinkSummary` (unreadable и перевес broken), `enableStoreRoots`/`repairStoreRootLinks`
+  (целую нечитаемую связь не трогает), снимки, `link`/`unlink`/`repair`,
   состояние файла реестра (`storeRegistryFileState`: нет файла — `absent`; пустой `packages`, битый
   JSON и рабочая ссылка — `present`; висячая ссылка, ссылка на каталог и каталог вместо файла —
   `broken`; chmod 000 на каталог хранилища — тоже `broken`, со скипом под root: права под root не
@@ -1180,6 +1188,8 @@
   переходит на «не подключено» — держит перечитку факта в `reloadCatalog`), включение хранилища в том же
   прогоне (`<store>/settings.json` пишется даже без объявленных пакетов) и каталог хранилища без прав
   (chmod 000 — вкладка говорит «реестр не читается», а не «не подключено»; со скипом под root),
+  `R` на нечитаемом хранилище (chmod 000 при живых связях: статус `status.store-unreadable`,
+  никакого `status.store-repaired`, симлинки целы),
   `app-cancel.test.ts` — сквозной
   `run()`: Esc снимает `pi mcp add`, в статусе «Прервано», `⏳ 0 с` в кадре, Ctrl+C уходит с abort)
   , `create.test.ts` дополнен `cloneEnvironment` (копия дерева, занятые/битые имена, сбой
@@ -1358,6 +1368,12 @@
 - Съёмка демо-GIF — только `demo/` (Python 3, stdlib + бинарный `agg`): в `files`
   package.json `demo/` не входит и в npm-тарбелл не попадает. Пересъёмка меняет
   `docs/demo*.gif` — это артефакты, их коммитят.
+- Сбой fs ≠ отсутствие: любой предикат, превращающий сбой stat/lstat/existsSync в состояние, обязан
+  различать коды errno (`isNoAccess` в `src/store.ts`: EACCES/EPERM — путь не читается, ENOENT/ENOTDIR —
+  записи нет). `existsSync` гасит ЛЮБУЮ ошибку в «нет»: из-за этого chmod 000 на хранилище читался как
+  «отсутствует» (реестр — исправлено: `storeRegistryFileState`/`unreadable`) и как «битая связь»
+  (корни — исправлено: `unreadable` в `linkStateTo`, `R` права не чинит и не рапортует восстановление).
+  Тесты таких отказов — через chmod 000 со скипом под root (права под root не работают).
 - Хранилище моделей: симлинкуется только `models.json` (`models-store.json` и `auth.json`
   остаются в окружении — pi персонализирует их по auth-данным, общий файл смешал бы каталоги).
   Состояния связи — `off`/`linked`/`broken`: обычный файл, заменивший симлинк, неотличим от
@@ -1713,8 +1729,9 @@
   в списке MCP формы окружения; во время проверки повторный R не запускает
   вторую проверку; в суб-экранах (форма добавления, подтверждение удаления) — игнор
 - R на вкладке «Окружения» — починить связи общего хранилища: симлинк `models.json` и
-  битые общие корни — пакетные и артефактные (`rootLinks.* === 'broken'`; на остальных
-  состояниях — ничего)
+  битые общие корни — пакетные и артефактные (`rootLinks.* === 'broken'`). `unreadable` — не битая
+  связь: симлинк цел, нечитаем лишь путь хранилища (нет прав) — ремонт его не трогает, и вместо
+  `status.store-repaired` сообщается `status.store-unreadable`; на остальных состояниях — ничего
 - X на вкладке «Расширения» — удалить пакет из общего хранилища (с подтверждением; в подтверждении
   показан список окружений, которые пакет перестанут использовать — `ext.store.used-by`, а для
   осиротевшего пакета — `ext.store.orphan-unused`; инфо-панель осиротевшего пакета подсказывает
@@ -1940,6 +1957,17 @@
   каретки во всех трёх полях с кареткой, мутация «числовой диапазон вместо категорий» — матрицу
   `isPrintable` и два поля (MCP, поиск каталога), мутация «молчаливый сброс на лимите» — тесты клона,
   формы и сквозной кадр `app-keys-case`.
+- Готов: связь с хранилищем различает «битая» и «нечитаемая» — `linkStateTo` проверяет цель `statSync`,
+  а не `existsSync` (тот гасил EACCES как «нет»): ENOENT/ENOTDIR — висячая связь (`broken`), EACCES/EPERM —
+  связь цела, но путь хранилища не читается (`unreadable` в `ModelsLink`). `R` на `unreadable` не действует
+  (права не чинятся пересозданием симлинка) и сообщает `status.store-unreadable` вместо ложного
+  `status.store-repaired`; `enableStoreRoots` целую связь не трогает; строка «Хранилище» формы не говорит
+  «свои каталоги» (`store.unreadable`), а детализация окружения даёт проблемные строки
+  (`envs.problem.store-unreadable`/`envs.problem.models-unreadable`) и `⚠`. Тесты: chmod 000 со скипом
+  под root (`store.test.ts`, `environments.test.ts`, сквозной `app-store.test.ts`), кадры
+  (`render-envs.test.ts`, `render-store.test.ts`); мутации (возврат `linkStateTo` к `existsSync`, снятие
+  skip в `enableStoreRoots`, снятие unreadable-ветки `R`, снятие `storeUnreadable` из `storeSummaryOf`)
+  роняют свои тесты.
 - Не закрыто осознанно: object-записи `settings.packages` (`{source, …}`) pi-env не читает —
   они невидимы во вкладке и стираются `mergeStoreRegistry` при доноске реестра (идея карточки).
 - Этап 3 (готов, подрез 2b общего хранилища): общие `extensions/`, `skills/`, `prompts/`, `themes/`,
