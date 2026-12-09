@@ -11,6 +11,10 @@
 * именованные клавиши привязки (карточка «Привязать delete/home/end/pageup/pagedown в
   текстовых полях») меняют значение в настоящем TUI: Home/End двигают каретку, Delete
   стирает символ после неё — позитивная сторона, `caret_checks` (отрицательная — `csi_checks`);
+* пагинация списка (карточка «PTY-проверка PgUp/PgDn (pageJump) в списках»): PgDn/PgUp
+  шагают списком «Окружения» длиннее кадра на страницу, окно списка (scrollTop)
+  прокручивается — позитивная сторона, `page_checks` (отрицательная — `csi_checks`:
+  PageUp в текстовом поле — мусор);
 * текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
   строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
@@ -102,12 +106,29 @@ M_LEFT_MID = f"{COPY_BASE}ab{CARET}c"   # ← поставил каретку м
 # Delete снята — «…copyabcz» («z» встаёт за «c» конца «…abc»), Delete==Backspace — «…copyacz».
 M_DELETE_Z = f"{COPY_BASE}abz"
 
+# Фаза «пагинация»: свой песочный корень (`page/`) со списком «Окружения» длиннее
+# кадра: основной + p01..p27 + сепаратор + «Создать» + «Корзина» = 31 строка против 28 строк
+# контента (кадр 100×32, CHROME_ROWS = 4 в src/render.ts). PgDn×3 ведёт курсор 0→10→20→29
+# (зажим: listLength = 30) и прокручивает окно до [3..30] — «Создать» (строка 29) и «Корзина»
+# (строка 30) видны в кадре только при scrollTop > 0; в первом кадре (окно [0..27]) их нет,
+# поэтому появление «Создать» в потоке доказывает прокрутку. Выделенная строка — единственная
+# с префиксом «> », поэтому «> p10» — непрерывный участок потока с конкретным курсором.
+# Имена p01..p27 — с нулём: scan() сортирует localeCompare, и без выравнивания разрядов
+# p10 встал бы между p1 и p2 (индексы маркеров разъехались бы).
+PAGE_ENVS = 27
+M_PAGE_FIRST = "p27"           # первый кадр: окно [0..27], последнее имя списка видно
+M_PGD1 = "> p10"               # PgDn×1: выделенная строка p10 (индекс 10)
+M_PGD2 = "> p20"               # PgDn×2: выделенная строка p20 (индекс 20)
+M_CORZINA = "> Корзина (0)"    # PgDn×3: зажим на последней строке + окно прокручено
+M_PGUP2 = "> p09"              # PgUp×2 от «Корзина» (29→19→9): выделенная строка p09
+
 # CSI-клавиши, которые рассыпались на печатные символы (карточка про escape-последовательности):
 # `Delete` → `~`, `Shift+Right` → `;`, `5`, `C`, `PageUp` → `~`. В поле имени копии это мусор,
 # а отказ валидации имени на Enter выглядел неправдой.
 CSI_DELETE = "\x1b[3~"
 CSI_SHIFT_RIGHT = "\x1b[1;5C"
 CSI_PAGE_UP = "\x1b[5~"
+CSI_PAGE_DOWN = "\x1b[6~"  # позитивная сторона для списков (фаза «пагинация»)
 # Те же семейства последовательностей — но позитивно (карточка «Привязать delete/home/end…»):
 # Home/End/← обязаны двигать каретку поля имени копии, а не становиться мусором.
 CSI_HOME = "\x1b[1~"
@@ -146,8 +167,23 @@ def add_pkg(root: Path, name: str, version: str) -> None:
                {"name": name, "version": version})
 
 
+def make_page_root(path: Path) -> None:
+    """Корень фазы «пагинация»: список «Окружения» длиннее кадра — основной + p01..p27.
+
+    Пустой каталог — полноценное окружение (любая подпапка корня — окружение, её файлы
+    не важны), поэтому список строится одними mkdir. Язык закреплён тем же файлом, что и
+    у основного корня: маркеры фазы — русские строки.
+    """
+
+    path.mkdir(parents=True, exist_ok=True)
+    write_json(path / ".pi-env.json", {"language": "ru"})
+    for i in range(1, PAGE_ENVS + 1):
+        (path / f"p{i:02d}").mkdir(exist_ok=True)
+
+
 def make_fixture(sandbox: Path) -> dict[str, Path]:
-    """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`.
+    """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`,
+    корень фазы «пагинация» `page/` (p01..p27 — список длиннее кадра).
 
     Оба каталога несут свои пакетные корни, чтобы первое включение хранилища
     переезжало содержимое основного агента, а лишняя копия окружения уходила в
@@ -184,8 +220,10 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     (env / "skills" / "sk" / "SKILL.md").write_text("# sk\n", encoding="utf-8")
 
     home.mkdir(parents=True)
+    page_root = sandbox / "page"
+    make_page_root(page_root)
     return {"root": root, "agent": agent, "env": env, "home": home,
-            "store": root / ".store"}
+            "store": root / ".store", "page_root": page_root}
 
 
 def child_env(fx: dict[str, Path], root: Path) -> dict[str, str]:
@@ -364,6 +402,29 @@ def steps_registry(marker: str) -> list[Step]:
     ]
 
 
+def steps_page() -> list[Step]:
+    """Фаза «пагинация»: PgDn/PgUp в списке «Окружения» длиннее кадра — позитивная сторона.
+
+    Гейт шага читается ДО его клавиш, поэтому маркер шага — кадр, из которого клавиши
+    уходят: PgDn×1 уходит из первого кадра (diff не перерисовывает неизменные строки,
+    «p27» в новый окно не вернётся — wait_for=None), PgDn×2 — из «> p10», PgDn×3 — из
+    «> p20» (зажим конца: 29), PgUp×2 — из «> Корзина (0)», Esc — из «> p09».
+    «Создать» и «> Корзина (0)» появляются только в прокрученном окне (scrollTop=3
+    после PgDn×3): в первом кадре (окно [0..27]) их нет — проверку прокрутки держит
+    `page_checks` по всему потоку, а не гейт шага.
+    """
+
+    return [
+        Step(keys=(), wait_for=M_PAGE_FIRST, per_key=0.0, after=0.5),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=None, per_key=0.08, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=M_PGD1, per_key=0.08, after=0.4),
+        Step(keys=(CSI_PAGE_DOWN,), wait_for=M_PGD2, per_key=0.08, after=0.5),
+        Step(keys=(CSI_PAGE_UP, CSI_PAGE_UP), wait_for=M_CORZINA, per_key=0.08, after=0.4),
+        Step(keys=(ESC,), wait_for=M_PGUP2, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
 # ---------------------------------------------------------------- проверки
 
 def expect(checks: list[tuple[bool, str]], ok: bool, label: str) -> None:
@@ -443,6 +504,31 @@ def caret_checks(checks: list[tuple[bool, str]], text: str) -> None:
     expect(checks, M_DELETE_Z in text,
            "Delete стирает символ после каретки: после «abc»+←+Delete имя продолжается «z» "
            "(не «copyabcz» — привязка снята, и не «copyacz» — это Backspace)")
+
+
+def page_checks(checks: list[tuple[bool, str]], text: str) -> None:
+    """Позитивная сторона PgUp/PgDn в списке «Окружения» (фаза «пагинация»).
+
+    Список длиннее кадра (31 строка против 28 строк контента), поэтому PgDn/PgUp видны
+    в кадре двумя признаками: выделенная строка (префикс «> » — только у выделенной)
+    и прокрутка окна (scrollTop): «Создать» (строка 29) и «Корзина» (строка 30)
+    попадают в окно только когда курсор у конца списка. Мутации: снятая ветка
+    pageup/pagedown в `reducerMain` — клавиши шага не перерисовывают кадр (прогон падает
+    по wait_for); ±PAGE_SIZE→±1 — выделенная строка другое имя («> p03» вместо «> p10»);
+    scrollTop→0 — «Создать» и «> Корзина (0)» в поток не попадают; переход по кругу
+    вместо зажима — PgDn×3 вернул бы курсор в начало («> Корзина (0)» пропала бы).
+    """
+
+    expect(checks, M_PGD1 in text,
+           "PgDn ставит курсор на страницу вниз: выделенная строка «> p10» (индекс 10)")
+    expect(checks, M_LIST in text,
+           "окно списка прокрутилось: «Создать» (строка 29) видна в кадре только при "
+           "scrollTop>0 (после PgDn×3 окно = [3..30], первый кадр — [0..27])")
+    expect(checks, M_CORZINA in text,
+           "PgDn×3 зажат на границе: 20+10=30 > 29 — курсор на последней строке "
+           "«> Корзина (0)», а не переход по кругу")
+    expect(checks, M_PGUP2 in text,
+           "PgUp двигает курсор на страницу вверх: 29→19→9 — выделенная строка «> p09»")
 
 
 def tab_checks(checks: list[tuple[bool, str]], text: str) -> None:
@@ -636,9 +722,14 @@ def store_off_checks(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> Non
 
 
 def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
-    log = fx["root"] / ".pi-env.log"
-    lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
-    expect(checks, not lines, f"журнал отладки пуст (скан песочницы без проблем): {lines[:3]}")
+    for key in ("root", "page_root"):
+        root = fx.get(key)
+        if root is None:
+            continue
+        log = root / ".pi-env.log"
+        lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+        expect(checks, not lines,
+               f"журнал отладки {root.name} пуст (скан песочницы без проблем): {lines[:3]}")
 
 
 def fingerprint(dirs: Sequence[Path]) -> dict[str, str]:
@@ -703,6 +794,7 @@ PHASES = (
     ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN,)),
     ("registry-dir", "каталог вместо файла", (M_REGISTRY_BROKEN,)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
+    ("page", "пагинация", (M_PAGE_FIRST,)),
 )
 
 # Файловое состояние `<store>/settings.json` перед фазой (`apply_registry_state`).
@@ -730,13 +822,19 @@ def steps_of(name: str) -> list[Step]:
         return steps_on()
     if name == "off":
         return steps_off()
+    if name == "page":
+        return steps_page()
     return steps_registry(REGISTRY_MARKERS[name])
 
 
 def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespace) -> str:
+    # Фаза «пагинация» живёт на своём корне: список длиннее кадра (p01..p27), окно
+    # прокручивается. На корне фикстуры список короткий (основной + e0), scrollTop
+    # всегда 0 — проверки прокрутки были бы вакуумными.
+    root = fx["page_root"] if name == "page" else fx["root"]
     cast = Path(args.cast.replace("{phase}", name))
-    chunks = record(launch(fx["root"], dist), cwd=REPO, cols=args.cols, rows=args.rows,
-                    env=child_env(fx, fx["root"]), steps=steps_of(name),
+    chunks = record(launch(root, dist), cwd=REPO, cols=args.cols, rows=args.rows,
+                    env=child_env(fx, root), steps=steps_of(name),
                     marker_timeout=args.marker_timeout)
     write_cast(chunks, cast, width=args.cols, height=args.rows, title=f"pi-env ptycheck · {name}")
     return "".join(chunk for _, chunk in chunks)
@@ -755,7 +853,8 @@ def main(argv: Sequence[str]) -> int:
         sandbox.mkdir(parents=True, exist_ok=True)
         fx = {"root": sandbox / "root", "agent": sandbox / "agent",
               "env": sandbox / "root" / ENV_NAME, "home": sandbox / "home",
-              "store": sandbox / "root" / ".store"}
+              "store": sandbox / "root" / ".store", "page_root": sandbox / "page"}
+        make_page_root(sandbox / "page")
     else:
         fx = make_fixture(sandbox)
 
@@ -792,6 +891,11 @@ def main(argv: Sequence[str]) -> int:
             caret_checks(checks, text)
             store_linked_checks(checks, fx)
         elif name == "off":
+            store_off_checks(checks, fx)
+        elif name == "page":
+            page_checks(checks, text)
+            # Фаза «пагинация» гоняет и store-проверки «выключения»: фаза делит каталог
+            # агента фикстуры, и они гарантируют, что прогон страницы её не тронул.
             store_off_checks(checks, fx)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит

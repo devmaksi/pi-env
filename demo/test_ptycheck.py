@@ -9,9 +9,11 @@
 состояния `apply_registry_state`), не выходить зелёным при списке проверок ниже порога
 `MIN_CHECKS` (порог непустоты прогона), не быть вакуумным passing-тесту группы проверок
 (каждая группа хуков держит свой счётчик `*_CHECKS`: хук, ставший no-op, роняет свой тест,
-а не проходит с пустым списком) и не быть вакуумной позитивной проверке привязки клавиш
+а не проходит с пустым списком), не быть вакуумной позитивной проверке привязки клавиш
 (`caret_checks`: каждый маркер ловит свою мутацию — снятая привязка Home/End/Delete и
-Delete==Backspace).
+Delete==Backspace) и позитивной стороне пагинации (`page_checks`: страница PgDn, прокрутка
+окна, зажим конца и страница PgUp — каждая со своей мутацией: снятая привязка, ±1 вместо
+страницы, пропавшая прокрутка, круг).
 """
 
 import contextlib
@@ -24,17 +26,18 @@ from pathlib import Path
 
 from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, ESC, TAB
 from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_END, CSI_HOME,
-                           CSI_LEFT, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT, M_CLONE,
-                           M_CLONE_NAME, M_DELETE_Z, M_END_CONTIG, M_EXT, M_HOME_SPLIT,
+                           CSI_LEFT, CSI_PAGE_DOWN, CSI_PAGE_UP, CSI_SHIFT_RIGHT, M_ABOUT, M_CLONE,
+                           M_CLONE_NAME, M_CORZINA, M_DELETE_Z, M_END_CONTIG, M_EXT, M_HOME_SPLIT,
                            M_INSTALL_BTN, M_INSTALL_HINT, M_LEFT_MID, M_MANUAL_HINT, M_LIST,
-                           M_MCP, M_NAME_INVALID, M_REGISTRY_BROKEN, M_REGISTRY_EMPTY,
-                           M_REGISTRY_PATH, M_SETTINGS, M_STORE_CONFIRM, M_STORE_LINKED,
-                           M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_TRASH, M_TYPE_ABC,
-                           PHASES, PHASE_SETUPS, REGISTRY_MARKERS, TYPED, ENV_NAME, ENV_PKG,
-                           ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_registry_state,
-                           caret_checks, csi_checks, debug_log_check, expect, fingerprint,
-                           make_fixture, read_json, registry_frame_checks, registry_path_marker,
-                           steps_of, steps_on,
+                           M_MCP, M_NAME_INVALID, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2,
+                           M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_SETTINGS,
+                           M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_NOT_CONNECTED, M_STORE_OFF,
+                           M_STORE_ON, M_TRASH, M_TYPE_ABC, PAGE_ENVS, PHASES, PHASE_SETUPS,
+                           REGISTRY_MARKERS, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
+                           MAIN_PKG, MIN_CHECKS, apply_registry_state, caret_checks, csi_checks,
+                           debug_log_check, expect, fingerprint, make_fixture, page_checks,
+                           read_json, registry_frame_checks, registry_path_marker, steps_of,
+                           steps_on, steps_page,
                            store_linked_checks, store_off_checks, stream_checks, tab_checks,
                            too_few_checks, write_json)
 
@@ -55,6 +58,7 @@ LINKED_CHECKS = 30  # store_linked_checks: 7 корней × 3 связи + со
 OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых + деревья пакетов + models.json + артефакты
 # registry_frame_checks: число проверок на состояние реестра (пара «позитив + отрицание»)
 REGISTRY_CHECKS = {"empty": 3, "dangling": 5, "dangling-gone": 5, "dir": 5}
+PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 
 
 def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: int = 1,
@@ -328,6 +332,90 @@ class CaretChecksTest(unittest.TestCase):
                       "глиф каретки маркеров не совпадает с тем, что рисует `sections.ts`")
 
 
+class PageChecksTest(unittest.TestCase):
+    """Позитивная сторона PgUp/PgDn не вакуумна: каждый маркер ловит свою мутацию.
+
+    Мутации фазы «пагинация»: снятая ветка pageup/pagedown в `reducerMain` (клавиши шага
+    не перерисовывают кадр), ±PAGE_SIZE→±1 (выделенная строка — другое имя), scrollTop→0
+    («Создать» и «> Корзина (0)» не попадают в кадр) и переход по кругу вместо зажима конца.
+    """
+
+    CHECKED = (M_PGD1, M_LIST, M_CORZINA, M_PGUP2)
+
+    @staticmethod
+    def stream(*markers: str):
+        return "│".join(markers)
+
+    def test_healthy_stream_passes(self):
+        checks: list[tuple[bool, str]] = []
+        page_checks(checks, self.stream(M_PAGE_FIRST, *self.CHECKED))
+        self.assertEqual(failures(checks), [])
+        self.assertGreaterEqual(len(checks), PAGE_CHECKS)
+
+    def test_each_marker_missing_fails_own_check(self):
+        # снятие каждого маркера роняет РОВНО свой check: остальные три в потоке есть
+        for gone in self.CHECKED:
+            checks: list[tuple[bool, str]] = []
+            page_checks(checks,
+                        self.stream(M_PAGE_FIRST, *[m for m in self.CHECKED if m != gone]))
+            self.assertEqual(len(failures(checks)), 1,
+                             f"пропажа «{gone}» обязана ронять один check")
+
+    def test_unbound_page_keys_mutation_fails(self):
+        # ветка pageup/pagedown снята: клавиши шага не перерисовывают кадр — в потоке
+        # только первый кадр (окно [0..27]: без «Создать», без «> Корзина (0)», без страниц)
+        checks: list[tuple[bool, str]] = []
+        page_checks(checks, self.stream(M_PAGE_FIRST))
+        self.assertEqual(len(failures(checks)), 4)
+
+    def test_page_size_one_mutation_fails(self):
+        # ±PAGE_SIZE→±1: PgDn×3 дал курсор 3 («> p03»), PgUp×2 — 1 («> p01»): маркеров
+        # страницы и прокрутки в потоке нет
+        checks: list[tuple[bool, str]] = []
+        page_checks(checks, self.stream(M_PAGE_FIRST, "> p03", "> p01"))
+        self.assertEqual(len(failures(checks)), 4)
+
+    def test_scroll_broken_mutation_fails(self):
+        # scrollTop→0: PgDn/PgUp работают («> p10», «> p09» есть), но окно не прокручивается —
+        # «Создать» (строка 29) и «> Корзина (0)» (строка 30) в кадр не попадают
+        checks: list[tuple[bool, str]] = []
+        page_checks(checks, self.stream(M_PAGE_FIRST, M_PGD1, M_PGUP2))
+        self.assertEqual(len(failures(checks)), 2)
+        self.assertTrue(all(("прокрут" in f or "Корзина" in f) for f in failures(checks)))
+
+    def test_wrap_mutation_fails(self):
+        # переход по кругу вместо зажима: PgDn×3 с конца вернул бы курсор в начало —
+        # «Создать», «> Корзина (0)» и «> p09» пропали бы (курсор так и не доехал до конца)
+        checks: list[tuple[bool, str]] = []
+        page_checks(checks, self.stream(M_PAGE_FIRST, M_PGD1, M_PGD2))
+        self.assertEqual(len(failures(checks)), 3)
+
+    def test_page_list_geometry(self):
+        # список фазы обязан быть длиннее кадра: иначе прокрутки нет и проверка вакуумна;
+        # «Создать» обязана быть ЗА окном первого кадра, иначе её появление не доказывает прокрутку
+        rows = 1 + PAGE_ENVS + 3          # основной + p01..p27 + сепаратор + «Создать» + «Корзина»
+        content = ROWS - 4                # CHROME_ROWS = 4 (src/render.ts)
+        self.assertGreater(rows, content)
+        self.assertGreater(1 + PAGE_ENVS + 1, content - 1)   # индекс «Создать» > последнего окна
+
+    def test_page_steps_send_page_keys(self):
+        # без шагов с этими байтами проверка фазы «пагинация» была бы вакуумной
+        keys = [k for step in steps_page() for k in step.keys]
+        self.assertGreaterEqual(keys.count(CSI_PAGE_DOWN), 3)
+        self.assertGreaterEqual(keys.count(CSI_PAGE_UP), 2)
+
+    def test_page_step_order_and_gates(self):
+        # гейт шага читается ДО его клавиш: PgDn×1 уходит из первого кадра (diff не
+        # вернёт «p27» — wait_for=None), PgDn×2 из «> p10», PgDn×3 из «> p20», PgUp×2
+        # из «> Корзина (0)» (29→19→9), Esc из «> p09» → выход
+        steps = steps_page()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_PAGE_FIRST, None, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2, EXIT_MARK])
+        self.assertEqual([s.keys for s in steps],
+                         [(), (CSI_PAGE_DOWN,), (CSI_PAGE_DOWN,), (CSI_PAGE_DOWN,),
+                          (CSI_PAGE_UP, CSI_PAGE_UP), (ESC,), ()])
+
+
 class FingerprintTest(unittest.TestCase):
     def test_symlink_dir_and_content_are_distinguished(self):
         with tempfile.TemporaryDirectory() as d:
@@ -577,11 +665,19 @@ class MarkerLocaleTest(unittest.TestCase):
         for marker in (M_HOME_SPLIT, M_END_CONTIG, M_TYPE_ABC, M_LEFT_MID, M_DELETE_Z):
             self.assertIn(base, marker)
 
+    def test_page_markers_use_locale_and_fixture(self):
+        # «> Корзина (0)» построен из словаря: правка `envs.trash` обязана править и маркер;
+        # имена p01..p27 и префикс «> » — фикстура и раскладка списка, не словарь
+        ru = self.ru
+        self.assertEqual(M_CORZINA, "> " + ru["envs.trash"].replace("{n}", "0"))
+        self.assertEqual(M_PAGE_FIRST, f"p{PAGE_ENVS:02d}")
+
     def test_markers_are_distinct(self):
         markers = (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_TRASH, M_STORE_OFF,
                    M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_ON, M_CLONE, M_CLONE_NAME,
                    M_NAME_INVALID, M_REGISTRY_EMPTY, M_REGISTRY_BROKEN, M_INSTALL_BTN,
-                   M_INSTALL_HINT, M_MANUAL_HINT, M_STORE_NOT_CONNECTED, M_REGISTRY_PATH)
+                   M_INSTALL_HINT, M_MANUAL_HINT, M_STORE_NOT_CONNECTED, M_REGISTRY_PATH,
+                   M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
 
@@ -627,7 +723,7 @@ class ThresholdTest(unittest.TestCase):
         import demo.ptycheck as pc
 
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
-                   "store_linked_checks", "store_off_checks", "registry_frame_checks",
+                   "page_checks", "store_linked_checks", "store_off_checks", "registry_frame_checks",
                    "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
@@ -645,7 +741,8 @@ class ThresholdTest(unittest.TestCase):
         self.assertIn("порог непустоты", err.getvalue())
 
     def test_healthy_run_is_above_threshold(self):
-        """Синтетическая сборка обоих этапов добавляет не меньше MIN_CHECKS.
+        """Синтетическая сборка фаз «включение», «выключение» и «пагинация» добавляет
+        не меньше MIN_CHECKS.
 
         Ловит обвал аппарата без настоящего PTY: если хуки перестанут добавляться и
         список опустится ниже порога, тест падает здесь, а зелёный CI-прогон стал бы
@@ -656,11 +753,12 @@ class ThresholdTest(unittest.TestCase):
             fx = make_fixture(Path(d) / "sandbox")
             link_store(fx)
             needles = {name: ns for name, _, ns in PHASES}
-            # Кадр-заглушка со всеми маркерами обоих этапов: порядок первых четырёх
+            # Кадр-заглушка со всеми маркерами этих фаз: порядок первых четырёх
             # вкладок держит tab_checks, а M_LIST обязана появиться после «О программе».
+            page_markers = (M_PAGE_FIRST, M_PGD1, M_PGD2, M_CORZINA, M_PGUP2)
             head = (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_LIST)
             markers = head + tuple(m for m in dict.fromkeys(
-                needles["on"] + needles["off"]) if m not in head)
+                needles["on"] + needles["off"] + page_markers) if m not in head)
             text = fake_stream(markers=markers)
             checks: list[tuple[bool, str]] = []
             stream_checks(checks, text, COLS, ROWS, needles["on"])
@@ -670,6 +768,8 @@ class ThresholdTest(unittest.TestCase):
             unlink_store(fx)
             stream_checks(checks, text, COLS, ROWS, needles["off"])
             store_off_checks(checks, fx)
+            stream_checks(checks, text, COLS, ROWS, needles["page"])
+            page_checks(checks, text)
             debug_log_check(checks, fx)
             expect(checks, True, "живые каталоги не тронуты")
             self.assertEqual(failures(checks), [])
