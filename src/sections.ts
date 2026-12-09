@@ -740,13 +740,19 @@ function storeEmptyState(ctx: Ctx): { line: StrKey; hint: StrKey; warn: boolean;
   // `present` — файл реестра на месте и читается; `broken` — симлинк на отсутствующую цель либо
   // запись-не-файл на пути реестра; `absent` — файла нет вовсе.
   const reg = ctx.state.storeRegistryFile;
-  // Путь хранилища не читается (EACCES/EPERM: нет прав на каталог): это факт о самом пути,
-  // независимый от связи окружений, поэтому проверяется раньше подключённости. «Не подключено»/
-  // «включите хранилище» здесь скрыли бы настоящую причину (каталог есть, его не прочесть),
-  // а «нет общего каталога» была бы неправдой — корень существует, просто недоступен.
-  // Подсказка — ручная починка: ни установка, ни `R` права не чинят.
+  // Путь хранилища не читается (EACCES/EPERM: нет прав на каталог, на сам файл реестра либо
+  // симлинк на нечитаемую запись): это факт о самом пути, независимый от связи окружений,
+  // поэтому проверяется раньше подключённости. «Не подключено»/«включите хранилище» здесь скрыли
+  // бы настоящую причину (каталог есть, его не прочесть), а «нет общего каталога» была бы
+  // неправдой — корень существует, просто недоступен. Подсказка — ручная починка: ни установка,
+  // ни `R` права не чинят; цель ссылки (если она известна) показывается, как у broken-ветки ниже.
   if (reg === 'broken' && ctx.state.storeRegistryBroken?.unreadable === true) {
-    return { line: 'ext.store.registry-broken', hint: 'ext.store.registry-broken.hint', warn: true, path: null };
+    return {
+      line: 'ext.store.registry-broken',
+      hint: 'ext.store.registry-broken.hint',
+      warn: true,
+      path: ctx.state.storeRegistryBroken.target ?? null,
+    };
   }
   // Хранилище подключено, если окружение смотрит в общие пакетные корни (живая связь `linked`
   // или битая, которую чинит `R`) либо если на месте читаемый реестр: пустой `packages` в нём —
@@ -889,9 +895,10 @@ function extList(ctx: Ctx): Section {
       right.push('  ' + t(ctx.lang, 'ext.store.nofiles.path', { v: selectedPkg.path }));
     } else if (selectedPkg.unreadable === true) {
       // «нет файлов» было бы неправдой: каталог существует, его просто не прочесть — и
-      // переустановка не починит права, поэтому без обещания Enter-переустановки
+      // переустановка не починит права, поэтому без обещания Enter-переустановки.
+      // Своя подпись пути («Каталог», а не «Файлы»): файлы тут как раз на месте
       right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.unreadable') + c(ANSI.reset, ctx.useColor));
-      right.push('  ' + t(ctx.lang, 'ext.store.nofiles.path', { v: selectedPkg.path }));
+      right.push('  ' + t(ctx.lang, 'ext.store.unreadable.path', { v: selectedPkg.path }));
     }
     for (const u of storePackageUsage(ctx.envs, selectedPkg.source)) right.push('  ' + u);
     if (orphans.has(selectedPkg.source)) {

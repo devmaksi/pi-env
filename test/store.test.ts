@@ -443,6 +443,56 @@ test('storeRegistryFileState/storeRegistryBrokenInfo: файл реестра б
   assert.deepEqual(storeRegistryBrokenInfo(store), { target: null, installRepairs: false, unreadable: false });
 });
 
+// Ревью-находка: реестр — симлинк на НЕЧИТАЕМУЮ запись. Содержимое не доказано пустым — тот же
+// класс, что нечитаемый обычный файл: `unreadable: true` (guard missingPackages его глушит).
+// Границы: недостающая цель (висячая ссылка) и нечитаемый КАТАЛОГ-цель — не этот случай: реестра
+// как читаемого файла нет, и «нет в реестре» там правда. Под root права не работают — прогон там не выполняется.
+test('storeRegistryBrokenInfo: симлинк на нечитаемую запись — unreadable; на недостающую цель или каталог — нет', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, () => {
+  const store = tmpDir();
+  const file = storeSettingsFile(store);
+  mkdirSync(join(store, 'sub'), { recursive: true });
+  const target = join(store, 'sub', 'settings.json');
+  writeFileSync(target, JSON.stringify({ packages: ['npm:demo'] }));
+  symlinkSync(target, file, 'file');
+  try {
+    // контроль: читаемая цель — никакой нечитаемости
+    assert.equal(storeRegistryBrokenInfo(store).unreadable, false);
+    // нечитаемый файл-цель: содержимое реестра не прочесть — отсутствие не доказано
+    chmodSync(target, 0o000);
+    const info = storeRegistryBrokenInfo(store);
+    assert.equal(info.unreadable, true, 'символьная ссылка на нечитаемый файл-таргет — содержимое не доказано пустым');
+    assert.equal(info.installRepairs, false, 'цель на месте — установка не при чём');
+    assert.equal(storeRegistryFileState(store), 'broken', 'fileState видит файл сквозь ссылку');
+    // путь к цели закрыт правами (каталог в середине пути без execute): тот же класс
+    chmodSync(join(store, 'sub'), 0o000);
+    assert.equal(storeRegistryBrokenInfo(store).unreadable, true, 'цель недоступна из-за прав — отсутствие не доказано');
+    chmodSync(join(store, 'sub'), 0o755);
+    // права восстановлены — прежняя картина
+    chmodSync(target, 0o644);
+    assert.equal(storeRegistryBrokenInfo(store).unreadable, false);
+  } finally {
+    chmodSync(join(store, 'sub'), 0o755);
+    chmodSync(target, 0o644);
+  }
+  // каталог-цель (и нечитаемый): путь — не файл, реестра как читаемого файла нет — «нет в реестре» правда
+  unlinkSync(file);
+  symlinkSync(join(store, 'sub'), file, 'dir');
+  chmodSync(join(store, 'sub'), 0o000);
+  try {
+    const info = storeRegistryBrokenInfo(store);
+    assert.equal(info.unreadable, false, 'каталог-цель — реестра как файла нет, утверждение правдиво');
+    assert.equal(storeRegistryFileState(store), 'broken');
+  } finally {
+    chmodSync(join(store, 'sub'), 0o755);
+  }
+  // висячая ссылка (цели нет вовсе): «нет в реестре» — правда
+  unlinkSync(file);
+  symlinkSync(join(store, 'sub', 'gone.json'), file, 'file');
+  assert.equal(storeRegistryBrokenInfo(store).unreadable, false);
+});
+
 // Подсказка вкладки обязана обещать только то, что pi делает. Проверено на настоящем pi 1.7.0:
 // по оборванной ссылке он пересоздаёт реестр, только когда каталог цели на месте; если каталога
 // цели нет — код выхода 0, «Installed» и ноль созданных файлов.

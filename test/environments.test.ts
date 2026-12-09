@@ -410,6 +410,22 @@ test('scan: нечитаемый реестр не объявляет пакет
     }
     // читаемый пустой реестр — утверждение работает как прежде: это настоящий разрыв, его лечит `S`
     assert.deepEqual(scan(root, store)!.find((e) => e.name === 'dev')!.details.missingPackages, ['npm:pi-zentui']);
+    // Ревью-находка: реестр — симлинк на нечитаемый файл-цель. Содержимое не доказано пустым:
+    // таргет объявляет ДРУГОЙ пакет — читаемый реестр дал бы настоящий разрыв, нечитаемый не должен
+    unlinkSync(settings);
+    mkdirSync(join(store, 'sub'), { recursive: true });
+    const target = join(store, 'sub', 'settings.json');
+    writeFileSync(target, JSON.stringify({ packages: ['npm:other'] }));
+    symlinkSync(target, settings, 'file');
+    try {
+      chmodSync(target, 0o000);
+      assert.deepEqual(scan(root, store)!.find((e) => e.name === 'dev')!.details.missingPackages, [],
+        'ссылка на нечитаемый таргет не доказывает отсутствие');
+    } finally {
+      chmodSync(target, 0o644);
+    }
+    // контроль фикстуры: читаемый таргет с другим пакетом — разрыв настоящий
+    assert.deepEqual(scan(root, store)!.find((e) => e.name === 'dev')!.details.missingPackages, ['npm:pi-zentui']);
   } finally {
     rmSync(root, { recursive: true });
   }

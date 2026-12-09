@@ -358,6 +358,22 @@ test('реестр не читается из-за прав и связанно�
   assert.ok(!s.includes(t('ru', 'ext.store.empty')), s);
 });
 
+// Ревью-находка: unreadable с ИЗВЕСТНОЙ целью ссылки (симлинк на нечитаемую запись) — путь цели
+// показывается (как у broken-ветки ниже), а подсказка остаётся ручной: установка по недоступной
+// ссылке ничего не создаст. installRepairs:true при unreadable:true не обещает установку —
+// нечитаемость проверяется раньше и перекрывает обещание.
+test('unreadable-реестр с известной целью: путь цели и ручная починка, без обещания установки', () => {
+  const state: AppState = {
+    ...st, storePackages: [], storeRegistryFile: 'broken', storeNpmRoot: false,
+    storeRegistryBroken: { target: '/store/sub/settings.json', installRepairs: true, unreadable: true },
+  };
+  const s = render({ state, envs: [env('dev-supo', [])], width: 90, height: 20, ...base });
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.registry-broken')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.path', { v: '/store/sub/settings.json' })), s);
+  assert.ok(s.includes(t('ru', 'ext.store.registry-broken.hint')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.registry-empty.hint')), s);
+});
+
 // Ни файла реестра, ни окружения с общими корнями — это и есть «хранилище не подключено»,
 // прежняя строка и подсказка. Окружение обязано быть со СВОИМИ корнями: связанное окружение —
 // уже подключённое хранилище (см. тест выше).
@@ -851,7 +867,9 @@ test('объявление с нечитаемым каталогом: «кат�
   // счётчик окружений остаётся: объявления окружений настоящие, не читается только каталог
   assert.ok(s.includes(t('ru', 'ext.store.usage', { n: 1 })), s);
   assert.ok(s.includes(t('ru', 'ext.store.unreadable')), s);
-  assert.ok(s.includes('/store/npm/node_modules/demo'), s);
+  // подпись пути — «Каталог», а не «Файлы»: файлы тут как раз на месте, их просто не прочесть
+  assert.ok(s.includes(t('ru', 'ext.store.unreadable.path', { v: '/store/npm/node_modules/demo' })), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.nofiles.path', { v: '/store/npm/node_modules/demo' })), s);
   // переустановка прав не чинит: ни подсказки Enter-переустановки, ни обещания «обновить пакет»
   assert.ok(!s.includes(t('ru', 'ext.store.nofiles.hint')), s);
   assert.ok(!s.includes(t('ru', 'ext.hint.enter')), s);

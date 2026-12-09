@@ -649,10 +649,12 @@ export function storeRegistryFileState(storeDir: string): StoreRegistryFile {
  * иначе обещание установки оказалось бы данным там, где запись невозможна.
  *
  * `unreadable` — путь хранилища или сам файл реестра не читается (EACCES/EPERM: нет прав на
- * каталог либо на запись): ни ссылку, ни содержимое проверить нельзя, и это факт о самом пути,
+ * каталог либо на запись), либо реестр — симлинк на нечитаемую запись (файл-цель без прав,
+ * путь к цели не проходит): содержимое не доказано пустым, и это факт о самом пути,
  * независимый от связи окружений — вкладка обязана показать его и когда хранилище «не
  * подключено» (иначе «не подключено» и совет включить скрыли бы настоящую причину: каталог
- * есть, его просто не прочесть).
+ * есть, его просто не прочесть). Симлинк на недостающую цель и на нечитаемый КАТАЛОГ-цель —
+ * не этот случай: реестра как читаемого файла нет, и «нет в реестре» правда.
  */
 export type StoreRegistryBroken = { target: string | null; installRepairs: boolean; unreadable: boolean };
 
@@ -701,7 +703,27 @@ export function storeRegistryBrokenInfo(storeDir: string): StoreRegistryBroken {
   const target = isAbsolute(link) ? link : resolve(dirname(file), link);
   // цель уже есть (в том числе каталог) → запись по пути не выйдет; каталог цели отсутствует →
   // pi молчит и ничего не пишет; обычный файл на месте каталога цели — то же самое (ENOTDIR)
-  return { target, installRepairs: entryAt(target) === undefined && isDirectory(dirname(target)), unreadable: false };
+  const st = entryAt(target);
+  // содержимое реестра не доказано пустым — тот же класс, что нечитаемый обычный файл
+  // (ветка link === null): симлинк на нечитаемый ФАЙЛ-цель (chmod 000), либо путь к цели не
+  // проходит из-за прав (каталог в середине пути без execute). ENOENT/ENOTDIR — цель действительно
+  // отсутствует (висячая ссылка), и «нет в реестре» правда; каталог-цель — путь не файл,
+  // реестра как читаемого файла нет, утверждение тоже правда
+  let unreadable = false;
+  if (st === undefined) {
+    try {
+      statSync(target);
+    } catch (err) {
+      unreadable = isNoAccess(err);
+    }
+  } else if (st.isFile()) {
+    try {
+      accessSync(target, constants.R_OK);
+    } catch (err) {
+      unreadable = isNoAccess(err);
+    }
+  }
+  return { target, installRepairs: st === undefined && isDirectory(dirname(target)), unreadable };
 }
 
 /** Реестр хранилища: объявления пакетов из `settings.json` каталога хранилища. */

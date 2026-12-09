@@ -299,7 +299,8 @@
   (файлы могут быть на месте, просто нечитаемы), а «каталог не читается»: отсутствие (`missing`)
   обязано быть ДОКАЗАНО (ENOENT/ENOTDIR). Решение даёт `pkgPresence` (`src/catalog.ts`: stat каталога
   + `accessSync(R_OK)` манифеста, errno через `isNoAccess` — экспортируется из `store.ts`). Кадр:
-  маркер `ext.store.unreadable.row`, инфо-панель `ext.store.unreadable` + путь, сводка
+  маркер `ext.store.unreadable.row`, инфо-панель `ext.store.unreadable` + путь подписью
+  `ext.store.unreadable.path` («Каталог:», а не «Файлы»: файлы на месте, их не прочесть), сводка
   `ext.store.unreadable.summary` (сводка `nofiles` считает только настоящие `missing`); Enter по
   такой строке МОЛЧИТ (`enterExtensions` в `src/state.ts`: ни обновления, ни переустановки — `pi
   install` прав не чинит), вместо подсказки Enter — честная `ext.store.unreadable.hint`; `X` работает
@@ -924,8 +925,10 @@
   `accessSync(R_OK)`, stat на последнем компоненте прав на файл не требует) и
   `storeRegistryBrokenInfo`/
   `StoreRegistryBroken` (цель ссылки, можно ли восстановить реестр установкой: pi пишет по оборванной
-  ссылке только когда каталог цели на месте, и `unreadable` — путь (каталог ИЛИ сам файл реестра) не
-  читается из-за прав), `snapshotStoreManifest`,
+  ссылке только когда каталог цели на месте, и `unreadable` — путь (каталог, сам файл реестра ИЛИ
+  цель симлинка: нечитаемый файл-таргет либо путь к цели закрыт правами) не читается из-за прав:
+  содержимое не доказано пустым; недостающая цель (висячая ссылка) и каталог-цель — НЕ `unreadable`:
+  реестра как читаемого файла нет, и «нет в реестре» правда), `snapshotStoreManifest`,
   `storeAgentKey(dir)` (ключ владельца снимка — каталог агента: `<basename>.h<хеш6 от пути>`;
   им оперируют `storeRootSnapshotName`, `storeRootConflicts`, `pruneRootSnapshots`,
   `prunePackageSnapshots`, `pruneAgentSnapshots`, `mergeRootContents`, скан и `pruneTrashSnapshots`),
@@ -1932,6 +1935,24 @@
   `app-store.test.ts` (кадр + ноль pi-команд); мутации «pkgPresence всегда missing», «present без
   проверки читаемости», «убрать guard missingPackages», «Enter по unreadable переустанавливает» и
   «маркер unreadable = нет файлов» убийственные.
+  Раунд ревью (находки 1–3) добил: (1) `storeRegistryBrokenInfo` — симлинк реестра на нечитаемую
+  запись даёт `unreadable: true` (файл-таргет без прав, либо путь к цели закрыт правами — каталог в
+  середине пути без execute), и guard `readMissingPackages` глушит и этот случай: содержимое реестра
+  не доказано пустым; недостающая цель (висячая ссылка) и каталог-цель остаются `unreadable: false` —
+  реестра как читаемого файла нет, «нет в реестре» правда; ветка `unreadable` в `storeEmptyState`
+  показывает цель ссылки (`ext.store.registry-broken.path`) и ручную подсказку — `installRepairs`
+  при `unreadable: true` обещания установки не даёт (установка по недоступной ссылке ничего не
+  создаст); (2) подпись пути в панели нечитаемого каталога — свой ключ `ext.store.unreadable.path`
+  («Каталог: {v}» / "Directory: {v}"), а не `ext.store.nofiles.path` («Файлы»): файлы на месте;
+  (3) `ext.store.unreadable.hint` сформулирован без привязки к «каталогу хранилища» — точный путь
+  показан выше в панели: «Восстановите права на этот каталог» / "Restore permissions on this
+  directory". Тесты: `store.test.ts` (симлинк: нечитаемый файл-таргет → `unreadable`; путь к цели
+  закрыт → `unreadable`; каталог-цель и висячая ссылка → нет; контроль до/после), `environments.test.ts`
+  (таргет объявляет ДРУГОЙ пакет — читаемый дал бы настоящий разрыв, нечитаемый — нет: фикстура
+  различает «глушение» и «правда»)), `render-ext.test.ts` (подпись «Каталог:» + отсутствие
+  «Файлы:» с тем же значением; unreadable с известной целью — путь и ручная подсказка, без
+  обещания установки даже при `installRepairs: true`); мутация «target-ветка всегда unreadable:
+  false» убивает 2 теста.
 - Готов: строки «Промпты» и «Темы» формы — для связанных корней; пиккер — предметы общего каталога
   (`artifactItems`), предзаполнение — по записям `settings.prompts/themes` (`itemEnabled`), отметка —
   предмет виден, снятие — `-prompts/<имя>` / `-themes/<имя>` (`compositionOf` + `outsideEntries`),
