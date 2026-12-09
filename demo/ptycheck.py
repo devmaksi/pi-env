@@ -45,6 +45,12 @@ ENV_NAME = "e0"
 MAIN_PKG = "npm:main-pkg@1.0.0"
 ENV_PKG = "npm:demo-pkg@1.0.0"
 EXIT_MARK = "PIENV_EXIT=0"
+# Порог непустоты прогона — снизу от фактического числа проверок, с запасом на легитимные
+# правки аппарата. Если хуки проверок перестанут добавляться (рефакторинг stream_checks/
+# store_linked_checks, пропавший expect), прогон напечатает «проверок: N, падений: 0» и
+# выйдет с кодом 0 — ложная уверенность того же класса, что регистр буквенных клавиш;
+# ниже порога прогон обязан упасть (код 1).
+MIN_CHECKS = 40
 
 # Маркеры кадра: русские строки из src/locales/ru.json (язык песочницы закреплен в
 # `<root>/.pi-env.json`, как это делает съёмка демо). Язык кадра здесь не проверяется.
@@ -266,6 +272,17 @@ def tag(checks: list[tuple[bool, str]], start: int, phase: str) -> None:
     for i in range(start, len(checks)):
         ok, label = checks[i]
         checks[i] = (ok, f"{phase}: {label}")
+
+
+def too_few_checks(checks: list[tuple[bool, str]]) -> bool:
+    """Список проверок ниже порога непустоты (`MIN_CHECKS`): аппарат проверок не добавился.
+
+    Почти пустой список — не «всё хорошо», а сломанный аппарат: при таком списке
+    «0 падений» ничего не доказывает, поэтому main по этому признаку обязан выйти
+    с кодом 1. Функция чистая — порог проверяется тестами без настоящего PTY.
+    """
+
+    return len(checks) < MIN_CHECKS
 
 
 def stream_checks(checks: list[tuple[bool, str]], text: str, cols: int, rows: int,
@@ -569,6 +586,10 @@ def main(argv: Sequence[str]) -> int:
     print(f"проверок: {len(checks)}, падений: {len(failed)}")
     if failed:
         print("постмортем-касты: " + ", ".join(str(p) for p in casts), file=sys.stderr)
+        return 1
+    if too_few_checks(checks):
+        print(f"порог непустоты: проверок {len(checks)} < {MIN_CHECKS} — хуки проверок "
+              "не добавились, зелёный результат лжив", file=sys.stderr)
         return 1
     print("песочница: " + str(sandbox))
     return 0

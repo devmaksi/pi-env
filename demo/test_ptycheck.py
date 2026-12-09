@@ -2,10 +2,13 @@
 
 Настоящий прогон требует собранного `dist/` и настоящего PTY, поэтому в наборе он не
 участвует. Здесь проверяется сам аппарат проверок: он обязан падать на битом кадре,
-видеть разницу «хранилище включено / выключено» в дереве песочницы и не расходиться со
-словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса).
+видеть разницу «хранилище включено / выключено» в дереве песочницы, не расходиться со
+словарём `src/locales/ru.json` (маркеры кадра — русские строки интерфейса) и не выходить
+зелёным при списке проверок ниже порога `MIN_CHECKS` (порог непустоты прогона).
 """
 
+import contextlib
+import io
 import json
 import shutil
 import tempfile
@@ -18,8 +21,9 @@ from demo.ptycheck import (CSI_DELETE, CSI_DELETE_TAIL, CSI_PAGE_UP, CSI_SHIFT_R
                            M_CLONE_NAME, M_EXT, M_LIST, M_MCP, M_NAME_INVALID,
                            M_SETTINGS, M_STORE_CONFIRM, M_STORE_LINKED, M_STORE_OFF, M_STORE_ON,
                            M_TRASH, PHASES, TYPED, ENV_NAME, ENV_PKG, ALL_ROOTS, EXIT_MARK,
-                           MAIN_PKG, csi_checks, fingerprint, make_fixture, read_json, steps_on,
-                           store_linked_checks, store_off_checks, stream_checks, tab_checks,
+                           MAIN_PKG, MIN_CHECKS, csi_checks, debug_log_check, expect, fingerprint,
+                           make_fixture, read_json, steps_on, store_linked_checks,
+                           store_off_checks, stream_checks, tab_checks, too_few_checks,
                            write_json)
 
 COLS, ROWS = 100, 32
@@ -45,6 +49,49 @@ def rm(path: Path) -> None:
         path.unlink()
     elif path.is_dir():
         shutil.rmtree(path)
+
+
+def link_store(fx: dict[str, Path]) -> None:
+    """Состояние после включения: общие корни, симлинки окружения и основного агента."""
+
+    store, env, agent = fx["store"], fx["env"], fx["agent"]
+    for name in ALL_ROOTS:
+        (store / name).mkdir(parents=True, exist_ok=True)
+        rm(env / name)
+        (env / name).symlink_to(store / name, target_is_directory=True)
+        rm(agent / name)
+        (agent / name).symlink_to(store / name, target_is_directory=True)
+    # содержимое общего корня как его кладёт pi: npm/node_modules/<имя>, git/<host>/<путь>,
+    # а артефакты — файлы (скилл — каталог с SKILL.md)
+    (store / "npm" / "node_modules").mkdir(parents=True, exist_ok=True)
+    (store / "git" / "github.com" / "acme" / "main-ext").mkdir(parents=True, exist_ok=True)
+    (store / "skills" / "sk").mkdir(parents=True, exist_ok=True)
+    (store / "skills" / "sk" / "SKILL.md").write_text("# sk\n", encoding="utf-8")
+    (store / "extensions" / "tool.ts").write_text("export default {};\n", encoding="utf-8")
+    # состав — записи pi относительно каталога агента
+    write_json(agent / "settings.json", {**(read_json(agent / "settings.json")),
+                                         "extensions": ["-extensions/tool.ts"],
+                                         "skills": ["-skills/sk"]})
+    (store / "models").mkdir(parents=True, exist_ok=True)
+    (store / "models" / "models.json").write_text('{"providers": {}}', encoding="utf-8")
+    (env / "models.json").unlink()
+    (env / "models.json").symlink_to(store / "models" / "models.json")
+    (store / "settings.json").write_text(
+        json.dumps({"packages": [ENV_PKG, MAIN_PKG]}), encoding="utf-8")
+    (fx["root"] / ".trash" / "files" / "e0--models.json@1").mkdir(parents=True)
+    (store / "npm.from-e0.h0000ff-1").mkdir()
+    (store / "git.from-e0.h0000ff-1").mkdir()
+
+
+def unlink_store(fx: dict[str, Path]) -> None:
+    """Состояние после выключения: окружение снова со своими копиями, хранилище целое."""
+
+    store, env = fx["store"], fx["env"]
+    for name in ALL_ROOTS:
+        (env / name).unlink()
+        shutil.copytree(store / name, env / name)
+    (env / "models.json").unlink()
+    (env / "models.json").write_text('{"providers": {}}', encoding="utf-8")
 
 
 class StreamChecksTest(unittest.TestCase):
@@ -169,41 +216,10 @@ class StoreChecksTest(unittest.TestCase):
     def sandbox(self, tmp: str) -> dict[str, Path]:
         return make_fixture(Path(tmp) / "sandbox")
 
-    def link(self, fx: dict[str, Path]) -> None:
-        """Состояние после включения: общие корни, симлинки окружения и основного агента."""
-
-        store, env, agent = fx["store"], fx["env"], fx["agent"]
-        for name in ALL_ROOTS:
-            (store / name).mkdir(parents=True, exist_ok=True)
-            rm(env / name)
-            (env / name).symlink_to(store / name, target_is_directory=True)
-            rm(agent / name)
-            (agent / name).symlink_to(store / name, target_is_directory=True)
-        # содержимое общего корня как его кладёт pi: npm/node_modules/<имя>, git/<host>/<путь>,
-        # а артефакты — файлы (скилл — каталог с SKILL.md)
-        (store / "npm" / "node_modules").mkdir(parents=True, exist_ok=True)
-        (store / "git" / "github.com" / "acme" / "main-ext").mkdir(parents=True, exist_ok=True)
-        (store / "skills" / "sk").mkdir(parents=True, exist_ok=True)
-        (store / "skills" / "sk" / "SKILL.md").write_text("# sk\n", encoding="utf-8")
-        (store / "extensions" / "tool.ts").write_text("export default {};\n", encoding="utf-8")
-        # состав — записи pi относительно каталога агента
-        write_json(agent / "settings.json", {**(read_json(agent / "settings.json")),
-                                             "extensions": ["-extensions/tool.ts"],
-                                             "skills": ["-skills/sk"]})
-        (store / "models").mkdir(parents=True, exist_ok=True)
-        (store / "models" / "models.json").write_text('{"providers": {}}', encoding="utf-8")
-        (env / "models.json").unlink()
-        (env / "models.json").symlink_to(store / "models" / "models.json")
-        (store / "settings.json").write_text(
-            json.dumps({"packages": [ENV_PKG, MAIN_PKG]}), encoding="utf-8")
-        (fx["root"] / ".trash" / "files" / "e0--models.json@1").mkdir(parents=True)
-        (store / "npm.from-e0.h0000ff-1").mkdir()
-        (store / "git.from-e0.h0000ff-1").mkdir()
-
     def test_linked_state_passes_linked_checks(self):
         with tempfile.TemporaryDirectory() as d:
             fx = self.sandbox(d)
-            self.link(fx)
+            link_store(fx)
             checks: list[tuple[bool, str]] = []
             store_linked_checks(checks, fx)
             self.assertEqual(failures(checks), [])
@@ -211,7 +227,7 @@ class StoreChecksTest(unittest.TestCase):
     def test_off_checks_are_not_vacuous_on_linked_state(self):
         with tempfile.TemporaryDirectory() as d:
             fx = self.sandbox(d)
-            self.link(fx)
+            link_store(fx)
             checks: list[tuple[bool, str]] = []
             store_off_checks(checks, fx)
             self.assertTrue(failures(checks))
@@ -219,13 +235,8 @@ class StoreChecksTest(unittest.TestCase):
     def test_unlinked_state_passes_off_checks(self):
         with tempfile.TemporaryDirectory() as d:
             fx = self.sandbox(d)
-            self.link(fx)
-            store, env = fx["store"], fx["env"]
-            for name in ALL_ROOTS:
-                (env / name).unlink()
-                shutil.copytree(store / name, env / name)
-            (env / "models.json").unlink()
-            (env / "models.json").write_text('{"providers": {}}', encoding="utf-8")
+            link_store(fx)
+            unlink_store(fx)
             checks: list[tuple[bool, str]] = []
             store_off_checks(checks, fx)
             self.assertEqual(failures(checks), [])
@@ -276,6 +287,81 @@ class MarkerLocaleTest(unittest.TestCase):
         needles = next(needles for name, _, needles in PHASES if name == "on")
         for marker in (M_CLONE, M_CLONE_NAME, M_NAME_INVALID):
             self.assertIn(marker, needles)
+
+
+class ThresholdTest(unittest.TestCase):
+    """Порог непустоты прогона: «проверок: 0, падений: 0» — не зелёный прогон.
+
+    Если хуки проверок перестанут добавляться (рефакторинг stream_checks/
+    store_linked_checks, пропавший expect), прогон напечатает нули и выйдет с кодом 0 —
+    ложная уверенность. Порог обязан ловить обвал аппарата, но не валить здоровый
+    прогон из-за пары удалённых проверок.
+    """
+
+    def test_empty_list_is_below_threshold(self):
+        self.assertTrue(too_few_checks([]))
+
+    def test_threshold_boundary(self):
+        self.assertTrue(too_few_checks([(True, "ok")] * (MIN_CHECKS - 1)))
+        self.assertFalse(too_few_checks([(True, "ok")] * MIN_CHECKS))
+
+    def test_main_returns_1_on_empty_checks(self):
+        """main обязан выйти с кодом 1 при списке проверок ниже порога.
+
+        Аппарат проверок заглушён (хуки не добавляются) — ровно тот случай, ради
+        которого порог существует: прогон без проверок не имеет права быть зелёным.
+        """
+
+        import demo.ptycheck as pc
+
+        stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks",
+                   "store_linked_checks", "store_off_checks", "debug_log_check")
+        saved = {name: getattr(pc, name) for name in stubbed}
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            for name in stubbed:
+                setattr(pc, name, lambda *a, **k: None)
+            with tempfile.TemporaryDirectory() as d:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = pc.main(["--dist", str(pc.REPO / "package.json"),
+                                    "--sandbox", d, "--cast", str(Path(d) / "c.cast")])
+        finally:
+            for name, value in saved.items():
+                setattr(pc, name, value)
+        self.assertEqual(code, 1)
+        self.assertIn("порог непустоты", err.getvalue())
+
+    def test_healthy_run_is_above_threshold(self):
+        """Синтетическая сборка обоих этапов добавляет не меньше MIN_CHECKS.
+
+        Ловит обвал аппарата без настоящего PTY: если хуки перестанут добавляться и
+        список опустится ниже порога, тест падает здесь, а зелёный CI-прогон стал бы
+        ложью. Заодно порог нельзя задирать выше фактического числа проверок.
+        """
+
+        with tempfile.TemporaryDirectory() as d:
+            fx = make_fixture(Path(d) / "sandbox")
+            link_store(fx)
+            needles = {name: ns for name, _, ns in PHASES}
+            # Кадр-заглушка со всеми маркерами обоих этапов: порядок первых четырёх
+            # вкладок держит tab_checks, а M_LIST обязана появиться после «О программе».
+            head = (M_EXT, M_MCP, M_SETTINGS, M_ABOUT, M_LIST)
+            markers = head + tuple(m for m in dict.fromkeys(
+                needles["on"] + needles["off"]) if m not in head)
+            text = fake_stream(markers=markers)
+            checks: list[tuple[bool, str]] = []
+            stream_checks(checks, text, COLS, ROWS, needles["on"])
+            tab_checks(checks, text)
+            csi_checks(checks, text)
+            store_linked_checks(checks, fx)
+            unlink_store(fx)
+            stream_checks(checks, text, COLS, ROWS, needles["off"])
+            store_off_checks(checks, fx)
+            debug_log_check(checks, fx)
+            expect(checks, True, "живые каталоги не тронуты")
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), MIN_CHECKS)
+            self.assertFalse(too_few_checks(checks))
 
 
 if __name__ == "__main__":
