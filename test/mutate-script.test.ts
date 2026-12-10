@@ -570,6 +570,56 @@ test('mutate: таймаут пересборки — дерево сборки 
   assert.equal(read(fx.file), fx.original);
 });
 
+test('mutate: таймаут пересборки — лидер ушёл от SIGTERM, а член группы его игнорирует: живость проверяется по ГРУППЕ, эскалация не раньше grace', async (t) => {
+  // Смешанный случай, который фикстура «дерево сборки» НЕ покрывает: там SIG_IGN на SIGTERM
+  // стоит у ЛИДЕРА, поэтому проверка живости «только по pid лидера» ведёт себя там как
+  // групповая (лидер жив → эскалация → SIGKILL группе → оба мертвы), и мутация
+  // `process.kill(-pid, 0)` → `process.kill(pid, 0)` в groupAlive ВЫЖИВАЛА (ревью 935b1ce,
+  // находка 1: 36/36 зелёных при живом сироте). Здесь наоборот: ЛИДЕР уходит от SIGTERM
+  // (дефолтный обработчик), а ЧЛЕН группы его игнорирует — «лидер мёртв» и «группа жива»
+  // расходятся, и без ГРУППОВОЙ проверки инструмент выпускает сироту, дописывающую dist уже
+  // после его выхода. Член живёт 9 с — дольше окна waitFor (3 с): иначе «мёртв» выполнялось
+  // бы собственной смертью фикстуры, а не kill'ом.
+  const pidFile = 'require("path").join(__dirname, "build.pid")';
+  const fx = projectFixture(t, {
+    withDist: true,
+    buildScript:
+      `const g = require('child_process').spawn(process.execPath,` +
+      ` ['-e', "process.on('SIGTERM',()=>{});setTimeout(()=>{},9000)"]);\n` +
+      `fs.writeFileSync(${pidFile}, process.pid + '\\n' + g.pid + '\\n');\n` +
+      `setTimeout(() => {}, 9000);\n`,
+  });
+  const started = Date.now();
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(r.code, 0, 'код --run проброшен (null — прогон висел: эскалация SIGKILL не сработала)');
+  assert.match(r.stderr, /превышен таймаут 300 мс/);
+  const written = read(join(fx.dir, 'bin', 'build.pid'));
+  const [leaderPid, memberPid] = written.trim().split('\n').map(Number);
+  assert.ok(Number.isInteger(leaderPid) && leaderPid > 0, `pid-файл лидера: ${written}`);
+  assert.ok(Number.isInteger(memberPid) && memberPid > 0, `pid-файла члена группы нет: ${written}`);
+  await waitFor(() => !pidAlive(leaderPid), 3000, `лидер сборки (pid ${leaderPid}) ушёл от SIGTERM`);
+  await waitFor(
+    () => !pidAlive(memberPid),
+    3000,
+    `член ГРУППЫ (pid ${memberPid}) снят SIGKILL по группе — живость проверяется по группе, а не по pid лидера`,
+  );
+  // «Эскалация не раньше grace» — нижней границей, а не замером сверху: раньше grace она
+  // прийти не МОЖЕТ (опрос снимается по истечении grace), а инструмент не выйдет, пока опрос
+  // не снят — интервальный хендл держит event loop (эмпирика: мутация «потолка нет вовсе»
+  // держала процесс 12 с). Поэтому минимум прогона = таймаут (300) + grace (1000) + запуск
+  // --run и пересборки; под нагрузкой прогон только МЕДЛЕННЕЕ, так что нижняя граница не
+  // гонится за флуктуациями, а мутация «эскалация на первом тике» (~0.4 с) падает здесь.
+  assert.ok(
+    elapsed >= 1200,
+    `инструмент вышел через ${elapsed} мс: эскалация не дождалась grace (таймаут 300 + grace 1000)`,
+  );
+  assert.equal(read(fx.file), fx.original);
+});
+
 test('mutate: фаза снятя закрыта — инструмент выходит с выходом сборки, а не отсиживает горизонт впустую', async (t) => {
   // Жёсткий горизонт заводится с АБСОЛЮТНЫМ дедлайном от старта сборки (таймаут + grace
   // эскалации + горизонт) и обязан сниматься выходом сборки: иначе КАЖДЫЙ прогон с таймаутом
