@@ -56,12 +56,14 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   last package or an orphan cleanup — pi leaves `{"packages": []}` in `<store>/settings.json`, and
   the tab printed “Store is not enabled” with “Enable the store in an environment form”: the user
   went to enable what was already enabled. An empty list is now classified by facts instead of by
-  its length (`storeEmptyState`). The store counts as connected when its registry file is on disk
-  **or** any environment looks into the shared package roots (`usesPackageStore`) — the file can be
-  deleted by hand, and on a `linked` connection the form row «Storage» switches the link *off*, so a
-  hint to enable it would have been a lie. With neither the registry nor shared roots the old pair
-  of strings stays; when the shared package root is gone the tab says “The store has no shared
-  package root” with the `R` hint; when both are on disk it says “The store registry is empty:
+  its length (`storeEmptyState`). The store counts as connected by three facts: any environment
+  looks into the shared package roots (`usesPackageStore`), any environment has a broken root that
+  `R` repairs (`hasBrokenRoot` — any of the seven roots, not just `npm`/`git`), **or** its registry
+  file is present **and readable** (`present`; a dangling link or a directory on that path proves
+  nothing). The file can be deleted by hand, and on a `linked` connection the form row «Storage»
+  switches the link *off*, so a hint to enable it would have been a lie. With none of the three the
+  old pair of strings stays; when the shared package root is gone the tab says “The store has no
+  shared package root” with the `R` hint; when both are on disk it says “The store registry is empty:
   no packages” with “＋ Install”.
   The registry file itself is a fact with states, not a boolean: `storeRegistryFileState` returns
   `absent` / `present` / `broken`, because `statSync` follows symlinks and a dangling link (the store
@@ -84,7 +86,7 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   registry no longer produces registry gaps: “Declared outside the store: N” claimed the declaration
   is missing from a file that could not be read, and `S` offered a reconcile whose `pi install` writes
   nothing there — it would have reported success while the link stayed broken. And “the store is
-  connected” is derived from a live (or broken, repairable by `R`) package-root link and a readable
+  connected” is derived from a live (or broken, repairable by `R`) root link and a readable
   registry, not from the registry being unreadable: with nothing linked and no shared root the tab
   says “Store is not enabled” instead of advising `R`, which does nothing on an unlinked environment.
   Side effect of that last rule: environments whose root links are broken are recognised as connected,
