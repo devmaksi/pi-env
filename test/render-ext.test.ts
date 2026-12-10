@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { render, visibleWidth } from '../src/render.js';
+import { render, visibleWidth, wrapVisible } from '../src/render.js';
 import { freshExt, initialState, type AppState } from '../src/state.js';
 import { renderExtTab, formatSize } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
@@ -809,6 +809,101 @@ test('суб-экран приведения реестра: подтвержд�
       assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
       assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
       assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+  }
+});
+
+// ─── перенос длинных строк инфо-панели вместо усечения ──────────────
+
+// Правая колонка усекает длинную строку по ширине (`padRight` в `render`): подсказка
+// `ext.gap.apply` (51 клетка) не влезает в 48 клеток терминала 100 колонок, и строка
+// теряет смысл там, где описано разрушительное действие; так же режутся длинные
+// git:-источники в «В хранилище сейчас / Уйдёт из хранилища». Строки инфо-панели
+// суб-экранов resolve/gap переносятся по ширине колонки (`pushInfoLine`), а не режутся.
+const GIT_LONG = 'git:github.com/devmaksi/pi-env-showcase-extensions';
+const GIT_REF = GIT_LONG + '@v2.0.0';
+
+// Все куски перенесённой строки видны в правой колонке и ни одна строка не шире её:
+// усечение потеряло бы хвост (куски не совпали бы с нарисованными строками).
+function assertInfoLinesWrapped(state: AppState, envs: Environment[], width: number, texts: string[]): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  const sec = renderExtTab(state.ext, ctx);
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, ctx.L.rightWidth)) {
+      assert.ok(sec.right.includes(piece), `w=${width}: кусок «${piece}» строки «${text}» не найден в правой колонке`);
+    }
+  }
+  assert.ok(
+    sec.right.every((l) => visibleWidth(l) <= ctx.L.rightWidth),
+    `w=${width}: строка инфо-панели шире правой колонки (${ctx.L.rightWidth})`,
+  );
+}
+
+test('инфо-панель приведения: длинная подсказка и git-объявление переносятся, а не обрезаются', () => {
+  const envs = [env('dev-supo', [GIT_LONG])];
+  const state: AppState = {
+    ...st,
+    ext: freshExt({ view: 'gap', cursor: 0 }),
+    storeGaps: [{ identity: GIT_LONG, declared: GIT_LONG, registered: [] }],
+  };
+  for (const width of [100, 72]) {
+    assertInfoLinesWrapped(state, envs, width, [
+      t('ru', 'ext.gap.apply'),
+      t('ru', 'ext.gap.declared', { v: GIT_LONG }),
+      t('ru', 'ext.conflict.will-install', { v: GIT_LONG }),
+    ]);
+  }
+});
+
+test('инфо-панель выбора победителя: длинные источники переносятся, а не обрезаются', () => {
+  // Курсор 0 — первый источник по сортировке `conflictSources` (GIT_LONG < GIT_REF):
+  // в реестре стоит проигравший GIT_REF, поэтому «уйдёт» и «установится» — оба длинные.
+  const envs = [env('dev-supo', [GIT_LONG]), env('dev-vtb', [GIT_REF])];
+  const state: AppState = {
+    ...st,
+    storeRegistry: [GIT_REF],
+    ext: freshExt({ view: 'resolve', conflictName: GIT_LONG, cursor: 0 }),
+  };
+  for (const width of [100, 72]) {
+    assertInfoLinesWrapped(state, envs, width, [
+      GIT_LONG,
+      t('ru', 'ext.conflict.in-store', { v: GIT_REF }),
+      t('ru', 'ext.conflict.will-remove', { v: GIT_REF }),
+      t('ru', 'ext.conflict.will-install', { v: GIT_LONG }),
+    ]);
+  }
+});
+
+// Перенос не должен ломать кадр: ровно height строк фиксированной видимой ширины,
+// и хвост подсказки (последнее слово, целиком на одной строке переноса) виден в кадре —
+// усечение резало бы его на середине слова.
+test('кадр суб-экранов resolve/gap на ширинах 100 и 72: перенос не ломает рамку', () => {
+  const gapEnvs = [env('dev-supo', [GIT_LONG])];
+  const gapState: AppState = {
+    ...st,
+    ext: freshExt({ view: 'gap', cursor: 0 }),
+    storeGaps: [{ identity: GIT_LONG, declared: GIT_LONG, registered: [] }],
+  };
+  const resolveEnvs = [env('dev-supo', [GIT_LONG]), env('dev-vtb', [GIT_REF])];
+  const resolveState: AppState = {
+    ...st,
+    storeRegistry: [GIT_REF],
+    ext: freshExt({ view: 'resolve', conflictName: GIT_LONG, cursor: 0 }),
+  };
+  for (const [state, envs, hintTail] of [
+    [gapState, gapEnvs, 'объявленного'],
+    [resolveState, resolveEnvs, 'установлено'],
+  ] as const) {
+    for (const width of [100, 72]) {
+      const s = render({ state, envs, width, height: 24, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 24, `w=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+      }
+      assert.ok(s.includes(hintTail), `w=${width}: хвост строки «${hintTail}» обрезан`);
     }
   }
 });

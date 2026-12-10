@@ -135,6 +135,11 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   packages» (`ext.conflict.foreign`, helper `foreignSources`): the group is keyed by identity, so the
   marker is a guard against sliding back to short-name grouping, which would delete another
   publisher's package.
+  Long lines of these panels wrap within the column width instead of being truncated: the
+  `ext.gap.apply` hint (51 cells) did not fit the 48 cells of a 100-column terminal, and long
+  `git:` sources in «Currently in the store / Leaving the store» were cut mid-word — the meaning
+  was lost exactly where the destructive action is described. Info-panel lines (`pushInfoLine` +
+  `wrapVisible`) now wrap at the right column width; frame tests pin widths 100 and 72.
 - **The conflict group and every package counter are keyed by package identity, not by a short
   name.** pi distinguishes installed packages by `getPackageIdentity`: for npm the scope is part of
   the name, for git it is `host/path` without a ref. So `npm:pi-open-tui` and

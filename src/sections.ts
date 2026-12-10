@@ -1042,6 +1042,23 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
 }
 
 /**
+ * Строка инфо-панели: длинный текст переносится по ширине правой колонки, а не режется —
+ * оборванная подсказка теряет смысл там, где описано разрушительное действие
+ * (`ext.gap.apply`, git:-источники в «В хранилище сейчас / Уйдёт из хранилища»). Перенос
+ * — по видимым клеткам (`wrapVisible`) и ДО стилей: ANSI в тексте переноса нет, а каждый
+ * кусок строки получает тот же стиль, что и целая. В одноколоночной раскладке правая
+ * колонка не рисуется (`rightWidth` = 0) — строка идёт как есть.
+ */
+function pushInfoLine(right: string[], ctx: Ctx, text: string, style?: (s: string) => string): void {
+  const styled = style === undefined ? (s: string): string => s : style;
+  if (ctx.L.rightWidth <= 0) {
+    right.push(styled(text));
+    return;
+  }
+  for (const piece of wrapVisible(text, ctx.L.rightWidth)) right.push(styled(piece));
+}
+
+/**
  * Что выбранный источник сделает с общим хранилищем: какие объявления этого пакета стоят
  * в `<store>/settings.json` сейчас, какие из них уйдут (`pi remove`) и что будет
  * установлено (`pi install`). Отбор — по идентичности (`pkgIdentity`) и по правилу «не
@@ -1052,14 +1069,16 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
 function applyPreview(ctx: Ctx, right: string[], inStore: string[], winner: string | null, showStore: boolean): void {
   const dim = (s: string): string => c(ANSI.dim, ctx.useColor) + s + c(ANSI.reset, ctx.useColor);
   if (showStore) {
-    right.push(inStore.length === 0
-      ? dim(t(ctx.lang, 'ext.conflict.no-store'))
-      : t(ctx.lang, 'ext.conflict.in-store', { v: inStore.join(', ') }));
+    if (inStore.length === 0) {
+      pushInfoLine(right, ctx, t(ctx.lang, 'ext.conflict.no-store'), dim);
+    } else {
+      pushInfoLine(right, ctx, t(ctx.lang, 'ext.conflict.in-store', { v: inStore.join(', ') }));
+    }
   }
   const losers = winner === null ? [] : inStore.filter((s) => s !== winner);
-  if (losers.length > 0) right.push(t(ctx.lang, 'ext.conflict.will-remove', { v: losers.join(', ') }));
+  if (losers.length > 0) pushInfoLine(right, ctx, t(ctx.lang, 'ext.conflict.will-remove', { v: losers.join(', ') }));
   if (winner !== null && !inStore.includes(winner)) {
-    right.push(t(ctx.lang, 'ext.conflict.will-install', { v: winner }));
+    pushInfoLine(right, ctx, t(ctx.lang, 'ext.conflict.will-install', { v: winner }));
   }
 }
 
@@ -1079,18 +1098,18 @@ function extResolveView(ext: ExtState, ctx: Ctx): Section {
   // было бы нечем отличить, а различие источников — весь смысл экрана.
   const srcMax = Math.max(PKG_NAME_MAX, ctx.L.leftWidth - 4);
   sources.forEach((s, i) => left.push(listRow(i, ext.cursor, truncateName(s.source, srcMax), ctx.L.leftWidth, ctx.useColor)));
-  if (conf !== undefined) right.push(bold('⚠ ' + t(ctx.lang, 'ext.store.conflict', { name: conf.name })));
+  if (conf !== undefined) pushInfoLine(right, ctx, '⚠ ' + t(ctx.lang, 'ext.store.conflict', { name: conf.name }), bold);
   // Страховка: группа конфликта строится по идентичности пакета (`packageConflicts`),
   // поэтому чужих пакетов в ней быть не должно. Если они появились — экран обязан это
   // сказать: выбор победителя их объявления не объединит.
   if (conf !== undefined) {
     const foreign = foreignSources(conf.name, conf.declarations.map((d) => d.source));
-    if (foreign.length > 0) right.push(bold('⚠ ' + t(ctx.lang, 'ext.conflict.foreign', { v: foreign.join(', ') })));
+    if (foreign.length > 0) pushInfoLine(right, ctx, '⚠ ' + t(ctx.lang, 'ext.conflict.foreign', { v: foreign.join(', ') }), bold);
   }
   const cur = sources[ext.cursor];
   if (cur !== undefined) {
-    right.push(cur.source);
-    right.push(t(ctx.lang, 'ext.conflict.envs', { v: cur.envs.join(', ') }));
+    pushInfoLine(right, ctx, cur.source);
+    pushInfoLine(right, ctx, t(ctx.lang, 'ext.conflict.envs', { v: cur.envs.join(', ') }));
   }
   // Что реально стоит в реестре <store>/settings.json и что из хранилища уедет: ровно те
   // объявления, которые снимает `doResolveConflict` (фильтр по идентичности группы), плюс
@@ -1100,14 +1119,16 @@ function extResolveView(ext: ExtState, ctx: Ctx): Section {
     ? []
     : (ctx.state.storeRegistry ?? []).filter((s) => pkgIdentity(s) === ext.conflictName);
   applyPreview(ctx, right, inStore, cur === undefined ? null : cur.source, true);
-  right.push(dim(t(ctx.lang, 'ext.conflict.apply')));
+  pushInfoLine(right, ctx, t(ctx.lang, 'ext.conflict.apply'), dim);
   // До подтверждения Enter только спрашивает — строка об этом, чтобы одиночный Enter
   // не выглядел как «готово»; после — сам вопрос о применении выбранного.
-  right.push(ext.confirm
-    ? bold('⚠ ' + t(ctx.lang, 'ext.conflict.confirm', { v: cur === undefined ? '' : cur.source }))
-    : dim(t(ctx.lang, 'ext.conflict.enter')));
-  right.push(dim(t(ctx.lang, 'hint.confirm')));
-  right.push(dim(t(ctx.lang, 'hint.cancel')));
+  if (ext.confirm) {
+    pushInfoLine(right, ctx, '⚠ ' + t(ctx.lang, 'ext.conflict.confirm', { v: cur === undefined ? '' : cur.source }), bold);
+  } else {
+    pushInfoLine(right, ctx, t(ctx.lang, 'ext.conflict.enter'), dim);
+  }
+  pushInfoLine(right, ctx, t(ctx.lang, 'hint.confirm'), dim);
+  pushInfoLine(right, ctx, t(ctx.lang, 'hint.cancel'), dim);
   return { left, right, cursorRow: sources.length === 0 ? -1 : 1 + Math.min(ext.cursor, sources.length - 1) };
 }
 
@@ -1127,22 +1148,22 @@ function extGapView(ext: ExtState, ctx: Ctx): Section {
   gaps.forEach((g, i) => left.push(listRow(i, ext.cursor, truncateName(g.declared, srcMax), ctx.L.leftWidth, ctx.useColor)));
   const g = gaps[ext.cursor];
   if (g !== undefined) {
-    right.push(bold('⚠ ' + t(ctx.lang, 'ext.store.gap.row')));
-    right.push(t(ctx.lang, 'ext.gap.declared', { v: g.declared }));
-    right.push(g.registered.length === 0
+    pushInfoLine(right, ctx, '⚠ ' + t(ctx.lang, 'ext.store.gap.row'), bold);
+    pushInfoLine(right, ctx, t(ctx.lang, 'ext.gap.declared', { v: g.declared }));
+    pushInfoLine(right, ctx, g.registered.length === 0
       ? t(ctx.lang, 'ext.gap.absent')
       : t(ctx.lang, 'ext.gap.registered', { v: g.registered.join(', ') }));
     const users = storePackageUsage(ctx.envs, g.declared);
-    if (users.length > 0) right.push(t(ctx.lang, 'ext.gap.envs', { v: users.join(', ') }));
+    if (users.length > 0) pushInfoLine(right, ctx, t(ctx.lang, 'ext.gap.envs', { v: users.join(', ') }));
     // Разрыв тоже снимает объявление с общего хранилища (`pi remove` проигравшего).
     applyPreview(ctx, right, g.registered, g.declared, false);
-    right.push(dim(t(ctx.lang, 'ext.gap.apply')));
+    pushInfoLine(right, ctx, t(ctx.lang, 'ext.gap.apply'), dim);
   }
   if (ext.confirm) {
-    right.push(bold('⚠ ' + t(ctx.lang, 'ext.conflict.confirm', { v: g === undefined ? '' : g.declared })));
+    pushInfoLine(right, ctx, '⚠ ' + t(ctx.lang, 'ext.conflict.confirm', { v: g === undefined ? '' : g.declared }), bold);
   }
-  right.push(dim(t(ctx.lang, 'hint.confirm')));
-  right.push(dim(t(ctx.lang, 'hint.cancel')));
+  pushInfoLine(right, ctx, t(ctx.lang, 'hint.confirm'), dim);
+  pushInfoLine(right, ctx, t(ctx.lang, 'hint.cancel'), dim);
   return { left, right, cursorRow: gaps.length === 0 ? -1 : 1 + Math.min(ext.cursor, gaps.length - 1) };
 }
 
