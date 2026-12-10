@@ -80,6 +80,25 @@ test('суб-экран клонирования: ошибка имени поп
   assert.ok(s.includes('Окружение с таким именем уже есть'), s);
 });
 
+// Ошибка печаталась сырой (left.push(dim('⚠ ' + cl.error))): padRight резал её по ширине
+// левой колонки, и хвост длинной ошибки (текст сбоя может нести stderr) терялся. Перенос —
+// по ширине левой колонки (в одноколоночной раскладке leftWidth равен внутренней ширине кадра).
+test('суб-экран клонирования: длинная ошибка переносится по ширине левой колонки, а не обрезается', () => {
+  const tail = 'финальное-слооо';
+  const long = 'Окружение с таким именем уже есть: ' + 'детали '.repeat(14) + tail;
+  for (const width of [100, 72, 50, 40]) {
+    const lines = frame(opened({ error: long }), ENVS, width, 24);
+    const s = lines.join('\n');
+    assert.ok(s.includes(tail), `w=${width}: хвост длинной ошибки обрезан`);
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+  }
+});
+
 test('суб-экран клонирования: источник исчез из снимка — кадр всё равно полный', () => {
   const lines = frame(opened(), [], 80, 16);
   assert.equal(lines.length, 16);

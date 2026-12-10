@@ -624,7 +624,9 @@ export function renderCloneTab(cl: CloneState, source: Environment | undefined, 
   left.push(dim(t(ctx.lang, 'clone.from', { name: cl.srcName })));
   left.push(dim('─'.repeat(ctx.L.leftWidth - 2)));
   left.push(listRow(0, 0, t(ctx.lang, 'form.name') + caret, ctx.L.leftWidth, ctx.useColor));
-  if (cl.error !== null) left.push(dim('⚠ ' + cl.error));
+  // Длинная ошибка (текст сбоя может нести stderr) переносится по ширине левой колонки, а не
+  // режется padRight: в одноколоночной раскладке leftWidth равен внутренней ширине кадра
+  if (cl.error !== null) pushInfoLines(left, '⚠ ' + cl.error, ctx.L.leftWidth, dim);
 
   if (source !== undefined) {
     const d = source.details;
@@ -922,7 +924,9 @@ function extList(ctx: Ctx): Section {
     const conf = conflicts.get(pkey(selectedPkg));
     if (conf !== undefined) {
       right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.conflict', { name: conf.name }) + c(ANSI.reset, ctx.useColor));
-      for (const d of conf.declarations) right.push('  ' + d.env + ': ' + d.source);
+      // Сырая печать резала длинный git-источник padRight по ширине панели: терялся хвост —
+      // само перечисляемое объявление. Перенос — по ширине панели минус отступ, висячий отступ
+      for (const d of conf.declarations) pushIndentedLine(right, ctx, d.env + ': ' + d.source);
       // Та же страховка, что и на суб-экране: объявления с другой идентичностью — другие
       // пакеты, и разрешение конфликта их не объединит.
       const foreign = foreignSources(conf.name, conf.declarations.map((d) => d.source));
@@ -934,20 +938,20 @@ function extList(ctx: Ctx): Section {
     const gap = gapOf.get(pkey(selectedPkg));
     if (gap !== undefined) {
       right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.gap.row') + c(ANSI.reset, ctx.useColor));
-      right.push('  ' + t(ctx.lang, 'ext.gap.declared', { v: gap.declared }));
-      right.push('  ' + (gap.registered.length === 0
+      pushIndentedLine(right, ctx, t(ctx.lang, 'ext.gap.declared', { v: gap.declared }));
+      pushIndentedLine(right, ctx, gap.registered.length === 0
         ? t(ctx.lang, 'ext.gap.absent')
-        : t(ctx.lang, 'ext.gap.registered', { v: gap.registered.join(', ') })));
+        : t(ctx.lang, 'ext.gap.registered', { v: gap.registered.join(', ') }));
     }
     if (selectedPkg.missing === true) {
       right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.nofiles') + c(ANSI.reset, ctx.useColor));
-      right.push('  ' + t(ctx.lang, 'ext.store.nofiles.path', { v: selectedPkg.path }));
+      pushIndentedLine(right, ctx, t(ctx.lang, 'ext.store.nofiles.path', { v: selectedPkg.path }));
     } else if (selectedPkg.unreadable === true) {
       // «нет файлов» было бы неправдой: каталог существует, его просто не прочесть — и
       // переустановка не починит права, поэтому без обещания Enter-переустановки.
       // Своя подпись пути («Каталог», а не «Файлы»): файлы тут как раз на месте
       right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.unreadable') + c(ANSI.reset, ctx.useColor));
-      right.push('  ' + t(ctx.lang, 'ext.store.unreadable.path', { v: selectedPkg.path }));
+      pushIndentedLine(right, ctx, t(ctx.lang, 'ext.store.unreadable.path', { v: selectedPkg.path }));
     }
     for (const u of storePackageUsage(ctx.envs, selectedPkg.source)) right.push('  ' + u);
     if (orphans.has(selectedPkg.source)) {
@@ -1055,6 +1059,18 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
  */
 function pushInfoLine(right: string[], ctx: Ctx, text: string, style?: (s: string) => string): void {
   pushInfoLines(right, text, ctx.twoCol ? ctx.L.rightWidth : ctx.inner, style);
+}
+
+/**
+ * Строка инфо-панели с отступом: содержимое переносится по ширине панели минус два пробела
+ * отступа, и каждый кусок получает отступ — висячий отступ (тот же паттерн, что у списка
+ * «  • »). Сырая печать (`lines.push('  ' + text)`) резала длинный git-источник или путь
+ * padRight по ширине панели, и терялся хвост — само перечисляемое значение.
+ */
+function pushIndentedLine(lines: string[], ctx: Ctx, text: string): void {
+  const width = (ctx.twoCol ? ctx.L.rightWidth : ctx.inner) - 2;
+  if (width <= 0) { lines.push('  ' + text); return; }
+  for (const piece of wrapVisible(text, width)) lines.push('  ' + piece);
 }
 
 /**

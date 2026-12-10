@@ -1096,6 +1096,144 @@ test('кадр вкладки «Расширения» с длинным git-и�
   }
 });
 
+// ─── перенос объявлений конфликта/разрыва и путей в инфо-панели extList ───
+
+// Объявления конфликта ('  ' + env + ': ' + source), строки разрыва реестра
+// (ext.gap.declared/registered) и пути «нет файлов»/«каталог не читается» печатались
+// сырыми: padRight резал длинный git-источник или путь по ширине панели, и терялся
+// хвост — само перечисляемое значение. Строка переносится по ширине панели минус
+// отступ в два пробела, и каждый кусок получает отступ (висячий отступ).
+
+// Пакет с git-источником: ключ конфликта/разрыва — идентичность (путь без ref).
+const gitPkg = (source: string): PkgItem => ({
+  source, name: 'pi-env-showcase-extensions', path: 'git/github.com/devmaksi/pi-env-showcase-extensions',
+  version: null, description: null, extensions: [], skills: [],
+});
+
+// Куски перенесённой строки видны с отступом, и отступленная строка не шире панели.
+// Ассерт по ширине — только по отступленным строкам: жирные заголовки и подсказки
+// панели вне рамок этой карточки.
+function assertIndentedPanelWrapped(state: AppState, envs: Environment[], width: number, texts: string[]): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  const sec = renderExtTab(state.ext, ctx);
+  const panel = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  const side = ctx.twoCol ? sec.right : sec.left;
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, panel - 2)) {
+      assert.ok(side.includes('  ' + piece), `w=${width}: кусок «${piece}» строки «${text}» не найден на панели`);
+    }
+  }
+  assert.ok(
+    side.filter((l) => l.startsWith('  ')).every((l) => visibleWidth(l) <= panel),
+    `w=${width}: отступленная строка шире панели (${panel})`,
+  );
+}
+
+test('extList: объявления конфликта с длинным git-источником переносятся, а не обрезаются', () => {
+  const envs = [env('dev-supo', [GIT_LONG]), env('dev-vtb', [GIT_REF])];
+  const state: AppState = { ...st, storePackages: [gitPkg(GIT_LONG)] };
+  const texts = ['dev-supo: ' + GIT_LONG, 'dev-vtb: ' + GIT_REF];
+  for (const width of [100, 72, 50, 40]) assertIndentedPanelWrapped(state, envs, width, texts);
+});
+
+test('extList: строки разрыва реестра с длинным git-источником переносятся, а не обрезаются', () => {
+  const envs = [env('dev-supo', [GIT_LONG])];
+  const state: AppState = {
+    ...st,
+    storePackages: [gitPkg(GIT_LONG)],
+    storeGaps: [{ identity: GIT_LONG, declared: GIT_LONG, registered: [GIT_REF] }],
+  };
+  const texts = [
+    t('ru', 'ext.gap.declared', { v: GIT_LONG }),
+    t('ru', 'ext.gap.registered', { v: GIT_REF }),
+  ];
+  for (const width of [100, 72, 50, 40]) assertIndentedPanelWrapped(state, envs, width, texts);
+});
+
+test('extList: длинный путь «нет файлов» и «каталог не читается» переносятся, а не обрезаются', () => {
+  const longPath = 'npm/node_modules/@some-scope/pi-very-long-package-name-for-path-test';
+  const basePkg: PkgItem = {
+    source: 'npm:' + longPath.slice('npm/node_modules/'.length), name: 'pi-very-long-package-name-for-path-test',
+    path: longPath, version: null, description: null, extensions: [], skills: [],
+  };
+  const envs = [env('dev-supo', [])];
+  const cases: Array<[PkgItem, string]> = [
+    [{ ...basePkg, missing: true }, t('ru', 'ext.store.nofiles.path', { v: longPath })],
+    [{ ...basePkg, unreadable: true }, t('ru', 'ext.store.unreadable.path', { v: longPath })],
+  ];
+  for (const [p, text] of cases) {
+    const state: AppState = { ...st, storePackages: [p] };
+    for (const width of [100, 72, 50, 40]) assertIndentedPanelWrapped(state, envs, width, [text]);
+  }
+});
+
+// Кадр: ровно height строк фиксированной видимой ширины, и ХВОСТ каждой перенесённой
+// строки (последний кусок) виден в колонке — под мутацией «сырая печать без переноса»
+// хвост терялся бы за границей (padRight). Фикстуры подобраны так, что хвост — длинный
+// уникальный фрагмент (≥ 14 клеток): короткий хвост («ons») прошёл бы вакуумно как
+// подстрока имени пакета в списке. Хвост проверяется якорем у границы: «│  <хвост>» —
+// кусок обязан стоять в начале колонки (строка переноса), а не где-то внутри другой
+// строки; граница обязательна и ПОСЛЕ хвоста (пробел доборa или сама граница): хвост
+// объявления — префикс хвоста объявления с ref (ref лишь добавляет «@v2» в конец), и
+// без границы проверка хвоста совпала бы вакуумно со строкой sibling-переноса.
+const GIT_FRAME_SRC = GIT_LONG + '-and-the-final-tail-words-0123456789';
+const GIT_FRAME_REF = GIT_FRAME_SRC + '@v2';
+const PATH_FRAME = 'npm/node_modules/@some-scope/pi-very-long-package-name-for-path-test-fragment-0123456789';
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+test('кадр extList: хвосты объявлений конфликта/разрыва и путей видны, рамка цела', () => {
+  const confEnvs = [env('dev-supo', [GIT_FRAME_SRC]), env('dev-vtb', [GIT_FRAME_REF])];
+  const confState: AppState = { ...st, storePackages: [gitPkg(GIT_FRAME_SRC)] };
+  const gapEnvs = [env('dev-supo', [GIT_FRAME_SRC])];
+  const gapState: AppState = {
+    ...st,
+    storePackages: [gitPkg(GIT_FRAME_SRC)],
+    storeGaps: [{ identity: GIT_FRAME_SRC, declared: GIT_FRAME_SRC, registered: [GIT_FRAME_REF] }],
+  };
+  const pathState: AppState = {
+    ...st,
+    storePackages: [{
+      source: 'npm:pi-gone', name: 'pi-gone',
+      path: PATH_FRAME, version: null, description: null, extensions: [], skills: [], missing: true,
+    }],
+  };
+  const unreadableState: AppState = {
+    ...st,
+    storePackages: [{
+      source: 'npm:pi-gone', name: 'pi-gone',
+      path: PATH_FRAME, version: null, description: null, extensions: [], skills: [], unreadable: true,
+    }],
+  };
+  const cases: Array<[AppState, Environment[], string[]]> = [
+    [confState, confEnvs, ['dev-supo: ' + GIT_FRAME_SRC, 'dev-vtb: ' + GIT_FRAME_REF]],
+    [gapState, gapEnvs, [t('ru', 'ext.gap.declared', { v: GIT_FRAME_SRC }), t('ru', 'ext.gap.registered', { v: GIT_FRAME_REF })]],
+    [pathState, [env('dev-supo', [])], [t('ru', 'ext.store.nofiles.path', { v: PATH_FRAME })]],
+    [unreadableState, [env('dev-supo', [])], [t('ru', 'ext.store.unreadable.path', { v: PATH_FRAME })]],
+  ];
+  for (const [state, envs, texts] of cases) {
+    for (const width of [100, 72, 50, 40]) {
+      const s = render({ state, envs, width, height: 40, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 40, `w=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+      }
+      for (const text of texts) {
+        const pieces = wrapVisible(text, panelWidth(width) - 2);
+        // фикстура обязана давать перенос: без второго куска проверка хвоста вакуумна
+        assert.ok(pieces.length > 1, `w=${width}: строка «${text}» не переносится — фикстура сломана`);
+        const tail = pieces[pieces.length - 1]!;
+        // якорь у границы с обеих сторон: «│  <хвост>» + пробел добора или граница
+        const tailRe = new RegExp('│  ' + escapeRe(tail) + '[ │]');
+        assert.ok(tailRe.test(s), `w=${width}: хвост строки «${text}» («${tail}») обрезан`);
+      }
+    }
+  }
+});
+
 // ─── объявление реестра без файлов пакета в <store>/npm ──────────────
 
 // Такое объявление переживает сбой `pi install`, ручную чистку дерева и переезд PI_ENV_STORE.
