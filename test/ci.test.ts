@@ -151,6 +151,25 @@ test('tests.yml: PTY-регрессия собранного бинаря — ш
 });
 
 /**
+ * Юнит-тесты PTY-стенда (`demo/test_ptycast.py`) — часть проверки, а не «ручная команда»:
+ * тест таймаута группы процессов проверял убийство pgrep'ом по системе и молча ломался,
+ * когда его никто не гонял.
+ * Порядок важен: шаг идёт после `npm test` и перед PTY-регрессией (быстрый красный тест ловится раньше).
+ */
+test('tests.yml: юнит-тесты PTY-стенда — шаг проверки после npm test', () => {
+  const y = repo('.github/workflows/tests.yml');
+  assert.match(y, /python3 -m unittest demo\.test_ptycast/,
+    'tests.yml: нет demo.test_ptycast — тест таймаута группы процессов снова не проверяется автоматически');
+  const at = y.indexOf('python3 -m unittest demo.test_ptycast');
+  assert.ok(y.indexOf('npm test') < at, 'tests.yml: тесты стенда обязаны идти после «npm test»');
+  assert.ok(at < y.indexOf('python3 -m unittest demo.test_ptycheck'),
+    'tests.yml: тесты стенда обязаны идти перед PTY-регрессией собранного бинаря');
+  for (const f of WORKFLOWS) {
+    assert.doesNotMatch(repo(f), /ptycast/, `${f}: своя копия юнит-тестов стенда — источник правды снова два`);
+  }
+});
+
+/**
  * Замер кадра — часть гейта качества кадра, а не «ручная команда»: `bench/paint-bench.ts`
  * утверждает пороги байт/репок, «репок идентичного состояния = 1 репок» и инвариант кадра
  * (ровно height строк фиксированной видимой ширины), а шаг стоит в реюз-воркфлоу, поэтому

@@ -145,6 +145,12 @@ stale with every new check. Each take is kept as `demo/out/ptycheck-<take>.cast`
 post-mortems. Markers are strings from `src/locales/ru.json`; `demo/test_ptycheck.py`
 fails if they drift apart.
 
+A separate step right after `npm test` runs the stand's unit tests —
+`python3 -m unittest demo.test_ptycast` (cast format, marker waits, the process-group kill
+checked by `killpg` on the group id carried by the TimeoutError instead of a system-wide
+`pgrep -f`). Its agg-rendering test skips when the agg binary, the NerdFonts fonts and
+`identify` are absent — the runner ships none of those, while a local run has them all.
+
 The same command runs in CI: `.github/workflows/tests.yml` has a step after `npm test` —
 `python3 -m unittest demo.test_ptycheck` (the checks themselves, without a PTY) followed by
 `python3 -m demo.ptycheck`. Both callers invoke that reusable workflow, `ci.yml` (push/PR) and
@@ -155,7 +161,7 @@ is never published. Nothing extra is needed on the runner — `python3` ships wi
 The “live directories untouched” check is meaningful on the runner too: the stand-in fixture
 described above gives the snapshot real content there as well — without it the runner has no
 live directories to watch, and the check would compare two empty snapshots.
-`test/ci.test.ts` keeps the step in place and forbids `ci.yml` and `publish.yml` from
+`test/ci.test.ts` keeps both steps in place and forbids `ci.yml` and `publish.yml` from
 running their own copy.
 
 A detailed description of the environments model, current status, and roadmap — in

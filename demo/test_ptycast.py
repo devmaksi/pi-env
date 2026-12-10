@@ -482,23 +482,41 @@ class MarkerTimeoutTest(unittest.TestCase):
 
     def test_timeout_kills_the_whole_process_group(self):
         marker = "markera-zdes-net"
+        # Процесс системы со той же строкой "sleep 25" в командной строке — ровно то,
+        # из-за чего старый тест был хрупким: pgrep -f находил любой такой процесс,
+        # включая обёртку запуска. Проверка должна считаться только с группой стенда.
+        unrelated = subprocess.Popen(["sleep", "25"])
         try:
-            record(
-                ["bash", "--norc", "--noprofile", "-c",
-                 "printf ready; sleep 25 & sleep 25"],
-                cwd=REPO, cols=90, rows=26, env=SHELL_ENV,
-                steps=[
-                    Step(keys=(), wait_for="ready", per_key=0.0, after=0.2),
-                    Step(keys=(), wait_for=marker, per_key=0.0, after=0.0),
-                ],
-                marker_timeout=1.0,
-            )
-            self.fail("ожидался TimeoutError")
-        except TimeoutError:
-            pass
-        time.sleep(0.5)
-        left = subprocess.run(["pgrep", "-f", "sleep 25"], capture_output=True, text=True)
-        self.assertEqual(left.stdout.strip(), "", "группа процессов осталась живой после таймаута")
+            pgid = None
+            try:
+                record(
+                    ["bash", "--norc", "--noprofile", "-c",
+                     "printf ready; sleep 25 & sleep 25"],
+                    cwd=REPO, cols=90, rows=26, env=SHELL_ENV,
+                    steps=[
+                        Step(keys=(), wait_for="ready", per_key=0.0, after=0.2),
+                        Step(keys=(), wait_for=marker, per_key=0.0, after=0.0),
+                    ],
+                    marker_timeout=1.0,
+                )
+                self.fail("ожидался TimeoutError")
+            except TimeoutError as caught:
+                pgid = getattr(caught, "pgid", None)
+            self.assertIsInstance(pgid, int,
+                                  "TimeoutError обязан нести group id, чтобы тест проверял именно убитую группу")
+            # Пустая группа ловит ProcessLookupError. Никакого pgrep по всему пути:
+            # обёртка запуска и любой соседний sleep с той же строкой совпали бы.
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(pgid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            self.fail("группа процессов осталась живой после таймаута")
+        finally:
+            unrelated.kill()
+            unrelated.wait()
 
 
 class SignalDeliveryTest(unittest.TestCase):

@@ -402,6 +402,14 @@ def record(
             f"хвост вывода: {tail(ERROR_TAIL_LIMIT)!r}"
         )
         error.chunks = list(chunks)
+        # Группа процессов, которую убил стенд: тест проверяет именно её (killpg),
+        # а не pgrep по всей системе — pgrep -f совпал бы с любой командой,
+        # чья строка содержит фразу (включая обёртку запуска теста). pgid снимается
+        # в момент raise, до kill в finally: процесс ещё жив и является лидером группы.
+        try:
+            error.pgid = os.getpgid(proc.pid)
+        except (ProcessLookupError, PermissionError):
+            error.pgid = None
         raise error
 
     window_start = 0
