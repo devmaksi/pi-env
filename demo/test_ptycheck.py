@@ -43,6 +43,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,7 +83,8 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            csi_checks, debug_log_check, enable_unparsable_checks,
                            enable_unparsable_setup, enable_unreadable_checks,
                            enable_unreadable_setup, expect, fingerprint,
-                           form_page_checks, gap_checks, gap_setup, hangup_checks, make_fixture,
+                           form_page_checks, gap_checks, gap_setup, hangup_checks, lock_path_for,
+                           make_fixture,
                            narrow_layout_checks, page_checks, sigint_checks,
                            phase_dims, phase_skip_reason, proc_dead, proc_state,
                            proc_stat_state, read_json, read_pi_log,
@@ -97,7 +99,8 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            steps_registry_repair,
                            steps_repair, steps_store_unreadable, store_linked_checks, store_off_checks,
                            store_unreadable_checks, store_unreadable_ext_checks, stream_checks,
-                           sub_page_checks, tab_checks, too_few_checks, write_json, child_env)
+                           sub_page_checks, tab_checks, too_few_checks, try_lock_run, write_json,
+                           child_env)
 
 COLS, ROWS = 100, 32
 RU = Path(__file__).resolve().parent.parent / "src" / "locales" / "ru.json"
@@ -3496,6 +3499,97 @@ class SelectPhasesTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("порог непустоты пропущен", out.getvalue())
         self.assertNotIn("порог непустоты", err.getvalue())
+
+
+class RunLockTest(unittest.TestCase):
+    """Advisory-лок прогона: два параллельных demo.ptycheck не делят одну песочницу.
+
+    Гонка, закреплённая карточкой: `make_fixture` одной сессии делает rmtree посреди
+    прогона другой (наблюдено 10.12: `<store>` исчез под курсором — FileNotFoundError
+    в `apply_registry_state`). Дерево общее для параллельных карточек, столкновение
+    воспроизводимо.
+    """
+
+    def test_lock_file_is_a_sibling_of_the_sandbox(self):
+        # лок — сосед песочницы, а не её содержимое: rmtree фикстуры песочницу сносит,
+        # лок переживает; разные --sandbox дают разные локи
+        self.assertEqual(lock_path_for(Path("/tmp/x/demo/out/ptycheck")),
+                         Path("/tmp/x/demo/out/ptycheck.lock"))
+
+    def test_acquire_then_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            sandbox = Path(d) / "sandbox"
+            fd = try_lock_run(sandbox)
+            self.assertIsNotNone(fd)
+            os.close(fd)
+            fd2 = try_lock_run(sandbox)
+            self.assertIsNotNone(fd2)
+            os.close(fd2)
+
+    def test_held_lock_blocks_second_acquire(self):
+        with tempfile.TemporaryDirectory() as d:
+            sandbox = Path(d) / "sandbox"
+            fd = try_lock_run(sandbox)
+            self.assertIsNotNone(fd)
+            self.assertIsNone(try_lock_run(sandbox))
+            os.close(fd)
+            self.assertIsNotNone(try_lock_run(sandbox))
+
+    def test_different_sandboxes_do_not_conflict(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = try_lock_run(Path(d) / "sa")
+            b = try_lock_run(Path(d) / "sb")
+            self.assertIsNotNone(a)
+            self.assertIsNotNone(b)
+            os.close(a)
+            os.close(b)
+
+    def test_lock_released_on_process_death(self):
+        # flock живёт, пока жив дескриптор процесса: убитый прогон не оставляет
+        # устаревшего лока (в отличие от лок-файла, созданного вручную)
+        with tempfile.TemporaryDirectory() as d:
+            sandbox = Path(d) / "sandbox"
+            child = subprocess.Popen(
+                [sys.executable, "-c",
+                 "import sys, time\n"
+                 "sys.path.insert(0, sys.argv[1])\n"
+                 "from pathlib import Path\n"
+                 "from demo.ptycheck import try_lock_run\n"
+                 "fd = try_lock_run(Path(sys.argv[2]))\n"
+                 "print(fd is not None, flush=True)\n"
+                 "time.sleep(30)\n", str(REPO), str(sandbox)],
+                stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(child.stdout.readline().strip(), "True")
+                self.assertIsNone(try_lock_run(sandbox))
+            finally:
+                child.kill()
+                child.wait(timeout=10)
+                if child.stdout:
+                    child.stdout.close()
+            fd = try_lock_run(sandbox)
+            self.assertIsNotNone(fd)
+            os.close(fd)
+
+    def test_main_exits_2_when_sandbox_busy(self):
+        """main при занятом локаке выходит с кодом 2 и ясной причиной — песочницу не трогает."""
+
+        import demo.ptycheck as pc
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            sandbox = Path(d) / "sandbox"
+            fd = try_lock_run(sandbox)
+            self.assertIsNotNone(fd)
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = pc.main(["--dist", str(pc.REPO / "package.json"),
+                                    "--sandbox", str(sandbox), "--only", "on"])
+            finally:
+                os.close(fd)
+            self.assertEqual(code, 2)
+            self.assertIn("занята", err.getvalue())
+            self.assertFalse(sandbox.exists())
 
 
 if __name__ == "__main__":

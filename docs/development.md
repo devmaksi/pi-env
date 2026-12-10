@@ -123,7 +123,10 @@ npm run build && python3 -m demo.ptycheck    # ~20 s, exit code 1 on the first f
 `PI_CODING_AGENT_DIR` and `HOME` all point inside `demo/out/ptycheck/`, so the live agent
 directory of whoever runs the check is never touched — its snapshot (symlink-vs-directory state
 of `npm/` and `git/`, hashes of `settings.json`, `models.json`, `mcp.json`) is compared before
-and after instead. Two takes: storage turned on and turned off, from the environment edit form —
+and after instead. The run is guarded by an advisory lock (`demo/out/ptycheck.lock`, flock): the
+tree is shared by parallel sessions, so a second concurrent run exits with code 2 instead of
+corrupting the first one's sandbox; the lock file sits next to the sandbox (different
+`--sandbox` values never conflict), and flock is released on process death. Two takes: storage turned on and turned off, from the environment edit form —
 the first take types that shortcut as capital `E` (the way the on-screen hint prints it), the
 second as lowercase `e`, so both registers of a letter hotkey are exercised on a real TUI.
 The checks cover the frame (alt-screen in and out, every cursor address inside the frame,

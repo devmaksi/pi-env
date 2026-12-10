@@ -112,6 +112,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -2601,6 +2602,37 @@ def fingerprint(dirs: Sequence[Path]) -> dict[str, str]:
     return out
 
 
+def lock_path_for(sandbox: Path) -> Path:
+    """Файл лока прогона — СОСЕДНИЙ песочнице, а не внутри неё: `make_fixture` сносит
+    песочницу rmtree'ом, и лок внутри неё пережил бы только случайный порядок.
+    Лок производен от пути песочницы: разные `--sandbox` не конфликтуют, у дефолтной
+    песочницы один лок на все прогоны в дереве."""
+
+    return sandbox.with_name(sandbox.name + ".lock")
+
+
+def try_lock_run(sandbox: Path) -> int | None:
+    """Advisory-лок прогона: fd с захваченным `flock`, либо `None` — песочница занята.
+
+    Две сессии на общем дереве не имеют права делить одну песочницу: `make_fixture`
+    одной делает rmtree посреди прогона другой (наблюдено 10.12: `<store>` исчез под
+    курсором — FileNotFoundError в `apply_registry_state`). `flock` освобождается
+    смертью процесса — устаревшего лока не бывает (в отличие от лок-файла, созданного
+    вручную и забытого убитым прогоном), а второй прогон выходит сразу с ясной причиной
+    вместо тихой порчи чужой песочницы и общих cast-файлов.
+    """
+
+    path = lock_path_for(sandbox)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
 def live_dirs() -> list[Path]:
     """Живые каталоги, которые прогон не имеет права трогать."""
 
@@ -2857,6 +2889,14 @@ def main(argv: Sequence[str]) -> int:
     # они висячие (цель резолвится от каталога ссылки, а не от CWD прогона).
     sandbox = Path(args.sandbox).resolve()
     (REPO / "demo" / "out").mkdir(parents=True, exist_ok=True)
+    # Лок — ДО любых файловых операций прогона (rmtree фикстуры, setup фаз): второй
+    # одновременный прогон обязан выйти сразу, а не стереть песочницу первого.
+    # fd держим до конца процесса — flock живёт, пока жив дескриптор.
+    lock_fd = try_lock_run(sandbox)
+    if lock_fd is None:
+        print(f"песочница {sandbox} занята другим прогоном demo.ptycheck — дождитесь его "
+              f"окончания или укажите свой --sandbox", file=sys.stderr)
+        return 2
     if args.keep:
         sandbox.mkdir(parents=True, exist_ok=True)
         fx = {"root": sandbox / "root", "agent": sandbox / "agent",
