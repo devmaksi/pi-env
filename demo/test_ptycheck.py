@@ -54,9 +54,10 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            SIGINT_FIXTURE_TEXT, SIGINT_MARKER,
                            M_ABOUT, M_CLONE, M_CLONE_NAME, M_CONFLICT_BUSY,
                            M_CONFLICT_CONFIRM, M_CONFLICT_DONE, M_CONFLICT_IN_STORE,
-                           M_CONFLICT_TITLE, M_CONFLICT_UNRESOLVED, M_CONFLICT_WILL_INSTALL,
+                           M_CONFLICT_TITLE, M_CONFLICT_UNPARSED, M_CONFLICT_UNRESOLVED,
+                           M_CONFLICT_WILL_INSTALL,
                            M_CONFLICT_WILL_REMOVE,
-                           M_CORZINA, M_CORRUPT_REASON, M_DELETE_Z, M_ENABLE_UNREADABLE, M_END_CONTIG, M_EXT, M_FORM_ROW,
+                           M_CORZINA, M_CORRUPT_REASON, M_DELETE_Z, M_ENABLE_UNPARSED, M_ENABLE_UNREADABLE, M_END_CONTIG, M_EXT, M_FORM_ROW,
                            M_FT01, M_FT11, M_FT21, M_FT30, M_FTUP, M_GAP_BUSY,
                            M_GAP_CONFIRM, M_GAP_DECLARED, M_GAP_DONE, M_GAP_TITLE,
                            M_GAP_WILL_INSTALL, M_GAP_WILL_REMOVE, M_HOME_SPLIT, M_INSTALL_BTN,
@@ -72,11 +73,14 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            NARROW_ROWS, PAGE_ENVS, PGSUB_ENVS, PGSUB_TRASH, PHASES, PHASE_DEPS,
                            PHASE_SETUPS, PI_LOG_NAME, PI_UNPINNED, REPO, REGISTRY_MARKERS,
                            TYPED, ENV_NAME, ENV_PKG, ENABLE_PKG, ENABLE_PKG_NAME,
-                           PGFORM_TOOLS, ROOT_SENSITIVE_PHASES, select_phases,
+                           PGFORM_TOOLS, ROOT_SENSITIVE_PHASES, UNPARSED_REGISTRY_CONFLICT,
+                           UNPARSED_REGISTRY_ENABLE, select_phases,
                            ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_phase_setup,
                            apply_registry_state, break_links, caret_checks, conflict_checks,
-                           conflict_setup, conflict_unreadable_checks, conflict_unreadable_setup,
-                           csi_checks, debug_log_check, enable_unreadable_checks,
+                           conflict_setup, conflict_unparsable_checks, conflict_unparsable_setup,
+                           conflict_unreadable_checks, conflict_unreadable_setup,
+                           csi_checks, debug_log_check, enable_unparsable_checks,
+                           enable_unparsable_setup, enable_unreadable_checks,
                            enable_unreadable_setup, expect, fingerprint,
                            form_page_checks, gap_checks, gap_setup, hangup_checks, make_fixture,
                            narrow_layout_checks, page_checks, sigint_checks,
@@ -86,7 +90,8 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            registry_loop_checks, registry_loop_setup,
                            registry_path_marker, registry_repair_checks, registry_repair_setup,
                            repair_checks, restore_registry_mode,
-                           steps_conflict, steps_conflict_unreadable, steps_enable_unreadable,
+                           steps_conflict, steps_conflict_unparsable, steps_conflict_unreadable,
+                           steps_enable_unparsable, steps_enable_unreadable,
                            steps_gap, steps_narrow, steps_of, steps_on, steps_page, steps_pgform,
                            steps_pgsub,
                            steps_registry_repair,
@@ -122,6 +127,8 @@ CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агент�
 GAP_CHECKS = 5      # gap_checks: реестр + объявления не перезаписаны + порядок + каталог
 CONFLICT_UNREADABLE_CHECKS = 7  # conflict_unreadable_checks: 2 пары кадра + объявления env/агента + реестр + pi-команды + режим cleanup
 ENABLE_UNREADABLE_CHECKS = 6   # enable_unreadable_checks: 2 пары кадра + связь включения + pi-команды + реестр + режим cleanup
+CONFLICT_UNPARSED_CHECKS = 6  # conflict_unparsable_checks: 2 пары кадра + объявления env/агента + реестр + pi-команды (cleanup-режима нет: setup прав не снимал)
+ENABLE_UNPARSED_CHECKS = 5    # enable_unparsable_checks: 2 пары кадра + связь включения + pi-команды + реестр (cleanup-режима нет: setup прав не снимал)
 NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
 SUB_PAGE_CHECKS = 5  # sub_page_checks: суб-экран открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
 FORM_PAGE_CHECKS = 5  # form_page_checks: пикер открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
@@ -1659,6 +1666,254 @@ class EnableUnreadableChecksTest(unittest.TestCase):
         self.assertEqual(len(steps_of("enable-unreadable")), 7)
 
 
+class ConflictUnparsableChecksTest(unittest.TestCase):
+    """Фаза `conflict-unparsable` не вакуумна: ложный рапорт разрешения, полуперевисанные
+    объявления, тронутый реестр и pi-команды в неразбираемый реестр роняют свои проверки."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        link_store(fx)
+        apply_phase_setup(fx, "conflict-unparsable")
+        return fx
+
+    def healthy_text(self) -> str:
+        return fake_stream(markers=(M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_UNPARSED))
+
+    def check(self, fx: dict[str, Path], text: str,
+              invocations: list[tuple[str, list[str]]] | None = None) -> list[tuple[bool, str]]:
+        checks: list[tuple[bool, str]] = []
+        conflict_unparsable_checks(checks, text, fx, invocations or [])
+        return checks
+
+    def test_guard_result_passes(self):
+        # итог полного прогона после фазы: guard отказал операции — объявления и реестр
+        # целы (trailing commas на месте), pi-команд нет
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), CONFLICT_UNPARSED_CHECKS)
+
+    def test_false_resolved_report_fails(self):
+        # мутация «убрать guard»: doResolveConflict поверил бы терпимому разбору (объявления
+        # реестра видны), перезаписал бы объявления группы и запустил pi-команды: `pi remove`
+        # проигравшего — exit 1 «No matching package» со stack'ом pi в статусе, `pi install`
+        # победителя — exit 0 «Installed» и ноль записанных байт (эмпирика pi 1.8.0):
+        # рапорт «победитель…» оставил бы хранилище неприведённым
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            write_json(fx["agent"] / "settings.json",
+                       {**read_json(fx["agent"] / "settings.json"), "packages": [PI_UNPINNED]})
+            write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED]})
+            invocations = [(str(fx["store"]), ["remove", MAIN_PKG]),
+                           (str(fx["store"]), ["install", PI_UNPINNED])]
+            text = fake_stream(markers=(M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_DONE))
+            checks = self.check(fx, text, invocations)
+            # 5: причина кадра + ложный рапорт + объявления агента + реестр + pi-команды
+            # (объявления окружения совпадают с победителем — их проверка проходит)
+            self.assertEqual(len(failures(checks)), 5)
+
+    def test_success_report_alone_fails(self):
+        # кадр лжёт об разрешении (диск цел): негативная половина падает
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            text = fake_stream(markers=(M_CONFLICT_TITLE, M_CONFLICT_CONFIRM,
+                                        M_CONFLICT_UNPARSED, M_CONFLICT_DONE))
+            checks = self.check(fx, text)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn(M_CONFLICT_DONE, failures(checks)[0])
+
+    def test_status_missing_fails_own_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, fake_stream(markers=(M_CONFLICT_TITLE, M_CONFLICT_CONFIRM)))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn(M_CONFLICT_UNPARSED, failures(checks)[0])
+
+    def test_registry_written_fails(self):
+        # guard не имеет права трогать файл сам: дописанное объявление скрыло бы класс
+        # «pi не разберёт» (терпимый разбор и строгий — разошлись бы молча)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED]})
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("реестр", failures(checks)[0])
+
+    def test_setup_state(self):
+        # до фазы: конфликт (два источника одной идентичности), реестр — trailing commas
+        # (терпимый парсер видит объявления, строгий разбор pi падает — файл именно того
+        # класса), файл читаем (chmod не нужен: важно содержимое, а не доступ), журнал пуст
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            reg = fx["store"] / "settings.json"
+            reg_text = reg.read_text(encoding="utf-8")
+            self.assertEqual(reg_text, UNPARSED_REGISTRY_CONFLICT)
+            with self.assertRaises(json.JSONDecodeError):
+                json.loads(reg_text)
+            self.assertNotEqual(reg.stat().st_mode & 0o777, 0)
+            self.assertEqual(read_json(fx["env"] / "settings.json").get("packages"), [PI_UNPINNED])
+            self.assertEqual(read_json(fx["agent"] / "settings.json").get("packages"), [MAIN_PKG])
+            self.assertEqual(read_pi_log(fx), [])
+
+    def test_root_not_sensitive(self):
+        # без chmod фаза не вакуумна под root: состояние создаёт содержимое файла, а не права
+        self.assertNotIn("conflict-unparsable", ROOT_SENSITIVE_PHASES)
+        self.assertIsNone(phase_skip_reason("conflict-unparsable", euid=0))
+
+    def test_steps_shape(self):
+        # гейты и клавиши — как у `conflict`, но hook'а нет: состояние ставит setup
+        steps = steps_conflict_unparsable()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_EXT, None, M_CONFLICT_TITLE, None,
+                          M_CONFLICT_CONFIRM, None, M_CONFLICT_UNPARSED, None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertEqual(keys.count("S"), 1)
+        self.assertEqual(keys.count(ENTER), 2)
+        self.assertFalse(any(s.hook is not None for s in steps),
+                         "состояние фазы ставит setup, а не нажатия: файл читаем, важно содержимое")
+
+    def test_phase_wired(self):
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("conflict-unparsable", names)
+        self.assertLess(names.index("conflict-unreadable"), names.index("conflict-unparsable"))
+        self.assertLess(names.index("conflict-unparsable"), names.index("registry-empty"))
+        self.assertEqual(PHASE_DEPS["conflict-unparsable"], ("on",))
+        needles = next(ns for name, _, ns in PHASES if name == "conflict-unparsable")
+        for marker in (M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_UNPARSED):
+            self.assertIn(marker, needles)
+        self.assertEqual(len(steps_of("conflict-unparsable")), 11)
+
+
+class EnableUnparsableChecksTest(unittest.TestCase):
+    """Фаза `enable-unparsable` не вакуумна: рапорт успеха без причины, запущенная
+    докачка, несостоявшееся включение и тронутый реестр роняют свои проверки."""
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        apply_phase_setup(fx, "enable-unparsable")
+        return fx
+
+    def enable_done_fs(self, fx: dict[str, Path]) -> None:
+        """Итог включения: связи на месте (guard глушит только докачку)."""
+
+        env = fx["enable_root"] / ENV_NAME
+        store = fx["enable_root"] / ".store"
+        (env / "npm").symlink_to(store / "npm", target_is_directory=True)
+        (store / "models").mkdir(parents=True, exist_ok=True)
+        (store / "models" / "models.json").write_text('{"providers": {}}', encoding="utf-8")
+        (env / "models.json").symlink_to(store / "models" / "models.json")
+
+    def healthy_text(self) -> str:
+        return fake_stream(markers=(M_STORE_OFF, M_STORE_CONFIRM, M_ENABLE_UNPARSED))
+
+    def check(self, fx: dict[str, Path], text: str) -> list[tuple[bool, str]]:
+        checks: list[tuple[bool, str]] = []
+        enable_unparsable_checks(checks, text, fx)
+        return checks
+
+    def log_install(self, fx: dict[str, Path]) -> None:
+        """Запись `pi install` в журнал подставки (строка JSON, как её пишет подставка)."""
+
+        rec = {"agent": str(fx["enable_root"] / ".store"), "argv": ["install", ENABLE_PKG]}
+        with (fx["home"] / PI_LOG_NAME).open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def test_guard_result_passes(self):
+        # включение состоялось (guard глушит только докачку), pi-команд нет, причина в статусе
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.enable_done_fs(fx)
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), ENABLE_UNPARSED_CHECKS)
+
+    def test_success_report_fails(self):
+        # мутация «убрать guard» (ветка включения): докачка запустила бы pi install на
+        # неразбираемый реестр (exit 0 «Installed», ноль записанных байт — эмпирика
+        # pi 1.8.0): пакет остался бы без докачки молча, а включение рапортовало бы
+        # успех без причины — «Хранилище включено…» важнее причины
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.enable_done_fs(fx)
+            self.log_install(fx)
+            checks = self.check(fx, fake_stream(markers=(M_STORE_OFF, M_STORE_CONFIRM, M_STORE_ON)))
+            self.assertEqual(len(failures(checks)), 3)
+
+    def test_status_missing_fails_own_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.enable_done_fs(fx)
+            checks = self.check(fx, fake_stream(markers=(M_STORE_OFF, M_STORE_CONFIRM)))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn(M_ENABLE_UNPARSED, failures(checks)[0])
+
+    def test_not_enabled_fails(self):
+        # guard глушит ТОЛЬКО докачку: включения не состоялось (нет связи) — диск падает
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("включение состоялось", failures(checks)[0])
+
+    def test_registry_written_fails(self):
+        # реестр пишут сами pi-команды, а не pi-env: guard не имеет права дописать
+        # объявление сам — это скрыло бы класс «pi не разберёт»
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.enable_done_fs(fx)
+            write_json(fx["enable_root"] / ".store" / "settings.json", {"packages": [ENABLE_PKG]})
+            checks = self.check(fx, self.healthy_text())
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("реестр", failures(checks)[0])
+
+    def test_setup_state(self):
+        # до фазы: общий корень фазы наполнен (включение не первое), реестр существует
+        # и именно того класса (терпимый парсер видит, строгий разбор pi падает),
+        # окружение в своём состоянии, журнал пуст
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            reg = fx["enable_root"] / ".store" / "settings.json"
+            reg_text = reg.read_text(encoding="utf-8")
+            self.assertEqual(reg_text, UNPARSED_REGISTRY_ENABLE)
+            with self.assertRaises(json.JSONDecodeError):
+                json.loads(reg_text)
+            self.assertTrue((fx["enable_root"] / ".store" / "npm" / "node_modules"
+                             / ENABLE_PKG_NAME / "package.json").is_file())
+            self.assertFalse((fx["enable_root"] / ENV_NAME / "npm").is_symlink())
+            self.assertEqual(read_json(fx["enable_root"] / ENV_NAME / "settings.json")
+                             .get("packages"), [ENABLE_PKG])
+            self.assertEqual(read_pi_log(fx), [])
+
+    def test_root_not_sensitive(self):
+        # без chmod фаза не вакуумна под root: состояние создаёт содержимое файла, а не права
+        self.assertNotIn("enable-unparsable", ROOT_SENSITIVE_PHASES)
+        self.assertIsNone(phase_skip_reason("enable-unparsable", euid=0))
+
+    def test_steps_gate_confirm_and_status(self):
+        steps = steps_enable_unparsable()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_STORE_OFF, None, M_STORE_CONFIRM,
+                          M_ENABLE_UNPARSED, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertEqual(keys.count("E"), 1)
+        self.assertEqual(keys.count(ENTER), 2)
+        self.assertFalse(any(s.hook is not None for s in steps),
+                         "состояние реестра фазы ставит setup, а не нажатия")
+
+    def test_phase_wired(self):
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("enable-unparsable", names)
+        self.assertLess(names.index("enable-unreadable"), names.index("enable-unparsable"))
+        self.assertLess(names.index("enable-unparsable"), names.index("off"))
+        self.assertNotIn("enable-unparsable", PHASE_DEPS,
+                         "фаза живёт на своём корне песочницы — зависимостей нет")
+        needles = next(ns for name, _, ns in PHASES if name == "enable-unparsable")
+        for marker in (M_STORE_OFF, M_STORE_CONFIRM, M_ENABLE_UNPARSED):
+            self.assertIn(marker, needles)
+        self.assertEqual(len(steps_of("enable-unparsable")), 7)
+
+
 class NarrowLayoutTest(unittest.TestCase):
     """Узкий кадр: каждый маркер одноколоночной раскладки ловит свою мутацию."""
 
@@ -2845,6 +3100,14 @@ class MarkerLocaleTest(unittest.TestCase):
             ru["status.conflict-error"].replace("{name}", PI_UNPINNED)
             .replace("{v}", ru["err.store-registry-unreadable"].split(" — ")[0]))
         self.assertEqual(M_ENABLE_UNREADABLE, ru["status.store-registry-unreadable"])
+        # маркеры guard'а неразбираемого реестра: причина отказа конфликта — шаблон +
+        # утверждение err.store-registry-unparsable (до « — »), статус отказа докачки —
+        # префикс status.store-registry-unparsable (полный текст длиннее футера)
+        self.assertEqual(
+            M_CONFLICT_UNPARSED,
+            ru["status.conflict-error"].replace("{name}", PI_UNPINNED)
+            .replace("{v}", ru["err.store-registry-unparsable"].split(" — ")[0]))
+        self.assertTrue(ru["status.store-registry-unparsable"].startswith(M_ENABLE_UNPARSED))
         self.assertEqual(M_GAP_TITLE, ru["ext.gap.title"].replace("{n}", "1"))
         self.assertEqual(M_GAP_DECLARED, ru["ext.gap.declared"].replace("{v}", GAP_NEW))
         self.assertEqual(M_GAP_CONFIRM, ru["ext.conflict.confirm"].replace("{v}", GAP_NEW))
@@ -2899,7 +3162,8 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_STORE_UNREADABLE, M_MODELS_UNREADABLE, M_NO_ACCESS_STORE,
                    M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
                    M_CONFLICT_WILL_INSTALL, M_CONFLICT_CONFIRM, M_CONFLICT_BUSY,
-                   M_CONFLICT_DONE, M_CONFLICT_UNRESOLVED, M_ENABLE_UNREADABLE,
+                   M_CONFLICT_DONE, M_CONFLICT_UNRESOLVED, M_CONFLICT_UNPARSED,
+                   M_ENABLE_UNPARSED, M_ENABLE_UNREADABLE,
                    M_GAP_TITLE, M_GAP_DECLARED, M_GAP_CONFIRM,
                    M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_BUSY, M_GAP_DONE,
                    M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT,
@@ -2956,6 +3220,7 @@ class ThresholdTest(unittest.TestCase):
                    "registry_loop_checks", "store_unreadable_checks",
                    "store_unreadable_ext_checks", "conflict_checks", "gap_checks",
                    "conflict_unreadable_checks", "enable_unreadable_checks",
+                   "conflict_unparsable_checks", "enable_unparsable_checks",
                    "narrow_layout_checks", "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
@@ -3070,6 +3335,22 @@ class ThresholdTest(unittest.TestCase):
             enable_text = fake_stream(markers=needles["enable-unreadable"])
             stream_checks(checks, enable_text, COLS, ROWS, needles["enable-unreadable"])
             enable_unreadable_checks(checks, enable_text, fx)
+            # фаза «конфликт при неразбираемом реестре»: setup пишет trailing commas
+            # (файл читаем, важно содержимое), guard отказал — объявления и реестр целы,
+            # pi-команд нет (cleanup-проверок режима нет: setup прав не снимал)
+            conflict_unparsable_setup(fx)
+            cup_text = fake_stream(markers=needles["conflict-unparsable"])
+            stream_checks(checks, cup_text, COLS, ROWS, needles["conflict-unparsable"])
+            conflict_unparsable_checks(checks, cup_text, fx, [])
+            # фаза «включение при неразбираемом реестре»: общий корень с enable-unreadable;
+            # включение состоялось (связь на месте), guard отказал докачку
+            apply_phase_setup(fx, "enable-unparsable")
+            enable_env2 = fx["enable_root"] / ENV_NAME
+            (enable_env2 / "npm").symlink_to(fx["enable_root"] / ".store" / "npm",
+                                             target_is_directory=True)
+            unpars_text = fake_stream(markers=needles["enable-unparsable"])
+            stream_checks(checks, unpars_text, COLS, ROWS, needles["enable-unparsable"])
+            enable_unparsable_checks(checks, unpars_text, fx)
             unlink_store(fx)
             stream_checks(checks, text, COLS, ROWS, needles["off"])
             store_off_checks(checks, fx)

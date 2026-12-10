@@ -74,6 +74,16 @@
   (свой корень песочницы) не запускает докачку объявлений и говорит причину
   (фаза `enable-unreadable`); обе фазы пропускаются под root — root не слушает права
   (фаза `conflict-unreadable`, `conflict_unreadable_checks`);
+* guard неразбираемого реестра на операции (карточка «PTY-фаза: операции в хранилище при
+  реестре, который pi не разберёт»): `<store>/settings.json` с trailing commas — терпимый
+  парсер pi-env видит объявления (список вкладки грузится, `S` открывает суб-экран), а
+  строгий JSON.parse pi на нём падает (эмпирика pi 1.8.0: `pi install` — код 0 «Installed»
+  и ноль записанных байт, `pi remove` — код 1): обе операции отказывают ДО pi-команд —
+  фаза `conflict-unparsable` (статус с причиной err.store-registry-unparsable, ложный
+  рапорт «победитель…» исключён, объявления и реестр целы) и фаза `enable-unparsable`
+  (включение состоялось, докачка отказана — причина в статусе, ноль pi-команд);
+  файл читаем, важна содержимое: без chmod и без root-гарда
+  (`conflict_unparsable_checks`, `enable_unparsable_checks`);
 * узкий кадр 40×10: правая колонка с подсказками не рисуется, таб-бар и футер переходят на
   короткие формы — отдельный набор маркеров одноколоночной раскладки (фаза `narrow`,
   `narrow_layout_checks`);
@@ -274,6 +284,25 @@ M_GAP_DONE = f"Реестр хранилища приведён к {GAP_NEW}"  #
 # («Хранилище включено…») неважнее причины.
 M_ENABLE_UNREADABLE = ("Реестр хранилища не читается — объявления пакетов не добавлены "
                        "в хранилище; восстановите доступ")
+# Фаза `conflict-unparsable`: отказ guard'а неразбираемого реестра — начало status.conflict-error
+# с утверждением причины err.store-registry-unparsable (до « — »): полный текст с причиной
+# длиннее футера, и кадр режет статус-строку по ширине, поэтому маркер — видимое начало
+# (тот же расчёт, что у M_CONFLICT_UNRESOLVED). Негатив фазы — M_CONFLICT_DONE: ложный
+# рапорт «победитель…» без guard'а.
+M_CONFLICT_UNPARSED = (f"Конфликт «{PI_UNPINNED}» в хранилище не разрешён: "
+                       "реестр хранилища не разбирается")
+# Фаза `enable-unparsable`: статус guard'а докачки при неразбираемом реестре — начало
+# status.store-registry-unparsable (полный текст с «; исправьте файл реестра вручную»
+# длиннее внутренней ширины футера, поэтому маркер — префикс). Негатив фазы — M_STORE_ON:
+# общий факт включения («Хранилище включено…») неважнее причины.
+M_ENABLE_UNPARSED = ("Реестр хранилища не разбирается — объявления пакетов не добавлены "
+                     "в хранилище")
+# Реестры фаз unparsable: файл ЧИТАЕТСЯ терпимым парсером pi-env (trailing commas —
+# политика терпимости читателя pi-env), но строгий JSON.parse pi на нём падает:
+# `storeRegistryUnparsable` → true. Guard обязан отказать операции до pi-команд и сам
+# файл не трогать: объявление, записанное guard'ом, скрыло бы класс «pi не разберёт».
+UNPARSED_REGISTRY_CONFLICT = '{\n  "packages": ["npm:main-pkg@1.0.0"],\n}\n'
+UNPARSED_REGISTRY_ENABLE = '{"packages": [],}'
 # Фаза `narrow`: маркеры ОДНОКОЛОНОЧНОЙ раскладки. Таб-бар при внутренней ширине 38
 # (40 - 2) не вмещает полных имён и переключается на короткие (`tabBarPlan`, `src/render.ts`):
 # активная вкладка берётся в квадратные скобки, поэтому «[Окр]» и «[Окружения]» — разные
@@ -541,12 +570,13 @@ def make_pgform_agent(path: Path) -> None:
 
 
 def make_enable_root(path: Path) -> None:
-    """Корень фазы «включение при нечитаемом реестре»: окружение `e0` с объявлением пакета.
+    """Корень guard-фаз реестра («включение при нечитаемом/неразбираемом реестре»):
+    окружение `e0` с объявлением пакета.
 
     Своего пакетного корня у окружения нет: включение доказывается симлинком `npm/` на
-    общий корень (та же фикстура, что в app-store.test.ts). Состояние хранилища фазы
-    (наполненный `npm/` и реестр без прав) ставит `enable_unreadable_setup` перед каждым
-    прогоном фазы, а не фикстура: корень фазы переиспользуется между запусками `--keep`.
+    общий корень (та же фикстура, что в app-store.test.ts). Корень общий у двух фаз
+    (`enable-unreadable`, `enable-unparsable`): их setup'ы полностью сбрасывают состояние
+    хранилища перед каждым прогоном, поэтому фаза не видит остатков другой.
     """
 
     path.mkdir(parents=True, exist_ok=True)
@@ -774,6 +804,62 @@ def enable_unreadable_setup(fx: dict[str, Path]) -> None:
     truncate_pi_log(fx)
 
 
+def conflict_unparsable_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой «конфликт при неразбираемом реестре»: конфликт + trailing commas.
+
+    Конфликт тот же, что у фазы `conflict` (идентичность `npm:main-pkg`, два источника),
+    но реестр записан с trailing comma: терпимый парсер pi-env видит объявления (список
+    вкладки грузится с TAB, `S` открывает суб-экран выбора), а строгий JSON.parse pi на
+    файле падает — `storeRegistryUnparsable` читает его с диска на Enter. chmod здесь
+    НЕ нужен: файл читаем, важно содержимое, и под root фаза не вакуумна. Объявления
+    основного агента возвращаются к фикстурным: после фаз `conflict`/`gap` полного
+    прогона агент нёс бы победителя (того же источника, что и у окружения, — конфликта
+    нет, и `S` ничего не открыл).
+    """
+
+    conflict_setup(fx)
+    agent_settings = read_json(fx["agent"] / "settings.json")
+    agent_settings["packages"] = [MAIN_PKG]
+    write_json(fx["agent"] / "settings.json", agent_settings)
+    (fx["store"] / "settings.json").write_text(UNPARSED_REGISTRY_CONFLICT, encoding="utf-8")
+
+
+def enable_unparsable_setup(fx: dict[str, Path]) -> None:
+    """Состояние перед фазой «включение при неразбираемом реестре»: наполненное хранилище
+    + реестр с trailing commas.
+
+    Зеркало `enable_unreadable_setup`, но вместо chmod 000 — неразбираемое содержимое
+    (`UNPARSED_REGISTRY_ENABLE`): включение НЕ первое (общий корень наполнен), реестр не
+    дописывается `mergeStoreRegistry`, и объявление окружения ушло бы в очередь докачки
+    `pi install` — ровно тот шаг, на котором guard обязан отказать (pi на таком файле
+    выходит кодом 0 «Installed» и ничего не пишет — ложный успех). Корень общий с
+    `enable-unreadable`: setup полностью сбрасывает состояние хранилища, режим файла
+    возвращается перед сносом (сорванный прогон другой фазы мог оставить chmod 000).
+    """
+
+    root, env = fx["enable_root"], fx["enable_root"] / ENV_NAME
+    store = root / ".store"
+    reg = store / "settings.json"
+    for name in ALL_ROOTS:
+        p = env / name
+        if p.is_symlink():
+            p.unlink()
+        elif p.is_dir():
+            shutil.rmtree(p)
+    if (env / "models.json").is_symlink():
+        (env / "models.json").unlink()
+    try:
+        if reg.is_file() and not reg.is_symlink():
+            reg.chmod(0o644)
+    except OSError:
+        pass
+    if store.is_dir():
+        shutil.rmtree(store)
+    add_pkg(store, ENABLE_PKG_NAME, "1.0.0")
+    reg.write_text(UNPARSED_REGISTRY_ENABLE, encoding="utf-8")
+    truncate_pi_log(fx)
+
+
 def gap_setup(fx: dict[str, Path]) -> None:
     """Состояние перед фазой `gap`: e0 объявляет `npm:gap-pkg@2.0.0`, реестр стоит на
     `npm:gap-pkg@1.0.0` (другой источник той же идентичности, файлы есть).
@@ -869,6 +955,10 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         conflict_unreadable_setup(fx)
     elif name == "enable-unreadable":
         enable_unreadable_setup(fx)
+    elif name == "conflict-unparsable":
+        conflict_unparsable_setup(fx)
+    elif name == "enable-unparsable":
+        enable_unparsable_setup(fx)
     elif name == "registry-repair":
         registry_repair_setup(fx)
     elif name == "registry-loop":
@@ -1272,6 +1362,33 @@ def steps_conflict_unreadable(fx: dict[str, Path]) -> list[Step]:
     ]
 
 
+def steps_conflict_unparsable() -> list[Step]:
+    """Фаза `conflict-unparsable`: `S` при реестре, который pi не разберёт.
+
+    Путь тот же, что у `conflict-unreadable` (список → TAB → «Расширения» → `S` → два
+    Enter), но hook'а chmod нет: файл реестра читаем с самого начала (setup записал
+    trailing commas — `conflict_unparsable_setup`), важно содержимое: guard читает его
+    с диска на Enter (`storeRegistryUnparsable`) и отказывает ДО pi-команд и перезаписи
+    объявлений — статус с причиной (игла `M_CONFLICT_UNPARSED`), а рапорт «победитель…»
+    (`M_CONFLICT_DONE`) был бы ложью: pi на неразбираемом файле выходит кодом 0
+    «Installed» и ничего не пишет (эмпирика pi 1.8.0).
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_EXT, per_key=0.0, after=0.4),
+        Step(keys=("S",), wait_for=None, per_key=0.0, after=0.5),
+        Step(keys=(), wait_for=M_CONFLICT_TITLE, per_key=0.0, after=0.4),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=M_CONFLICT_CONFIRM, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.2),
+        Step(keys=(), wait_for=M_CONFLICT_UNPARSED, per_key=0.0, after=0.5),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.2),
+    ]
+
+
 def steps_enable_unreadable() -> list[Step]:
     """Фаза `enable-unreadable`: включение хранилища при реестре без прав (свой корень песочницы).
 
@@ -1290,6 +1407,29 @@ def steps_enable_unreadable() -> list[Step]:
         Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
         Step(keys=(ENTER,), wait_for=M_STORE_CONFIRM, per_key=0.0, after=1.6),
         Step(keys=(ESC, ESC), wait_for=M_ENABLE_UNREADABLE, per_key=0.3, after=1.0),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
+def steps_enable_unparsable() -> list[Step]:
+    """Фаза `enable-unparsable`: включение хранилища при реестре, который pi не разберёт
+    (свой корень песочницы, общий с `enable-unreadable`).
+
+    Путь — блок включения `steps_on` (список → E → форма → «Хранилище» → Enter
+    подтверждения → Enter), но реестр своего хранилища содержит trailing commas (setup
+    `enable_unparsable_setup`). Включение само состоялось (связи на месте), а докачка
+    `pi install` объявления окружения отказана guard'ом: статус с причиной
+    `M_ENABLE_UNPARSED`, а `M_STORE_ON` (рапорт успеха без причины) — ложь.
+    """
+
+    clamp = (UP,) * UP_CLAMP
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=clamp + (DOWN, "E"), wait_for=None, per_key=0.08, after=0.8),
+        Step(keys=(DOWN,) * 3, wait_for=M_STORE_OFF, per_key=0.08, after=0.4),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
+        Step(keys=(ENTER,), wait_for=M_STORE_CONFIRM, per_key=0.0, after=1.6),
+        Step(keys=(ESC, ESC), wait_for=M_ENABLE_UNPARSED, per_key=0.3, after=1.0),
         Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
     ]
 
@@ -1866,6 +2006,47 @@ def conflict_unreadable_checks(checks: list[tuple[bool, str]], text: str,
            "cleanup вернул файлу реестра право чтения (следующая фаза его читает)")
 
 
+def conflict_unparsable_checks(checks: list[tuple[bool, str]], text: str,
+                               fx: dict[str, Path],
+                               invocations: list[tuple[str, list[str]]]) -> None:
+    """Итог guard'а фазы `conflict-unparsable`: операции в неразбираемый реестр нет.
+
+    Пара не декоративная: без guard'а `doResolveConflict` поверил бы терпимому разбору
+    (объявления реестра видны), перезаписал бы объявления группы и запустил `pi remove`
+    проигравшего / `pi install` победителя: на неразбираемом файле `pi remove` выходит
+    кодом 1 «No matching package» (в статус попал бы stack из stderr pi), `pi install` —
+    кодом 0 «Installed» и ноль записанных байт (эмпирика pi 1.8.0): рапорт «победитель»
+    оставил бы хранилище неприведённым. Диск: объявления не переписаны (конфликт видим,
+    повтор операции идемпотентен после починки файла), реестр не тронут (guard не имеет
+    права дописывать объявление сам — это скрыло бы класс «pi не разберёт»), pi-команд нет.
+    Cleanup-проверки режима нет: setup не снимал прав (важно содержимое, а не доступ).
+    """
+
+    pairs: list[tuple[str, bool, str]] = [
+        (M_CONFLICT_UNPARSED, True,
+         "конфликт при неразбираемом реестре: статус «Конфликт … не разрешён: реестр хранилища не разбирается…»"),
+        (M_CONFLICT_DONE, False,
+         "ложный рапорт разрешения исключён: «победитель …» отсутствует"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
+    env_packages = read_json(fx["env"] / "settings.json").get("packages")
+    agent_packages = read_json(fx["agent"] / "settings.json").get("packages")
+    expect(checks, env_packages == [PI_UNPINNED],
+           f"guard не перезаписал объявления окружения (конфликт остаётся видимым): {env_packages}")
+    expect(checks, agent_packages == [MAIN_PKG],
+           f"guard не перезаписал объявления основного агента: {agent_packages}")
+    registry_text = (fx["store"] / "settings.json").read_text(encoding="utf-8")
+    expect(checks, registry_text == UNPARSED_REGISTRY_CONFLICT,
+           f"guard не тронул реестр (trailing commas остались): {registry_text!r}")
+    ops = _pi_ops(invocations)
+    expect(checks, ops == [],
+           f"pi-команды в хранилище, которое pi не разберёт, не запускаются: {ops}")
+
+
 def enable_unreadable_checks(checks: list[tuple[bool, str]], text: str,
                              fx: dict[str, Path]) -> None:
     """Итог guard'а фазы `enable-unreadable`: включение состоялось, докачка отказана.
@@ -1908,6 +2089,43 @@ def enable_unreadable_checks(checks: list[tuple[bool, str]], text: str,
         mode_ok = False
     expect(checks, mode_ok,
            "cleanup вернул файлу реестра право чтения (следующая фаза его читает)")
+
+
+def enable_unparsable_checks(checks: list[tuple[bool, str]], text: str,
+                             fx: dict[str, Path]) -> None:
+    """Итог guard'а фазы `enable-unparsable`: включение состоялось, докачка отказана.
+
+    Пара не декоративная: без guard'а объявление окружения ушло бы в фоновую очередь
+    `pi install` — на неразбираемый файл pi завершается кодом 0 «Installed» и ничего не
+    пишет (эмпирика pi 1.8.0): включение рапортовало бы успех (`M_STORE_ON`) без причины,
+    а пакет остался бы без докачки молча. Диск: само включение состоялось (guard глушит
+    только докачку — симлинк `npm/` на общий корень на месте), реестр не тронут (guard не
+    имеет права дописывать объявление сам). Cleanup-проверки режима нет: setup не снимал
+    прав (важно содержимое, а не доступ).
+    """
+
+    pairs: list[tuple[str, bool, str]] = [
+        (M_ENABLE_UNPARSED, True,
+         "включение при неразбираемом реестре: статус «Реестр хранилища не разбирается — объявления пакетов не добавлены в хранилище…»"),
+        (M_STORE_ON, False,
+         "причина важнее рапорта успеха: «Хранилище включено…» отсутствует"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
+    env = fx["enable_root"] / ENV_NAME
+    store = fx["enable_root"] / ".store"
+    expect(checks, (env / "npm").is_symlink()
+           and os.readlink(env / "npm") == str(store / "npm"),
+           f"включение состоялось (guard глушит только докачку): {env / 'npm'} → {link_target(env / 'npm')}")
+    ops = _pi_ops(read_pi_log(fx))
+    expect(checks, ops == [],
+           f"pi-команды в хранилище, которое pi не разберёт, не запускаются (докачка не стартовала): {ops}")
+    registry_text = (store / "settings.json").read_text(encoding="utf-8")
+    expect(checks, registry_text == UNPARSED_REGISTRY_ENABLE,
+           f"guard не писал в реестр (объявление не добавлено): {registry_text!r}")
 
 
 def narrow_layout_checks(checks: list[tuple[bool, str]], text: str) -> None:
@@ -2422,6 +2640,8 @@ PHASES = (
       M_GAP_BUSY, M_GAP_DONE)),
     ("conflict-unreadable", "конфликт при нечитаемом реестре (S)",
      (M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_UNRESOLVED)),
+    ("conflict-unparsable", "конфликт при неразбираемом реестре (S)",
+     (M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_UNPARSED)),
     ("registry-empty", "пустой реестр", (M_REGISTRY_EMPTY,)),
     ("registry-dangling", "нечитаемый реестр: цель на месте", (M_REGISTRY_BROKEN,)),
     ("registry-dangling-gone", "нечитаемый реестр: цели нет", (M_REGISTRY_BROKEN, M_REPAIR_HINT)),
@@ -2438,6 +2658,8 @@ PHASES = (
      (M_REGISTRY_BROKEN, M_UNREADABLE_HINT)),
     ("enable-unreadable", "включение при нечитаемом реестре",
      (M_STORE_OFF, M_STORE_CONFIRM, M_ENABLE_UNREADABLE)),
+    ("enable-unparsable", "включение при неразбираемом реестре",
+     (M_STORE_OFF, M_STORE_CONFIRM, M_ENABLE_UNPARSED)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
@@ -2473,7 +2695,7 @@ REGISTRY_MARKERS = {
 }
 
 # Зависимости фаз: песочница общая, фаза стартует с состояния, которое создаёт зависимая.
-# repair/conflict/conflict-unreadable/gap/off/registry-*/store-unreadable/store-unreadable-ext требуют
+# repair/conflict/conflict-unreadable/conflict-unparsable/gap/off/registry-*/store-unreadable/store-unreadable-ext требуют
 # включённого хранилища (фаза «on»): без ссылок на общие корни кадр реестра, проверки
 # конфликта/разрыва и состояние «путь не читается» вакуумны или падают на далёкой проверке;
 # «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
@@ -2484,6 +2706,7 @@ PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "conflict": ("on",),
     "gap": ("on",),
     "conflict-unreadable": ("on",),
+    "conflict-unparsable": ("on",),
     "off": ("on",),
     "registry-empty": ("on",),
     "registry-dangling": ("on",),
@@ -2565,6 +2788,10 @@ def steps_of(name: str, fx: dict[str, Path] | None = None) -> list[Step]:
         return steps_conflict_unreadable(fx)
     if name == "enable-unreadable":
         return steps_enable_unreadable()
+    if name == "conflict-unparsable":
+        return steps_conflict_unparsable()
+    if name == "enable-unparsable":
+        return steps_enable_unparsable()
     return steps_registry(REGISTRY_MARKERS[name])
 
 
@@ -2589,13 +2816,13 @@ def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespa
         root = fx["pgsub_root"]
     elif name == "pgform":
         root = fx["pgform_root"]
-    elif name == "enable-unreadable":
+    elif name in ("enable-unreadable", "enable-unparsable"):
         root = fx["enable_root"]
     else:
         root = fx["root"]
     if name == "pgform":
         agent = fx["pgform_agent"]
-    elif name == "enable-unreadable":
+    elif name in ("enable-unreadable", "enable-unparsable"):
         # Свой каталог агента, как у «pgform»: общий агент фикстуры остаётся в хранилище
         # после фазы «включение» — диалог включения фазы не имеет права видеть его состояние.
         agent = fx["enable_agent"]
@@ -2761,6 +2988,15 @@ def main(argv: Sequence[str]) -> int:
             # Setup фазы — свой корень песочницы с реестром без прав (PHASE_SETUPS сюда не
             # входит): хук проверяет статус guard'а и диск (включение состоялось, докачки нет).
             enable_unreadable_checks(checks, text, fx)
+        elif name == "conflict-unparsable":
+            # Setup фазы — trailing-comma реестр (PHASE_SETUPS сюда не входит): хук проверяет
+            # статус отказа и диск (объявления и реестр целы, pi-команд нет; режима cleanup нет —
+            # setup прав не снимал).
+            conflict_unparsable_checks(checks, text, fx, read_pi_log(fx))
+        elif name == "enable-unparsable":
+            # Setup фазы — свой корень песочницы с неразбираемым реестром (PHASE_SETUPS сюда не
+            # входит): хук проверяет статус guard'а и диск (включение состоялось, докачки нет).
+            enable_unparsable_checks(checks, text, fx)
         else:
             # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
             # файл, хук проверяет кадр этого же состояния)
