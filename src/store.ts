@@ -403,12 +403,15 @@ export function renameStoreRootSnapshots(storeDir: string, fromDir: string, toDi
  * (`skills/e2e` уже лежал в общем каталоге): их копия лежит в снимке
  * `<store>/<корень>.from-<окружение>-<мс>`. Список вида `skills/e2e` — источник `⚠`
  * в списке окружений: конфликт не перезаписал чужой файл молча, но о нём надо сказать.
- * Предмет считается конфликтом только пока копия лежит в снимке, а имя в общем каталоге по-прежнему
- * занято чужим файлом: освободившееся имя (конфликт разрешили) `⚠` не даёт — иначе метка жила бы
- * вечно, потому что снимки остаются. `R` чинит ссылки, а не содержимое, поэтому конфликта он не
- * снимает; список дедуплицирован по именам. Снимки берутся точным разбором имени (`agentKey` обязан
- * совпасть целиком), иначе `dev` получил бы `⚠` по снимкам `dev-copy`, а основной агент — по
- * снимкам окружения с тем же basename, что и его каталог.
+ * Предмет считается конфликтом только пока копия лежит в снимке, имя в общем каталоге по-прежнему
+ * занято чужим файлом И копия ОТЛИЧАЕТСЯ от занявшего предмета по содержимому: освободившееся имя
+ * (конфликт разрешили) `⚠` не даёт — иначе метка жила бы вечно, потому что снимки остаются;
+ * идентичная копия тоже не конфликт — окружение читает из общего каталога ровно свой файл
+ * (иначе клоны одного набора артефактов давали бы ложный `⚠` у каждого связанного окружения).
+ * `R` чинит ссылки, а не содержимое, поэтому конфликта он не снимает; список дедуплицирован по
+ * именам. Снимки берутся точным разбором имени (`agentKey` обязан совпасть целиком), иначе `dev`
+ * получил бы `⚠` по снимкам `dev-copy`, а основной агент — по снимкам окружения с тем же
+ * basename, что и его каталог.
  */
 export function storeRootConflicts(storeDir: string, agentKey: string, liveRoots?: readonly StoreRoot[]): string[] {
   const key = storeEnvPart(agentKey);
@@ -422,7 +425,10 @@ export function storeRootConflicts(storeDir: string, agentKey: string, liveRoots
     if (live !== null && !live.has(snap.root)) continue;
     try {
       for (const item of readdirSync(join(storeDir, snap.name))) {
-        if (!existsSync(join(storeDir, snap.root, item))) continue;   // имя свободно — копия уже не конфликт
+        const occupant = join(storeDir, snap.root, item);
+        if (!existsSync(occupant)) continue;   // имя свободно — копия уже не конфликт
+        // Идентичная копия — не конфликт: окружение читает из общего каталога ровно свой файл.
+        if (contentsEqual(join(storeDir, snap.name, item), occupant)) continue;
         out.add(`${snap.root}/${item}`);   // одно имя в нескольких снимках — один пункт списка
       }
     } catch {
@@ -430,6 +436,38 @@ export function storeRootConflicts(storeDir: string, agentKey: string, liveRoots
     }
   }
   return [...out].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Равенство содержимого предмета снимка и занявшего предмета общего каталога (решает, конфликт
+ * это или идентичная копия). Сравнение рекурсивное: файл — байт в байт (размер не совпал — сразу
+ * не равны), каталог — по именам предметов и рекурсии, симлинк — по цели; несовпадение рода
+ * (файл против каталога, симлинк против файла) — не равны. Сбой чтения ЛЮБОЙ стороны не равенство
+ * и не тождество: fail-safe, конфликт остаётся помеченным — как и «отсутствие обязано быть
+ * доказано», здесь идентичность обязана быть доказана, иначе метка снималась бы вслепую.
+ */
+function contentsEqual(a: string, b: string): boolean {
+  try {
+    const sa = lstatSync(a, { throwIfNoEntry: false });
+    const sb = lstatSync(b, { throwIfNoEntry: false });
+    if (sa === undefined || sb === undefined) return false;
+    if (sa.isSymbolicLink() || sb.isSymbolicLink()) {
+      return sa.isSymbolicLink() && sb.isSymbolicLink() && readlinkSync(a) === readlinkSync(b);
+    }
+    if (sa.isDirectory() && sb.isDirectory()) {
+      const na = readdirSync(a).sort();
+      const nb = readdirSync(b).sort();
+      if (na.length !== nb.length || na.some((name, i) => name !== nb[i])) return false;
+      return na.every((name) => contentsEqual(join(a, name), join(b, name)));
+    }
+    if (sa.isFile() && sb.isFile()) {
+      if (sa.size !== sb.size) return false;
+      return readFileSync(a).equals(readFileSync(b));
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 

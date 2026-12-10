@@ -749,7 +749,7 @@ test('scan: `⚠` не зависит от других корней: выклю
     mkdirSync(join(store, storeRootSnapshotName('skills', key, 1000), 'dup'), { recursive: true });
     const themesSnap = join(store, storeRootSnapshotName('themes', key, 1000));
     mkdirSync(themesSnap, { recursive: true });
-    writeFileSync(join(themesSnap, 'dup.json'), '{}');
+    writeFileSync(join(themesSnap, 'dup.json'), '{"name":"свой"}');   // содержимое ОТЛИЧАЕТСЯ: идентичная копия конфликтом не считается
     mkdirSync(env);
     writeFileSync(join(env, 'settings.json'), '{}');
     symlinkSync(join(store, 'skills'), join(env, 'skills'));   // связан

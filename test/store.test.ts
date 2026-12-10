@@ -968,7 +968,9 @@ test('mergeRootContents: без конфликтов снимок не плод�
 test('storeRootConflicts: снимок другого окружения ему не приписывается', () => {
   const store = tmpDir();
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'общий');
   mkdirSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup'), { recursive: true });
+  writeFileSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup', 'SKILL.md'), 'своя копия');
   assert.deepEqual(storeRootConflicts(store, K('e1')), ['skills/dup']);
   assert.deepEqual(storeRootConflicts(store, K('e2')), []);
   assert.deepEqual(storeRootConflicts(join(store, 'нет-такого-каталога'), K('e1')), []);
@@ -977,10 +979,64 @@ test('storeRootConflicts: снимок другого окружения ему 
 test('storeRootConflicts: освободившееся имя больше не конфликт, `⚠` не живёт вечно', () => {
   const store = tmpDir();
   mkdirSync(join(store, 'skills', 'dup'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'общий');
   mkdirSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup'), { recursive: true });
+  writeFileSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup', 'SKILL.md'), 'своя копия');
   assert.deepEqual(storeRootConflicts(store, K('e1')), ['skills/dup']);
   rmSync(join(store, 'skills', 'dup'), { recursive: true, force: true });   // конфликт разрешили руками
   assert.deepEqual(storeRootConflicts(store, K('e1')), [], 'снимок остался, а сигнала нет: имя свободно');
+});
+
+// Идея карточки b975de9f: клонированные окружения несут одинаковые наборы артефактов, и при
+// включении хранилища ВСЕ имена заняты идентичными копиями — сравнение имён давало ложный `⚠`
+// у каждого связанного окружения. Идентичная копия не конфликт: окружение читает из общего
+// каталога ровно свой файл.
+test('storeRootConflicts: идентичная копия в снимке не конфликт — файл и каталог рекурсивно', () => {
+  const store = tmpDir();
+  const key = K('e1');
+  // предмет-файл: идентичное содержимое
+  mkdirSync(join(store, 'themes'), { recursive: true });
+  writeFileSync(join(store, 'themes', 'dup.json'), '{"name":"x"}');
+  // предмет-каталог (скилл) с вложенностью: идентичное содержимое
+  mkdirSync(join(store, 'skills', 'dup', 'inner'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'общий');
+  writeFileSync(join(store, 'skills', 'dup', 'inner', 'extra.md'), 'x');
+  const themesSnap = join(store, storeRootSnapshotName('themes', key, 1000));
+  const skillsSnap = join(store, storeRootSnapshotName('skills', key, 1000));
+  mkdirSync(themesSnap, { recursive: true });
+  writeFileSync(join(themesSnap, 'dup.json'), '{"name":"x"}');
+  mkdirSync(join(skillsSnap, 'dup', 'inner'), { recursive: true });
+  writeFileSync(join(skillsSnap, 'dup', 'SKILL.md'), 'общий');
+  writeFileSync(join(skillsSnap, 'dup', 'inner', 'extra.md'), 'x');
+  assert.deepEqual(storeRootConflicts(store, key), [], 'оба предмета идентичны занявшим — конфликтов нет');
+
+  // один байт вложенного файла отличается — конфликт есть (сравнение рекурсивное)
+  writeFileSync(join(skillsSnap, 'dup', 'inner', 'extra.md'), 'y');
+  assert.deepEqual(storeRootConflicts(store, key), ['skills/dup'], 'отличие во вложенности найдено');
+
+  // предмет-каталог занятым файлом того же имени (и наоборот) — не идентичны
+  rmSync(join(store, 'skills', 'dup'), { recursive: true, force: true });
+  writeFileSync(join(store, 'skills', 'dup'), 'файл вместо каталога');
+  assert.deepEqual(storeRootConflicts(store, key), ['skills/dup'], 'род предмета не совпал — конфликт');
+});
+
+test('storeRootConflicts: сбой чтения occupant не снимает метку (идентичность обязана быть доказана)', (t2) => {
+  if (process.geteuid && process.geteuid() === 0) { t2.skip('root не слушает права'); return; }
+  const store = tmpDir();
+  const key = K('e1');
+  mkdirSync(join(store, 'themes'), { recursive: true });
+  writeFileSync(join(store, 'themes', 'dup.json'), '{"name":"x"}');
+  const snap = join(store, storeRootSnapshotName('themes', key, 1000));
+  mkdirSync(snap, { recursive: true });
+  writeFileSync(join(snap, 'dup.json'), '{"name":"x"}');   // копия идентична, но occupant не читается
+  assert.deepEqual(storeRootConflicts(store, key), [], 'до chmod: идентичная копия — не конфликт');
+  chmodSync(join(store, 'themes', 'dup.json'), 0o000);
+  try {
+    assert.deepEqual(storeRootConflicts(store, key), ['themes/dup.json'],
+      'occupant не читается: сравнение не удалось — метка остаётся (fail-safe)');
+  } finally {
+    chmodSync(join(store, 'themes', 'dup.json'), 0o644);
+  }
 });
 
 test('pruneRootSnapshots: снимков конфликта одной пары не больше пяти', () => {
