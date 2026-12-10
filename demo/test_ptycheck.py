@@ -976,7 +976,7 @@ class RegistryLoopChecksTest(unittest.TestCase):
     def test_tail_left_fails(self):
         # мутация «repairStoreRegistry не снимает хвост»: петля формально снята (реестр —
         # обычный файл с объявлениями), но loop-b остаётся в каталоге хранилища —
-        # роняет ровно проверку хвоста, остальные шесть проверок кадра/диска зелёны
+        # роняет ровно проверку хвоста, остальные десять проверок кадра/диска зелёны
         with tempfile.TemporaryDirectory() as d:
             fx = self.sandbox(d)
             registry_loop_setup(fx)

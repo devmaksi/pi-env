@@ -1351,6 +1351,23 @@ test('repairStoreRegistry: самоссылка a→a — файл восста�
   assert.ok(existsSync(join(store, 'keep.json')), 'чужие файлы каталога хранилища не тронуты');
 });
 
+test('repairStoreRegistry: длинная петля a→b→c→a — хвост не снимается (граница: возврат только на сам реестр)', () => {
+  const store = tmpDir();
+  symlinkSync('loop-b', storeSettingsFile(store), 'file');
+  symlinkSync('loop-c', join(store, 'loop-b'), 'file');
+  symlinkSync('settings.json', join(store, 'loop-c'), 'file');
+  const r = repairStoreRegistry(store, ['npm:pi-zentui'], 'ru');
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
+  assert.equal(lstatSync(storeSettingsFile(store)).isSymbolicLink(), false, 'петля снята');
+  const value = JSON.parse(readFileSync(storeSettingsFile(store), 'utf8')) as { packages?: string[] };
+  assert.deepEqual(value.packages, ['npm:pi-zentui']);
+  // граница C2: хвост снимается, только когда его цель указывает ПРЯМО на реестр.
+  // У длинной петли хвост (loop-b) указывает на промежуточный узел (loop-c) — возврат
+  // на реестр не доказан, не снимаем (мутация «снять любую симлинк-цель» умирает здесь)
+  assert.ok(lstatSync(join(store, 'loop-b')).isSymbolicLink(), 'хвост длинной петли не снят');
+  assert.ok(lstatSync(join(store, 'loop-c')).isSymbolicLink(), 'цепочка длинной петли не тронута');
+});
+
 // Отказ в доступе — не доказательство отсутствия: файл без прав, симлинк на нечитаемую цель
 // и недоступный путь хранилища автопочинке не подлежат. Под root права не работают —
 // такой прогон там не выполняется.
