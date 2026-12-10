@@ -245,7 +245,17 @@ function killBuildTree(build, graceMs) {
   // системных часов требует root, а в общем дереве часы трогать нельзя (находка 1
   // ревью ded1f3b).
   const startedNs = process.hrtime.bigint();
-  const graceNs = BigInt(graceMs) * 1_000_000n;
+  // BigInt бросает RangeError на нецелом аргументе (не TypeError: `BigInt(1000.5)` даёт
+  // «The number 1000.5 cannot be converted to a BigInt because it is not an integer»),
+  // и упасть он может только ЗДЕСЬ — внутри обработчика таймаута, то есть вместо эскалации
+  // крах инструмента с ЖИВЫМ деревом сборки (опрос не заведён, SIGKILL nobody не пошлёт).
+  // Сегодня grace — литерал (единственная точка вызова, REBUILD_KILL_GRACE_MS = 1000), но
+  // соседняя ручка таймаута уже читается из окружения
+  // (PI_ENV_MUTATE_REBUILD_TIMEOUT_MS через Number, дробное значение проходит), поэтому
+  // «сделали grace настраиваемым» не должно давать этот крах.
+  // Тестом не покрывается и покрыт быть не может: дроби на вход не подать (нет ручки), а
+  // сама ветка недостижима без экспорта killBuildTree (находка 3 ревью ded1f3b).
+  const graceNs = BigInt(Math.trunc(graceMs)) * 1_000_000n;
   const poll = setInterval(() => {
     if (!groupAlive(pid)) {
       // SIGTERM хватило: эскалация не нужна, и таймер не имеет права держать процесс.
