@@ -1699,3 +1699,55 @@ test('Вкладка «Расширения»: cursorRow строки снимк
   const gone = extSection({ ...snapState(9), orphanSnapshots: [] }, envs);
   assert.ok(gone.cursorRow <= gone.left.length - 1);
 });
+
+// ─── Вкладка «Расширения»: пикер каталога с длинным описанием ───────────
+
+// extCatalogView (view 'catalog') использует тот же catalogPickerLines, что и пикер формы
+// (тесты в test/render-create.test.ts), но свой путь слияния: при !twoCol renderExtTab
+// дописывает right в left. Регрессия переноса/слияния вкладки теряет описание пикера,
+// а тесты формы этого не видят — проба ревью (90/50/40, обе раскладки) закреплена здесь.
+const CAT_LONG_DESC = 'Пакет добавляет агенту инструменты веб-поиска через self-hosted SearXNG: категории, языки, подсказки и фильтры без внешних трекеров и рекламы, всё живёт на вашем сервере';
+
+const catPkgs = [{ name: 'searxng-pkg', types: ['extension'], downloads: 100, description: CAT_LONG_DESC, author: null }];
+
+const catPickerState = (): AppState => ({
+  ...st,
+  ext: freshExt({ view: 'catalog', catalogStatus: 'ready', catalog: catPkgs, query: '', cursor: 0 }),
+});
+
+test('Вкладка «Расширения»: описание пакета каталога переносится, а не обрезается (обе раскладки)', () => {
+  const envs = [env('dev-supo', [])];
+  for (const width of [90, 50, 40]) {
+    const state = catPickerState();
+    const ctx = sectionCtx(state, width, 24, envs);
+    const sec = renderExtTab(state.ext, ctx);
+    const side = ctx.twoCol ? sec.right : sec.left;
+    const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    for (const piece of wrapVisible(CAT_LONG_DESC, limit)) {
+      assert.ok(side.includes(piece), `w=${width}: кусок «${piece}» описания не найден на панели`);
+    }
+    assert.ok(side.every((l) => visibleWidth(l) <= limit), `w=${width}: строка панели шире ${limit} клеток`);
+  }
+});
+
+// Кадр: все куски перенесённого описания видны в кадре, рамка цела — ровно height строк
+// фиксированной видимой ширины (обе модели клеток). Под прежним truncateVisible(desc,
+// L.rightWidth - 1) в одноколоночной раскладке описание отсутствовало вовсе.
+test('кадр вкладки «Расширения» с пикером каталога: куски описания видны, рамка цела', () => {
+  const envs = [env('dev-supo', [])];
+  for (const width of [90, 50, 40]) {
+    const state = catPickerState();
+    const s = render({ state, envs, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    const ctx = sectionCtx(state, width, 24, envs);
+    const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    for (const piece of wrapVisible(CAT_LONG_DESC, limit)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не виден в кадре`);
+    }
+  }
+});
