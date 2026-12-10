@@ -29,6 +29,14 @@ jobs:
       # tsconfig.test.json проверяет src/ и test/ разом.
       - run: npm run typecheck
 
+      # Типы мутационного скрипта: scripts/ не входит ни в один tsconfig (src/test/bench),
+      # а ветки недостижимы фикстурой по определению (член группы, переживший SIGKILL —
+      # непрерываемый сон), поэтому без гейта проверка оставалась бы мутационной.
+      # СЛАБЫЙ strict (noImplicitAny:false): implicit-any в `let x = null` и колбэках —
+      # шум, а ценный класс (TS18048/TS2454/TS2810 — «использовано до присваивания» и
+      # Promise без хинта) strictNullChecks ловит и при выключенном noImplicitAny.
+      - run: npm run typecheck:scripts
+
       - run: npm run build
 
       - run: npm test

@@ -131,6 +131,45 @@ test('typecheck: скрипт и tsconfig.test.json на месте', () => {
 });
 
 /**
+ * Типы мутационного скрипта: scripts/ не входит ни в один tsconfig (src/test/bench),
+ * а недостижимые фикстурой ветки (член группы, переживший SIGKILL — непрерываемый сон)
+ * без гейта проверялись бы только мутациями. Исходный дефект (ReferenceError в
+ * rebuildDist, ревью 8e0645d) дошёл до коммита именно потому, что файл был вне гейта.
+ * СЛАБЫЙ strict: noImplicitAny выключен (implicit-any в `let x = null` и колбэках — шум,
+ * по замеру карточки 10 из 12 ошибок), но strictNullChecks сохранён — ценный класс
+ * (TS18048/TS2454 «использовано до присваивания» и TS2810 «Promise без хинта»)
+ * ловится именно им; невакуумность гейта доказана зондами: снятие JSDoc-хинтов
+ * воспроизводит TS18048/TS2454/TS2810 с ненулевым кодом tsc.
+ */
+test('tests.yml: typecheck scripts/ — шаг после npm ci и до сборки, дублей нет', () => {
+  const y = repo('.github/workflows/tests.yml');
+  assert.match(y, /run:\s*npm run typecheck:scripts/);
+  const at = y.indexOf('npm run typecheck:scripts');
+  assert.ok(y.indexOf('npm ci') < at, 'tests.yml: typecheck:scripts обязан идти после npm ci');
+  assert.ok(at < y.indexOf('npm run build'), 'tests.yml: typecheck:scripts обязан идти до сборки');
+  for (const f of WORKFLOWS) {
+    assert.doesNotMatch(repo(f), /typecheck:scripts/, `${f}: свой typecheck:scripts-шаг — источник правды снова два`);
+  }
+});
+
+test('typecheck:scripts: скрипт и tsconfig.scripts.json на месте', () => {
+  const pkg = JSON.parse(repo('package.json')) as { scripts?: Record<string, string> };
+  assert.equal(pkg.scripts?.['typecheck:scripts'], 'tsc -p tsconfig.scripts.json');
+  const cfg = JSON.parse(repo('tsconfig.scripts.json')) as {
+    compilerOptions?: { allowJs?: boolean; checkJs?: boolean; noEmit?: boolean; noImplicitAny?: boolean; strict?: boolean };
+    include?: string[];
+  };
+  assert.ok(cfg.include?.includes('scripts'), 'tsconfig.scripts.json: обязан проверять scripts/');
+  assert.equal(cfg.compilerOptions?.allowJs, true);
+  assert.equal(cfg.compilerOptions?.checkJs, true);
+  assert.equal(cfg.compilerOptions?.noEmit, true);
+  assert.equal(cfg.compilerOptions?.noImplicitAny, false,
+    'tsconfig.scripts.json: слабый strict — унаследованный noImplicitAny топил бы ценный класс implicit-any шумом');
+  assert.equal(cfg.compilerOptions?.strict, true,
+    'tsconfig.scripts.json: strictNullChecks обязан остаться — ценный класс (TS18048/TS2454/TS2810) ловится им');
+});
+
+/**
  * PTY-регрессия (`demo/ptycheck.py`) — часть проверки, а не «ручная команда перед тегом»:
  * шаг стоит в реюз-воркфлоу, поэтому его получают и `ci.yml` (push/PR), и гейт публикации.
  * Порядок шагов важен: прогону нужен собранный `dist/index.js`.

@@ -46,6 +46,7 @@
     "test": "tsx --test test/*.test.ts",
     "test:ci": "LANG=C.UTF-8 LC_ALL= LANGUAGE= tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.test.json",
+    "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "bench": "tsx bench/paint-bench.ts",
     "mutate": "node scripts/mutate.mjs",
     "demo": "python3 -m demo.capture --langs en,ru",

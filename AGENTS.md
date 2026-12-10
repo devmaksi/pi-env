@@ -649,6 +649,12 @@
   использовать перед тегом и для локального воспроизведения CI
 - `npm run typecheck` — `tsc -p tsconfig.test.json`: единая проверка `src/`, `test/` и `bench/` разом
   (сборочный гейт `tsconfig.json` видит только `src/`; `lib: ES2024` нужен `isWellFormed` в фикстурах)
+- `npm run typecheck:scripts` — `tsc -p tsconfig.scripts.json`: `allowJs`+`checkJs` для `scripts/`
+  (mutation-скрипт вне обоих tsconfig), СЛАБЫЙ strict: `noImplicitAny: false` (implicit-any в
+  `let x = null` и колбэках — шум), `strict` сохранён — ценный класс TS18048/TS2454/TS2810
+  («использовано до присваивания», Promise без хинта) ловит `strictNullChecks`; JSDoc-хинты в
+  `mutate.mjs` (`@type {string}` у `content`, `@returns {never}` у `fail`, `Promise<void>` у
+  пересборки) держат гейт зелёным без изменения рантайма
 - `npm run bench` — проверка кадра (`bench/paint-bench.ts`: полный кадр против построчного диффа;
   пороги байт/репок, «идентичный репок = 1 репок» и инвариант кадра утверждаются в самом замере,
   шаг в `tests.yml` после сборки); в `dist` не попадает, но типы его проверяет `npm run typecheck`:
@@ -2265,6 +2271,20 @@
   переживал, гейт не видел вовсе). Шаг и его порядок страхует `test/ci.test.ts`:
   наличие шага, отсутствие дублей в `ci.yml`/`publish.yml`, скрипт и tsconfig на месте
   (включая `bench` в include).
+- Гейт типов `scripts/` — третий tsconfig: `tsconfig.scripts.json` (`npm run typecheck:scripts`,
+  шаг того же `tests.yml` после `npm ci` и до сборки, дубли в `ci.yml`/`publish.yml` запрещены —
+  страхует `test/ci.test.ts`). `scripts/mutate.mjs` не входит ни в один tsconfig (`src/test/bench`),
+  а его ветки недостижимы фикстурой по определению (член группы, переживший SIGKILL —
+  непрерываемый сон), поэтому без статического гейта проверка оставалась бы мутационной:
+  исходный дефект (ReferenceError в `rebuildDist`, ревью 8e0645d) дошёл до коммита именно потому,
+  что файл был вне гейта. Конфиг — СЛАБЫЙ strict: `allowJs`+`checkJs`+`noEmit`, `strict: true`,
+  но `noImplicitAny: false` (замер карточки: унаследованный strict даёт 12 ошибок, 10 из них
+  implicit-any в `let x = null`, параметрах колбэков и `new Promise` без JSDoc-hinta — шум,
+  топящий ценный класс). `strictNullChecks` сохранён: он и ловит класс TS18048/TS2454
+  («использовано до присваивания») и TS2810 («resolve без аргумента требует JSDoc-hint»).
+  Невакуумность доказана зондами: снятие JSDoc-хинтов `mutate.mjs` воспроизводит
+  TS18048/TS2454/TS2810/TS2304 с кодом tsc 2, а мутации «убрать шаг из tests.yml» и
+  «noImplicitAny → true» валят свои тесты `test/ci.test.ts`.
 - Печатный символ поля — одна клавиша-кодпоинт без управляющих кодов (`isPrintable` в
   `src/state-mcp.ts`): фильтр ввода НЕ решает, допустимо ли значение. Причина отказа — за
   валидацией (`validateName`/`validateMcpForm`), которая обязана быть локализованной и называть

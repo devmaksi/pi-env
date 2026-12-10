@@ -79,6 +79,13 @@ function parseArgs(argv) {
   return args;
 }
 
+/**
+ * Завершить инструмент с кодом 2. `@returns {never}` — не украшение: process.exit
+ * не возвращается, и без этого хинта анализ присваивания (TS2454) не видит, что
+ * ветка catch с fail() не может завершиться, и считает значения за try/catch
+ * «возможно не присвоены» (гейт tsconfig.scripts.json).
+ * @returns {never}
+ */
 function fail(message) {
   console.error(`mutate: ${message}`);
   process.exit(2);
@@ -131,6 +138,7 @@ if (oldText === '') fail('--old не может быть пустым');
 if (expect !== 'fail' && expect !== 'pass') fail(`--expect должен быть fail или pass, получен «${expect}»`);
 
 const filePath = resolve(file);
+/** @type {string} */
 let content;
 try {
   content = readFileSync(filePath, 'utf8');
@@ -182,8 +190,10 @@ function groupAlive(pid) {
     return true;
   } catch (err) {
     // ESRCH — группы нет. Прочие коды (EPERM) читаются как «жива»: лишний SIGKILL
-    // безвреден, а пропущенный оставил бы сироту.
-    return err.code !== 'ESRCH';
+    // безвреден, а пропущенный оставил бы сироту. Каст обязателен: под strict
+    // переменная catch — unknown (гейт tsconfig.scripts.json), JSDoc-аннотация на
+    // самой catch-переменной TypeScript не принимает (TS1196).
+    return /** @type {{ code?: string }} */ (err).code !== 'ESRCH';
   }
 }
 
@@ -313,7 +323,9 @@ function rebuildDist() {
     timedOut = true;
     killBuildTree(build, REBUILD_KILL_GRACE_MS);
   }, REBUILD_TIMEOUT_MS);
-  return new Promise((resolvePromise) => {
+  // JSDoc-хинт обязателен: без него resolvePromise в TS2810 требует аргумент,
+  // а finish() разрешает промис без значения (гейт tsconfig.scripts.json).
+  return /** @type {Promise<void>} */ (new Promise((resolvePromise) => {
     let hardStop = null;
     const finish = (reason) => {
       if (settled) return;
@@ -357,7 +369,7 @@ function rebuildDist() {
     build.on('error', (/** @type {{ code?: string; message: string }} */ err) => {
       finish(err.code === 'ETIMEDOUT' ? `превышен таймаут ${REBUILD_TIMEOUT_MS} мс` : err.message);
     });
-  });
+  }));
 }
 
 const hits = countOccurrences(content, oldText);
