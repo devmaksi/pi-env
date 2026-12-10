@@ -56,7 +56,8 @@
   петля из двух узлов (a→b→a) при связном хранилище, `stat` по цепи падает с ELOOP — тот же
   класс dangling, что и висячая ссылка (`storeRegistryDanglingLink`: петля лечится снятием),
   и та же починка `R` (`repairStoreRegistry`); маркеры и корпус проверок фазы те же, что у
-  `registry-repair` (фаза `registry-loop`, `registry_loop_checks`); root-гард не нужен —
+  `registry-repair`, плюс на диске — отсутствие хвоста двухузловой петли (`loop-b` снимается
+  вместе с реестром; фаза `registry-loop`, `registry_loop_checks`); root-гард не нужен —
   ELOOP не зависит от прав (chmod в фикстуре нет);
 * `R` на строке окружения при chmod 000 на КАТАЛОГЕ хранилища говорит правду: связи целы,
   нечитаем лишь путь хранилища — рапорт «связь восстановлена» был бы ложным успехом,
@@ -111,9 +112,13 @@
 а `npm outdated` получает пустую карту — прогон не ходит в сеть и не требует настоящего pi.
 
 `PI_CODING_AGENT_DIR` всегда указывает на каталог агента внутри песочницы, а
-живой каталог агента и живой корень окружений сравниваются по снимку до и после
-прогона: именно так регрессия ловит возврат к дефекту, когда диалог «Хранилища»
-переносил npm/ и git/ настоящего агента в `<root>/.store`.
+«живые» каталог агента и корень окружений — подставные: прогон создаёт для них
+фикстуру вне песочницы (временный каталог) и закрепляет на неё
+`PI_CODING_AGENT_DIR` / `PI_ENV_ROOT`, потому что на раннере живых каталогов нет
+и пустой снимок делал бы проверку «живые каталоги не тронуты» вакантной.
+Снимок (симлинк-против-каталога у npm/ и git/, хеши конфигов) сравнивается до и
+после прогона: именно так регрессия ловит возврат к дефекту, когда диалог
+«Хранилища» переносил npm/ и git/ живого агента в `<root>/.store`.
 """
 
 from __future__ import annotations
@@ -129,9 +134,11 @@ import shutil
 import signal
 import stat
 import sys
+import tempfile
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1990,11 +1997,18 @@ def registry_loop_checks(checks: list[tuple[bool, str]], text: str,
     Отрицательная сторона — setup `registry_loop_setup` (петля a→b→a при ЦЕЛЫХ связях):
     мутация ELOOP-ветки `storeRegistryDanglingLink` («петля — не dangling») оставляла бы
     петлю на диске без статуса и без дописанных объявлений — обе половины ловят это.
-    Корпус проверок общий с `registry-repair` (починка одна — `repairStoreRegistry`),
-    подписи называют состояние этой фазы.
+    Дисковая половина дополнительно проверяет отсутствие хвоста двухузловой петли (`loop-b`):
+    `repairStoreRegistry` снимает его вместе с реестром (иначе в каталоге хранилища
+    остаётся симлинк на уже восстановленный файл — безвредный мусор); мутация «хвост
+    не снимать» роняет именно эту проверку. Корпус проверок общий с `registry-repair`
+    (починка одна — `repairStoreRegistry`), подписи называют состояние этой фазы.
     """
 
     _registry_repair_common(checks, text, fx, "петлю ссылок реестра (ELOOP)")
+    loopb = fx["store"] / "loop-b"
+    tail = f" (loop-b → {link_target(loopb)})" if loopb.is_symlink() else ""
+    expect(checks, not loopb.is_symlink(),
+           f"R снял хвост двухузловой петли: loop-b не остаётся в каталоге хранилища{tail}")
 
 
 def store_unreadable_checks(checks: list[tuple[bool, str]], text: str,
@@ -2849,6 +2863,63 @@ def live_dirs() -> list[Path]:
     return [d for d in (agent, root) if d.is_dir()]
 
 
+def make_live_fixture() -> Path:
+    """Подставные «живые» каталоги ВНЕ песочницы: каталог агента и корень окружений.
+
+    На раннере нет ни `PI_CODING_AGENT_DIR`/`PI_ENV_ROOT`, ни `~/.pi/agent` /
+    `~/.pi-env`, поэтому `live_dirs()` вернул бы пустой список и fingerprint
+    сравнивал два пустых снимка — проверка «живые каталоги не тронуты» была бы
+    вакантной. Фикстура даёт снимку содержимое на любой машине: подставной агент
+    несёт пакетные корни (`npm/`, `git/`) и конфиги, и если прогон тронет
+    «живого» агента (дефект, который регрессия обязана ловить — диалог
+    «Хранилища» переносит `npm/` и `git/` в `<root>/.store`), fingerprint
+    увидит симлинк вместо каталога.
+
+    Фикстура намеренно герметична (свой временный каталог, а не настоящие
+    каталоги машины): настоящие может менять посторонняя активность во время
+    прогона, и снимок был бы флакающим; подставной стабилен.
+    """
+
+    base = Path(tempfile.mkdtemp(prefix="pi-env-live-"))
+    agent = base / "agent"
+    root = base / "root"
+    write_json(agent / "settings.json", {"packages": ["npm:live-pkg@1.0.0"]})
+    write_json(agent / "models.json", {"providers": {"p1": {"models": [{"id": "m1"}]}}})
+    add_pkg(agent, "live-pkg", "1.0.0")
+    gitext = agent / "git" / "github.com" / "live" / "ext"
+    write_json(gitext / "package.json", {"name": "ext", "version": "1.0.0"})
+    write_json(root / ".pi-env.json", {"language": "ru"})
+    return base
+
+
+@contextmanager
+def pinned_live_dirs() -> Iterator[Path]:
+    """Фикстура «живых» каталогов, закреплённая на переменные окружения на время прогона.
+
+    `PI_CODING_AGENT_DIR` / `PI_ENV_ROOT` закрепляются на каталоги фикстуры — их
+    читает `live_dirs()` — а после выхода из контекста окружение процесса
+    восстанавливается (переменные снимаются, если их не было), и временный
+    каталог удаляется; очистка происходит и при исключении (`finally`). Дочерние
+    процессы прогона закрепления не видят: `child_env` собирает собственное
+    окружение с `PI_CODING_AGENT_DIR=<агент песочницы>`.
+    """
+
+    base = make_live_fixture()
+    keys = ("PI_CODING_AGENT_DIR", "PI_ENV_ROOT")
+    prev = {k: os.environ.get(k) for k in keys}
+    os.environ["PI_CODING_AGENT_DIR"] = str(base / "agent")
+    os.environ["PI_ENV_ROOT"] = str(base / "root")
+    try:
+        yield base
+    finally:
+        for k, v in prev.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(base, ignore_errors=True)
+
+
 # ---------------------------------------------------------------- прогон
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -3145,157 +3216,161 @@ def main(argv: Sequence[str]) -> int:
     print(f"pi-env {version}, {dist}, кадр {args.cols}×{args.rows}, песочница {sandbox}")
     print(f"каталог агента прогона: {fx['agent']}")
 
-    watched = live_dirs()
-    print(f"живые каталоги под защитой: {', '.join(str(p) for p in watched) or 'нет'}")
-    before = fingerprint(watched)
+    # «Живые» каталоги — подставные фикстуры, закреплённые на переменные:
+    # на раннере живых каталогов нет, и пустой снимок делал бы проверку
+    # «живые каталоги не тронуты» вакантной (см. `pinned_live_dirs`).
+    with pinned_live_dirs():
+        watched = live_dirs()
+        print(f"живые каталоги под защитой: {', '.join(str(p) for p in watched) or 'нет'}")
+        before = fingerprint(watched)
 
-    checks: list[tuple[bool, str]] = []
-    casts: list[Path] = []
-    for name, label, needles in phases:
-        skip = phase_skip_reason(name)
-        if skip is not None:
-            print(f"фаза «{label}» пропущена: {skip}", file=sys.stderr)
-            continue
-        apply_phase_setup(fx, name)
-        cols, rows = phase_dims(name, args)
-        if name in (HANGUP_DIR, SIGINT_DIR):
-            # Фаза не гоняет бинарь: mutate под PTY + сигнал терминала (hangup —
-            # закрытие master, sigint — \x03 в master). Потока кадра у фазы нет
-            # (вывод после сигнала потоком не снимается), поэтому ни run_phase, ни
-            # stream_checks — только проверки по файлам и наблюдениям.
-            ctrlc = name == SIGINT_DIR
-            start = len(checks)
+        checks: list[tuple[bool, str]] = []
+        casts: list[Path] = []
+        for name, label, needles in phases:
+            skip = phase_skip_reason(name)
+            if skip is not None:
+                print(f"фаза «{label}» пропущена: {skip}", file=sys.stderr)
+                continue
+            apply_phase_setup(fx, name)
+            cols, rows = phase_dims(name, args)
+            if name in (HANGUP_DIR, SIGINT_DIR):
+                # Фаза не гоняет бинарь: mutate под PTY + сигнал терминала (hangup —
+                # закрытие master, sigint — \x03 в master). Потока кадра у фазы нет
+                # (вывод после сигнала потоком не снимается), поэтому ни run_phase, ни
+                # stream_checks — только проверки по файлам и наблюдениям.
+                ctrlc = name == SIGINT_DIR
+                start = len(checks)
+                try:
+                    mphase = run_mutate_phase(fx, args, ctrlc=ctrlc)
+                except (TimeoutError, RuntimeError) as exc:
+                    broken = Path(args.cast.replace("{phase}", f"{name}-failed"))
+                    write_cast(getattr(exc, "chunks", []) or [], broken, width=cols, height=rows,
+                               title=f"pi-env ptycheck — сорванный прогон ({name})")
+                    expect(checks, False, f"{label}: прогон сорван — {exc}")
+                    casts.append(broken)
+                    break
+                cast = Path(args.cast.replace("{phase}", name))
+                write_cast(mphase.run.chunks, cast, width=cols, height=rows,
+                           title=(f"pi-env ptycheck · {name} (Ctrl+C)" if ctrlc
+                                  else f"pi-env ptycheck · {name} (закрытие master)"))
+                casts.append(cast)
+                if ctrlc:
+                    sigint_checks(checks, mphase)
+                else:
+                    hangup_checks(checks, mphase)
+                mutate_cleanup(mphase)
+                tag(checks, start, label)
+                continue
+            setup = PHASE_SETUPS.get(name)
             try:
-                mphase = run_mutate_phase(fx, args, ctrlc=ctrlc)
+                text = run_phase(name, fx, dist, args)
             except (TimeoutError, RuntimeError) as exc:
+                chunks = getattr(exc, "chunks", []) or []
                 broken = Path(args.cast.replace("{phase}", f"{name}-failed"))
-                write_cast(getattr(exc, "chunks", []) or [], broken, width=cols, height=rows,
+                write_cast(chunks, broken, width=cols, height=rows,
                            title=f"pi-env ptycheck — сорванный прогон ({name})")
                 expect(checks, False, f"{label}: прогон сорван — {exc}")
                 casts.append(broken)
+                restore_registry_mode(fx, name)
                 break
-            cast = Path(args.cast.replace("{phase}", name))
-            write_cast(mphase.run.chunks, cast, width=cols, height=rows,
-                       title=(f"pi-env ptycheck · {name} (Ctrl+C)" if ctrlc
-                              else f"pi-env ptycheck · {name} (закрытие master)"))
-            casts.append(cast)
-            if ctrlc:
-                sigint_checks(checks, mphase)
-            else:
-                hangup_checks(checks, mphase)
-            mutate_cleanup(mphase)
-            tag(checks, start, label)
-            continue
-        setup = PHASE_SETUPS.get(name)
-        try:
-            text = run_phase(name, fx, dist, args)
-        except (TimeoutError, RuntimeError) as exc:
-            chunks = getattr(exc, "chunks", []) or []
-            broken = Path(args.cast.replace("{phase}", f"{name}-failed"))
-            write_cast(chunks, broken, width=cols, height=rows,
-                       title=f"pi-env ptycheck — сорванный прогон ({name})")
-            expect(checks, False, f"{label}: прогон сорван — {exc}")
-            casts.append(broken)
             restore_registry_mode(fx, name)
-            break
-        restore_registry_mode(fx, name)
-        casts.append(Path(args.cast.replace("{phase}", name)))
-        start = len(checks)
-        stream_checks(checks, text, cols, rows, needles,
-                      min_cups=NARROW_MIN_CUPS if name == "narrow" else 20)
-        if name == "on":
-            tab_checks(checks, text)
-            csi_checks(checks, text)
-            caret_checks(checks, text)
-            store_linked_checks(checks, fx)
-        elif name == "repair":
-            repair_checks(checks, fx)
-        elif name == "registry-repair":
-            # Setup фазы — висячая ссылка реестра при ЦЕЛЫХ связях (registry_repair_setup,
-            # не PHASE_SETUPS): хук проверяет кадр ПОСЛЕ починки и диск (реестр — обычный
-            # файл с дописанными объявлениями, связи целы, pi-команд нет).
-            registry_repair_checks(checks, text, fx)
-        elif name == "registry-loop":
-            # Setup фазы — петля ссылок реестра (ELOOP) при ЦЕЛЫХ связях
-            # (registry_loop_setup, не PHASE_SETUPS): хук проверяет кадр ПОСЛЕ починки
-            # и диск (петля снята — реестр обычный файл с объявлениями, связи целы,
-            # pi-команд нет; root-гард не нужен — ELOOP не зависит от прав).
-            registry_loop_checks(checks, text, fx)
-        elif name == "conflict":
-            conflict_checks(checks, fx, read_pi_log(fx))
-        elif name == "gap":
-            gap_checks(checks, fx, read_pi_log(fx))
-        elif name == "conflict-unreadable":
-            # Права снял hook шага (chmod между нажатиями), а не setup: хук проверяет кадр
-            # отказа И диск (объявления не переписаны, pi-команд в хранилище нет).
-            conflict_unreadable_checks(checks, text, fx, read_pi_log(fx))
-        elif name == "off":
-            store_off_checks(checks, fx)
-        elif name == "page":
-            page_checks(checks, text)
-            # Фаза «пагинация» гоняет и store-проверки «выключения»: фаза делит каталог
-            # агента фикстуры, и они гарантируют, что прогон страницы её не тронул.
-            store_off_checks(checks, fx)
-        elif name == "narrow":
-            narrow_layout_checks(checks, text)
-        elif name == "pgsub":
-            sub_page_checks(checks, text)
-        elif name == "pgform":
-            form_page_checks(checks, text)
-        elif name == "cjk":
-            # Хук фазы: кадр (обрезанный участок, отрицательные переполнения, границы
-            # в обеих моделях клеток) и диск (Enter с невалидным именем не создал копию).
-            cjk_checks(checks, text, fx, cols)
-        elif name == "store-unreadable":
-            store_unreadable_checks(checks, text, fx)
-        elif name == "store-unreadable-ext":
-            # Setup фазы — chmod 000 на каталоге хранилища, а не состояние файла реестра
-            # (PHASE_SETUPS сюда не входит): хук проверяет кадр этого же состояния.
-            store_unreadable_ext_checks(checks, text, fx)
-        elif name == "enable-unreadable":
-            # Setup фазы — свой корень песочницы с реестром без прав (PHASE_SETUPS сюда не
-            # входит): хук проверяет статус guard'а и диск (включение состоялось, докачки нет).
-            enable_unreadable_checks(checks, text, fx)
-        elif name == "conflict-unparsable":
-            # Setup фазы — trailing-comma реестр (PHASE_SETUPS сюда не входит): хук проверяет
-            # статус отказа и диск (объявления и реестр целы, pi-команд нет; режима cleanup нет —
-            # setup прав не снимал).
-            conflict_unparsable_checks(checks, text, fx, read_pi_log(fx))
-        elif name == "enable-unparsable":
-            # Setup фазы — свой корень песочницы с неразбираемым реестром (PHASE_SETUPS сюда не
-            # входит): хук проверяет статус guard'а и диск (включение состоялось, докачки нет).
-            enable_unparsable_checks(checks, text, fx)
-        else:
-            # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
-            # файл, хук проверяет кадр этого же состояния)
-            registry_frame_checks(checks, text, fx, setup, args.cols)
-        tag(checks, start, label)
+            casts.append(Path(args.cast.replace("{phase}", name)))
+            start = len(checks)
+            stream_checks(checks, text, cols, rows, needles,
+                          min_cups=NARROW_MIN_CUPS if name == "narrow" else 20)
+            if name == "on":
+                tab_checks(checks, text)
+                csi_checks(checks, text)
+                caret_checks(checks, text)
+                store_linked_checks(checks, fx)
+            elif name == "repair":
+                repair_checks(checks, fx)
+            elif name == "registry-repair":
+                # Setup фазы — висячая ссылка реестра при ЦЕЛЫХ связях (registry_repair_setup,
+                # не PHASE_SETUPS): хук проверяет кадр ПОСЛЕ починки и диск (реестр — обычный
+                # файл с дописанными объявлениями, связи целы, pi-команд нет).
+                registry_repair_checks(checks, text, fx)
+            elif name == "registry-loop":
+                # Setup фазы — петля ссылок реестра (ELOOP) при ЦЕЛЫХ связях
+                # (registry_loop_setup, не PHASE_SETUPS): хук проверяет кадр ПОСЛЕ починки
+                # и диск (петля снята — реестр обычный файл с объявлениями, связи целы,
+                # pi-команд нет; root-гард не нужен — ELOOP не зависит от прав).
+                registry_loop_checks(checks, text, fx)
+            elif name == "conflict":
+                conflict_checks(checks, fx, read_pi_log(fx))
+            elif name == "gap":
+                gap_checks(checks, fx, read_pi_log(fx))
+            elif name == "conflict-unreadable":
+                # Права снял hook шага (chmod между нажатиями), а не setup: хук проверяет кадр
+                # отказа И диск (объявления не переписаны, pi-команд в хранилище нет).
+                conflict_unreadable_checks(checks, text, fx, read_pi_log(fx))
+            elif name == "off":
+                store_off_checks(checks, fx)
+            elif name == "page":
+                page_checks(checks, text)
+                # Фаза «пагинация» гоняет и store-проверки «выключения»: фаза делит каталог
+                # агента фикстуры, и они гарантируют, что прогон страницы её не тронул.
+                store_off_checks(checks, fx)
+            elif name == "narrow":
+                narrow_layout_checks(checks, text)
+            elif name == "pgsub":
+                sub_page_checks(checks, text)
+            elif name == "pgform":
+                form_page_checks(checks, text)
+            elif name == "cjk":
+                # Хук фазы: кадр (обрезанный участок, отрицательные переполнения, границы
+                # в обеих моделях клеток) и диск (Enter с невалидным именем не создал копию).
+                cjk_checks(checks, text, fx, cols)
+            elif name == "store-unreadable":
+                store_unreadable_checks(checks, text, fx)
+            elif name == "store-unreadable-ext":
+                # Setup фазы — chmod 000 на каталоге хранилища, а не состояние файла реестра
+                # (PHASE_SETUPS сюда не входит): хук проверяет кадр этого же состояния.
+                store_unreadable_ext_checks(checks, text, fx)
+            elif name == "enable-unreadable":
+                # Setup фазы — свой корень песочницы с реестром без прав (PHASE_SETUPS сюда не
+                # входит): хук проверяет статус guard'а и диск (включение состоялось, докачки нет).
+                enable_unreadable_checks(checks, text, fx)
+            elif name == "conflict-unparsable":
+                # Setup фазы — trailing-comma реестр (PHASE_SETUPS сюда не входит): хук проверяет
+                # статус отказа и диск (объявления и реестр целы, pi-команд нет; режима cleanup нет —
+                # setup прав не снимал).
+                conflict_unparsable_checks(checks, text, fx, read_pi_log(fx))
+            elif name == "enable-unparsable":
+                # Setup фазы — свой корень песочницы с неразбираемым реестром (PHASE_SETUPS сюда не
+                # входит): хук проверяет статус guard'а и диск (включение состоялось, докачки нет).
+                enable_unparsable_checks(checks, text, fx)
+            else:
+                # `setup` фазы реестра — она же состояние кадра (`apply_registry_state` ставит
+                # файл, хук проверяет кадр этого же состояния)
+                registry_frame_checks(checks, text, fx, setup, args.cols)
+            tag(checks, start, label)
 
-    debug_log_check(checks, fx)
-    after = fingerprint(watched)
-    expect(checks, before == after,
-           "живые каталоги не тронуты"
-           + ("" if before == after else
-              f": различия {[k for k in before if before[k] != after.get(k)]}"))
+        debug_log_check(checks, fx)
+        after = fingerprint(watched)
+        expect(checks, before == after,
+               "живые каталоги не тронуты"
+               + ("" if before == after else
+                  f": различия {[k for k in before if before[k] != after.get(k)]}"))
 
-    failed = [label for ok, label in checks if not ok]
-    for ok, label in checks:
-        print(f"{'ok  ' if ok else 'FAIL'} {label}")
-    print(f"проверок: {len(checks)}, падений: {len(failed)}")
-    if failed:
-        print("постмортем-касты: " + ", ".join(str(p) for p in casts), file=sys.stderr)
-        return 1
-    if args.only:
-        # Порог непустоты защищает ПОЛНЫЙ прогон от сломанного аппарата проверок;
-        # выбранный поднабор фаз — намеренное сокращение (мутационный прогон), а не
-        # обвал хуков, поэтому порог здесь не применялся бы по делу.
-        print("порог непустоты пропущен: --only выбрал не все фазы")
-    elif too_few_checks(checks):
-        print(f"порог непустоты: проверок {len(checks)} < {MIN_CHECKS} — хуки проверок "
-              "не добавились, зелёный результат лжив", file=sys.stderr)
-        return 1
-    print("песочница: " + str(sandbox))
-    return 0
+        failed = [label for ok, label in checks if not ok]
+        for ok, label in checks:
+            print(f"{'ok  ' if ok else 'FAIL'} {label}")
+        print(f"проверок: {len(checks)}, падений: {len(failed)}")
+        if failed:
+            print("постмортем-касты: " + ", ".join(str(p) for p in casts), file=sys.stderr)
+            return 1
+        if args.only:
+            # Порог непустоты защищает ПОЛНЫЙ прогон от сломанного аппарата проверок;
+            # выбранный поднабор фаз — намеренное сокращение (мутационный прогон), а не
+            # обвал хуков, поэтому порог здесь не применялся бы по делу.
+            print("порог непустоты пропущен: --only выбрал не все фазы")
+        elif too_few_checks(checks):
+            print(f"порог непустоты: проверок {len(checks)} < {MIN_CHECKS} — хуки проверок "
+                  "не добавились, зелёный результат лжив", file=sys.stderr)
+            return 1
+        print("песочница: " + str(sandbox))
+        return 0
 
 
 if __name__ == "__main__":

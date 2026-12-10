@@ -88,8 +88,8 @@ from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJ
                            enable_unparsable_setup, enable_unreadable_checks,
                            enable_unreadable_setup, expect, fingerprint,
                            form_page_checks, gap_checks, gap_setup, hangup_checks, lock_path_for,
-                           make_fixture,
-                           narrow_layout_checks, page_checks, sigint_checks,
+                           live_dirs, make_fixture, make_live_fixture,
+                           narrow_layout_checks, page_checks, pinned_live_dirs, sigint_checks,
                            phase_dims, phase_skip_reason, proc_dead, proc_state,
                            proc_stat_state, read_json, read_pi_log,
                            registry_frame_checks,
@@ -128,7 +128,7 @@ REGISTRY_CHECKS = {"empty": 3, "dangling": 6, "dangling-gone": 6, "dir": 5, "unr
 PAGE_CHECKS = 4     # page_checks: страница PgDn, прокрутка окна, зажим конца, страница PgUp
 REPAIR_CHECKS = 8   # repair_checks: models.json + 7 корней
 REGISTRY_REPAIR_CHECKS = 10  # registry_repair_checks: 5 пар кадра + реестр-файл + объявления + 2 связи + pi-команды
-REGISTRY_LOOP_CHECKS = 10    # registry_loop_checks: тот же корпус, что registry_repair_checks (общий _registry_repair_common), подписи — про петлю
+REGISTRY_LOOP_CHECKS = 11    # registry_loop_checks: тот же корпус, что registry_repair_checks (общий _registry_repair_common) + отсутствие хвоста loop-b, подписи — про петлю
 STORE_UNREADABLE_CHECKS = 13  # store_unreadable_checks: 4 пары кадра + models.json + 7 корней + режим cleanup
 STORE_UNREADABLE_EXT_CHECKS = 7  # store_unreadable_ext_checks: 6 пар кадра вкладки + режим cleanup
 CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
@@ -922,14 +922,13 @@ class RegistryLoopChecksTest(unittest.TestCase):
         return fx
 
     def repaired_disk(self, fx: dict[str, Path], packages: list[str] | None = None) -> None:
-        """Смоделированный итог `R` на диске: петля снята, реестр — обычный файл.
+        """Смоделированный итог `R` на диске: петля снята вместе с хвостом, реестр — обычный файл.
 
         `packages` — что дописал `mergeStoreRegistry` (None — реестр не создан:
-        мутация «петлю сняли, а объявления не дописали»). Хвост петли (`loop-b`)
-        снимает симуляция, а не реализация: `repairStoreRegistry` unlink-ом
-        убирает только сам реестр, хвост остаётся в хранилище; дисковые
-        проверки loop-b не смотрят, поэтому расхождение с реальностью
-        ложного зелёного не даёт.
+        мутация «петлю сняли, а объявления не дописали»). Хвост (`loop-b`) снимает сама
+        реализация (`repairStoreRegistry` убирает хвост двухузловой петли вместе с
+        реестром), и проверка `registry_loop_checks` утверждает его отсутствие —
+        мутация «хвост не снимать» роняет именно её (см. `test_tail_left_fails`).
         """
 
         registry_loop_setup(fx)
@@ -965,13 +964,30 @@ class RegistryLoopChecksTest(unittest.TestCase):
             checks: list[tuple[bool, str]] = []
             registry_loop_checks(checks, text, fx)
             failed = failures(checks)
-            self.assertEqual(len(failed), 6)
+            self.assertEqual(len(failed), 7)
             self.assertTrue(any("восстановлен" in f for f in failed))
             self.assertTrue(any("строка пакета" in f for f in failed))
             self.assertTrue(any("не читается" in f for f in failed))
             self.assertTrue(any("подсказка про R" in f for f in failed))
             self.assertTrue(any("обычный файл" in f for f in failed))
             self.assertTrue(any("дописан" in f for f in failed))
+            self.assertTrue(any("loop-b" in f for f in failed))
+
+    def test_tail_left_fails(self):
+        # мутация «repairStoreRegistry не снимает хвост»: петля формально снята (реестр —
+        # обычный файл с объявлениями), но loop-b остаётся в каталоге хранилища —
+        # роняет ровно проверку хвоста, остальные шесть проверок кадра/диска зелёны
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            registry_loop_setup(fx)
+            reg = fx["store"] / "settings.json"
+            reg.unlink()
+            write_json(reg, {"packages": [MAIN_PKG, ENV_PKG]})
+            checks: list[tuple[bool, str]] = []
+            registry_loop_checks(checks, self.healthy_text(), fx)
+            failed = failures(checks)
+            self.assertEqual(len(failed), 1)
+            self.assertTrue(any("loop-b" in f for f in failed))
 
     def test_false_links_report_fails(self):
         # мутация «R дорапортовал и починку связей»: связи целы — рапорт
@@ -2782,6 +2798,109 @@ class FingerprintTest(unittest.TestCase):
             self.assertEqual(fingerprint([base])[f"{base}:npm"], "missing")
 
 
+class LiveFixtureTest(unittest.TestCase):
+    """Подставные «живые» каталоги (карточка «Проверка „живые каталоги не тронуты“
+    в CI вакантна»): фикстура даёт снимку содержимое на любой машине — на раннере
+    нет ни живых `PI_CODING_AGENT_DIR`/`PI_ENV_ROOT`, ни `~/.pi/agent` / `~/.pi-env`,
+    и `live_dirs()` возвращал пустой список: проверка сравнивала два пустых
+    снимка и была вакантной.
+    """
+
+    KEYS = ("PI_CODING_AGENT_DIR", "PI_ENV_ROOT")
+
+    def setUp(self):
+        self._saved = {k: os.environ.get(k) for k in self.KEYS}
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def clear_env(self):
+        for k in self.KEYS:
+            os.environ.pop(k, None)
+
+    def test_fixture_gives_substantive_snapshot(self):
+        self.clear_env()
+        with pinned_live_dirs() as base:
+            watched = live_dirs()
+            self.assertEqual(watched, [base / "agent", base / "root"])
+            snap = fingerprint(watched)
+            # Снимок содержательный, не два пустых словаря: пакетные корни
+            # подставного агента — каталоги, конфиги — хеши.
+            agent = base / "agent"
+            self.assertTrue(snap)
+            self.assertEqual(snap[f"{agent}:npm"], "dir")
+            self.assertEqual(snap[f"{agent}:git"], "dir")
+            self.assertNotEqual(snap[f"{agent}:settings.json"], "missing")
+            self.assertNotEqual(snap[f"{agent}:models.json"], "missing")
+
+    def test_damage_to_stand_in_changes_snapshot(self):
+        # Мутация-доказательство: тот самый дефект, который регрессия обязана
+        # ловить — диалог «Хранилища» переносит npm/ подставного агента в
+        # симлинк. Снимок обязан его заметить (иначе проверка вакантна даже
+        # с фикстурой).
+        self.clear_env()
+        with pinned_live_dirs() as base:
+            agent = base / "agent"
+            watched = live_dirs()
+            before = fingerprint(watched)
+            (agent / "npm").rename(agent / "npm-moved")
+            os.symlink(agent / "npm-moved", agent / "npm")
+            after = fingerprint(watched)
+            self.assertNotEqual(before, after)
+            self.assertEqual([k for k in before if before[k] != after[k]],
+                             [f"{agent}:npm"])
+            self.assertTrue(after[f"{agent}:npm"].startswith("symlink->"))
+
+    def test_env_pinned_for_duration_then_restored(self):
+        # Закрепление перезаписывает настоящие значения (герметичность: снимок
+        # не зависит от состояния машины), а после выхода из контекста
+        # прежние значения возвращены.
+        os.environ["PI_CODING_AGENT_DIR"] = "/real/agent"
+        os.environ["PI_ENV_ROOT"] = "/real/root"
+        with pinned_live_dirs() as base:
+            self.assertEqual(os.environ["PI_CODING_AGENT_DIR"], str(base / "agent"))
+            self.assertEqual(os.environ["PI_ENV_ROOT"], str(base / "root"))
+            self.assertEqual(live_dirs(), [base / "agent", base / "root"])
+            self.assertTrue(base.is_dir())
+        self.assertEqual(os.environ["PI_CODING_AGENT_DIR"], "/real/agent")
+        self.assertEqual(os.environ["PI_ENV_ROOT"], "/real/root")
+        self.assertFalse(base.exists())
+
+    def test_env_unset_before_stays_unset_after(self):
+        # Сценарий раннера: переменных не было — после прогона их снова нет
+        # (оставить — значит закрепить пути фикстуры на процессе-вызывающем).
+        self.clear_env()
+        with pinned_live_dirs():
+            self.assertIn("PI_CODING_AGENT_DIR", os.environ)
+            self.assertIn("PI_ENV_ROOT", os.environ)
+        self.assertNotIn("PI_CODING_AGENT_DIR", os.environ)
+        self.assertNotIn("PI_ENV_ROOT", os.environ)
+
+    def test_fixture_removed_on_exception(self):
+        # Падение прогона не должно оставлять временный каталог и закрепление.
+        self.clear_env()
+        base = None
+        with self.assertRaises(RuntimeError):
+            with pinned_live_dirs() as b:
+                base = b
+                raise RuntimeError("прогон упал")
+        self.assertFalse(base.exists())
+        self.assertNotIn("PI_CODING_AGENT_DIR", os.environ)
+        self.assertNotIn("PI_ENV_ROOT", os.environ)
+
+    def test_main_pins_live_dirs(self):
+        # Обвязка: main обязан держать тело прогона внутри pinned_live_dirs —
+        # мутация «убрать вызов» в юнит-тестах не ловится (полный прогон
+        # бинаря его ловит, но unittest-шаг его не гоняет).
+        src = (REPO / "demo" / "ptycheck.py").read_text(encoding="utf-8")
+        self.assertIn("with pinned_live_dirs():", src)
+        self.assertIn("watched = live_dirs()", src)
+
+
 class StoreChecksTest(unittest.TestCase):
     def sandbox(self, tmp: str) -> dict[str, Path]:
         return make_fixture(Path(tmp) / "sandbox")
@@ -3482,8 +3601,9 @@ class ThresholdTest(unittest.TestCase):
             stream_checks(checks, repair2_text, COLS, ROWS, needles["registry-repair"])
             registry_repair_checks(checks, repair2_text, fx)
             # фаза «registry-loop»: R снял петлю ссылок реестра (ELOOP) — тот же
-            # смоделированный итог на диске (петля снята вместе с хвостом — обычный
-            # файл с дописанными объявлениями); корпус общий у registry-repair
+            # смоделированный итог на диске (петля снята вместе с хвостом — так же,
+            # как делает реализация: обычный файл с дописанными объявлениями,
+            # loop-b отсутствует); корпус общий у registry-repair
             # и registry-loop, подписи называют состояние фазы
             registry_loop_setup(fx)
             reg_rl = fx["store"] / "settings.json"

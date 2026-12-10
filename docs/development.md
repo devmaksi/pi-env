@@ -121,9 +121,13 @@ npm run build && python3 -m demo.ptycheck    # ~20 s, exit code 1 on the first f
 
 `demo/ptycheck.py` runs `dist/index.js` in a real PTY against a throwaway sandbox: `--root`,
 `PI_CODING_AGENT_DIR` and `HOME` all point inside `demo/out/ptycheck/`, so the live agent
-directory of whoever runs the check is never touched — its snapshot (symlink-vs-directory state
-of `npm/` and `git/`, hashes of `settings.json`, `models.json`, `mcp.json`) is compared before
-and after instead. The run is guarded by an advisory lock (`demo/out/ptycheck.lock`, flock): the
+directory of whoever runs the check is never touched. The “live directories untouched” watch
+is hermetic: the run itself creates a stand-in fixture for the live agent directory and the
+environments root outside the sandbox (a temp directory) and pins `PI_CODING_AGENT_DIR` /
+`PI_ENV_ROOT` to it (`make_live_fixture` / `pinned_live_dirs`), so the snapshot
+(symlink-vs-directory state of `npm/` and `git/`, hashes of the config files) has real
+content to compare before and after on any machine. The run is guarded by an advisory lock
+(`demo/out/ptycheck.lock`, flock): the
 tree is shared by parallel sessions, so a second concurrent run exits with code 2 instead of
 corrupting the first one's sandbox; the lock file sits next to the sandbox (different
 `--sandbox` values never conflict), and flock is released on process death. Two takes: storage turned on and turned off, from the environment edit form —
@@ -148,9 +152,10 @@ The same command runs in CI: `.github/workflows/tests.yml` has a step after `npm
 is never published. Nothing extra is needed on the runner — `python3` ships with the
 `ubuntu-24.04` image, the stand never goes to the network, and the regression uses neither the
 `pi` CLI nor the `agg` binary (verified by running it locally with a `PATH` that has no `pi`).
-One difference from a local run: a runner has no live agent directory, so the “live directories
-untouched” check has nothing to compare there and is only meaningful when the check runs
-locally. `test/ci.test.ts` keeps the step in place and forbids `ci.yml` and `publish.yml` from
+The “live directories untouched” check is meaningful on the runner too: the stand-in fixture
+described above gives the snapshot real content there as well — without it the runner has no
+live directories to watch, and the check would compare two empty snapshots.
+`test/ci.test.ts` keeps the step in place and forbids `ci.yml` and `publish.yml` from
 running their own copy.
 
 A detailed description of the environments model, current status, and roadmap — in
