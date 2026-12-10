@@ -1751,3 +1751,42 @@ test('кадр вкладки «Расширения» с пикером кат�
     }
   }
 });
+
+// ─── Вкладка «Расширения»: остальные сырые строки пикера каталога ───────────
+
+// Тот же класс, что в тесте формы (test/render-create.test.ts), но свой путь слияния:
+// при !twoCol renderExtTab дописывает right в left. Длинное scoped-имя, 4 типа, длинный
+// автор и команда «pi install npm:<имя>» перенесённых строк обязаны быть видны на панели
+// в обеих раскладках — под сырым right.push хвост отрезала бы граница колонки.
+const EXT_LONG_NAME = '@some-very-long-org/some-very-long-package-name';
+const EXT_LONG_AUTHOR = 'Константин Разработчик с очень длинным именем и фамилией';
+const EXT_LONG_TYPES = ['extension', 'skill', 'prompt', 'theme'];
+const extLongPkgs = [{ name: EXT_LONG_NAME, types: EXT_LONG_TYPES, downloads: 123456, description: 'Описание.', author: EXT_LONG_AUTHOR }];
+
+const extLongPickerState = (): AppState => ({
+  ...st,
+  ext: freshExt({ view: 'catalog', catalogStatus: 'ready', catalog: extLongPkgs, query: '', cursor: 0 }),
+});
+
+test('Вкладка «Расширения»: имя, типы, автор и команда установки пикера переносятся, а не обрезаются (обе раскладки)', () => {
+  const envs = [env('dev-supo', [])];
+  const texts = [
+    EXT_LONG_NAME,
+    t('ru', 'picker.types', { v: EXT_LONG_TYPES.join(', ') }),
+    t('ru', 'picker.author', { v: EXT_LONG_AUTHOR }),
+    'pi install npm:' + EXT_LONG_NAME,
+  ];
+  for (const width of [90, 72, 50, 40]) {
+    const state = extLongPickerState();
+    const ctx = sectionCtx(state, width, 24, envs);
+    const sec = renderExtTab(state.ext, ctx);
+    const side = ctx.twoCol ? sec.right : sec.left;
+    const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    for (const text of texts) {
+      for (const piece of wrapVisible(text, limit)) {
+        assert.ok(side.includes(piece), `w=${width}: кусок «${piece}» не найден на панели вкладки`);
+      }
+    }
+    assert.ok(side.every((l) => visibleWidth(l) <= limit), `w=${width}: строка панели шире ${limit} клеток`);
+  }
+});

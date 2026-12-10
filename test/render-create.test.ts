@@ -541,3 +541,62 @@ test('кадр пикера установки с длинным описани�
     }
   }
 });
+
+// ─── остальные сырые строки пикера: имя, типы, автор, команда установки ───
+
+// Тот же класс, что и у описания: bold-имя (длинное scoped), picker.types, picker.author
+// и команда «pi install npm:<имя>» печатались сырым right.push и резались padRight на
+// границе колонки — терялся хвост, а хвост команды часть синтаксиса, который пользователь
+// копирует. Имя длиной 48 переполняет правую колонку (43/34 клетки) и кадр w=40 (38);
+// команда с префиксом «pi install npm:» — на всех ширинах; «Типы: …» из четырёх типов —
+// правую колонку при w=72 (34 клетки). Строка загрузок не переносится: счётчик,
+// ограниченный числом, колонку не переполняет (прецедент pkgInfoLines).
+const LONG_SCOPED_NAME = '@some-very-long-org/some-very-long-package-name';
+const LONG_AUTHOR = 'Константин Разработчик с очень длинным именем и фамилией';
+const LONG_TYPES = ['extension', 'skill', 'prompt', 'theme'];
+const longNameItems = [{ name: LONG_SCOPED_NAME, types: LONG_TYPES, downloads: 123456, description: 'Описание.', author: LONG_AUTHOR }];
+
+const longNameState = (): AppState => editState({ view: 'install', installStatus: 'ready' as const, installCatalog: longNameItems });
+
+function assertPickerLinesWrapped(state: AppState, width: number, texts: string[]): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  const sec = renderCreate(state.create!, ctx);
+  const side = ctx.twoCol ? sec.right : sec.left;
+  const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, limit)) {
+      assert.ok(side.includes(piece), `w=${width}: кусок «${piece}» не найден на панели`);
+    }
+  }
+  assert.ok(side.every((l) => visibleWidth(l) <= limit), `w=${width}: строка панели шире ${limit} клеток`);
+}
+
+test('пикер установки: длинное имя, типы, автор и команда установки переносятся, а не обрезаются (обе раскладки)', () => {
+  const texts = [
+    LONG_SCOPED_NAME,
+    t('ru', 'picker.types', { v: LONG_TYPES.join(', ') }),
+    t('ru', 'picker.author', { v: LONG_AUTHOR }),
+    'pi install npm:' + LONG_SCOPED_NAME,
+  ];
+  for (const width of [90, 72, 50, 40]) {
+    assertPickerLinesWrapped(longNameState(), width, texts);
+  }
+});
+
+// Кадр: все куски перенесённой команды установки видны в кадре, рамка цела — под сырым
+// right.push хвост команды (часть копируемого синтаксиса) отрезался границей колонки.
+test('кадр пикера установки с длинным scoped-именем: куски команды видны, рамка цела', () => {
+  const cmd = 'pi install npm:' + LONG_SCOPED_NAME;
+  for (const width of [50, 40]) {
+    const s = render({ state: longNameState(), envs, width, height: 24, root: '/root', useColor: false, status: null });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    for (const piece of wrapVisible(cmd, width - 2)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» команды не виден в кадре`);
+    }
+  }
+});

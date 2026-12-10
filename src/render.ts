@@ -493,16 +493,23 @@ export function catalogPickerLines(
     pkgs.forEach((p, i) => left.push(listRow(i, cursor, truncateName(p.name, CATALOG_NAME_MAX), L.leftWidth, useColor)));
     const cur = pkgs[cursor];
     if (cur !== undefined) {
-      right.push(c(ANSI.bold, useColor) + cur.name + c(ANSI.reset, useColor));
-      if (cur.types.length > 0) right.push(t(lang, 'picker.types', { v: cur.types.join(', ') }));
+      // Строки переносятся по ширине панели (`pushInfoLines`), а не режутся: длинное имя
+      // (scoped), типы, автор и команда установки с длинным/scoped именем резались padRight
+      // на границе колонки — терялся хвост, а хвост команды часть синтаксиса, который
+      // пользователь копирует. infoLineWidth даёт правую колонку в двухколоночной и всю
+      // внутреннюю ширину кадра в одноколоночной (секция дописывает эти строки в левую,
+      // где padRight режет по inner). Строка счётчика загрузок НЕ переносится: её длина
+      // ограничена числом и колонку не переполняет (тот же прецедент, что в pkgInfoLines).
+      const width = infoLineWidth(L);
+      pushInfoLines(right, cur.name, width, (s): string => c(ANSI.bold, useColor) + s + c(ANSI.reset, useColor));
+      if (cur.types.length > 0) pushInfoLines(right, t(lang, 'picker.types', { v: cur.types.join(', ') }), width);
       right.push(t(lang, 'picker.downloads', { n: cur.downloads }));
-      if (cur.author !== null) right.push(t(lang, 'picker.author', { v: cur.author }));
+      if (cur.author !== null) pushInfoLines(right, t(lang, 'picker.author', { v: cur.author }), width);
       // Описание переносится по ширине панели, а не режется: в одноколоночной раскладке
       // rightWidth = 0, и truncateVisible(desc, -1) возвращал пустую строку — описание терялось
-      // молча. infoLineWidth даёт правую колонку в двухколоночной и всю внутреннюю ширину кадра
-      // в одноколоночной (секция дописывает эти строки в левую, где padRight режет по inner).
-      if (cur.description !== null) pushInfoLines(right, cur.description, infoLineWidth(L));
-      right.push('pi install npm:' + cur.name);
+      // молча.
+      if (cur.description !== null) pushInfoLines(right, cur.description, width);
+      pushInfoLines(right, 'pi install npm:' + cur.name, width);
       right.push(c(ANSI.dim, useColor) + t(lang, 'picker.hint.install') + c(ANSI.reset, useColor));
     }
   }
