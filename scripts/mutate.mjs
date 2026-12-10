@@ -248,7 +248,7 @@ function killBuildTree(build, graceMs) {
   // BigInt бросает RangeError на нецелом аргументе (не TypeError: `BigInt(1000.5)` даёт
   // «The number 1000.5 cannot be converted to a BigInt because it is not an integer»),
   // и упасть он может только ЗДЕСЬ — внутри обработчика таймаута, то есть вместо эскалации
-  // крах инструмента с ЖИВЫМ деревом сборки (опрос не заведён, SIGKILL nobody не пошлёт).
+  // крах инструмента с ЖИВЫМ деревом сборки (опрос не заведён, SIGKILL никто не пошлёт).
   // Сегодня grace — литерал (единственная точка вызова, REBUILD_KILL_GRACE_MS = 1000), но
   // соседняя ручка таймаута уже читается из окружения
   // (PI_ENV_MUTATE_REBUILD_TIMEOUT_MS через Number, дробное значение проходит), поэтому
