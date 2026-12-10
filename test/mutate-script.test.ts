@@ -3,11 +3,12 @@
  * Скрипт запускается как дочерний процесс (process.execPath + абсолютный путь), фикстура —
  * временный файл в tmpdir, --run — короткие команды вида `node -e "process.exit(1)"`.
  * Покрываются: ошибки аргументов (выход 2, файл не тронут), восстановление из копии байт
- * в байт после успешного и упавшего --run, проброс кода выхода, --expect pass, однократность
+ * в байт после успешного и упавшего --run, вердикт-код выхода (0 — ожидание подтверждено,
+ * 1 — НЕ подтверждено; обе полярности --expect), --expect pass, однократность
  * замены и неинтерпретация `$` в --new, пересборка dist после восстановления (dist был —
  * `npm run build` вызван; dist не было и --run его не создавал — ноль вызовов npm; dist
  * появился во время --run — пересборка состоялась; провал сборки — предупреждение
- * в stderr, код выхода --run проброшен; таймаут пересборки — предупреждение называет
+ * в stderr, вердикт-код не подменяется; таймаут пересборки — предупреждение называет
  * таймаут, прогон не ждёт зависшую сборку; absence npm на PATH — предупреждение с ошибкой
  * запуска (ENOENT), не «код null»); stdio пересборки зависит от пригодности собственного
  * stdout (мёртвый терминал сборке не нужен, dist нужен): при живом stdout сборка
@@ -60,6 +61,12 @@
  * в команде spawn отбраковывает синхронно (ERR_INVALID_ARG_VALUE), даже до события 'error'.
  * Реальные триггеры 'error' — исчерпание fd (EMFILE/ENFILE) или отсутствие /bin/sh.
  * Тест «ошибки запуска» потому проверяет достижимый сценарий — код 127 через shell.
+ *
+ * Код выхода — вердикт (карточка «Код выхода mutate.mjs не зависит от --expect», follow-up
+ * eb8c0631): 0 — ожидание подтверждено, 1 — НЕ подтверждено (2 — ошибка скрипта, 130 —
+ * сигнал — без изменений). Прежний проброс кода --run при --expect fail давал выжившей
+ * мутации код 0, и гейт по коду выхода принимал её за успех (ловушка встречена в ревью
+ * eb8c0631). Матрицу вердикт-кода держат тесты основного пути: убитая/выжившая × fail/pass.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -192,13 +199,13 @@ test('mutate: нечитаемый файл — выход 2', (t) => {
 
 // --- Основной путь: замена, --run, восстановление байт в байт ----------------------------
 
-test('mutate: --run упал (ожидание fail) — «убита», код проброшен, файл восстановлен байт в байт', (t) => {
+test('mutate: --run упал (ожидание fail) — «убита», «ожидание подтверждено», вердикт-код 0, файл восстановлен байт в байт', (t) => {
   const fx = fixture(t);
   const r = runMutate([
     '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
     '--run', `${process.execPath} -e "process.exit(1)"`,
   ]);
-  assert.equal(r.code, 1); // проброс кода --run
+  assert.equal(r.code, 0, 'вердикт: убитая мутация при --expect fail — успех гейта, код 0 (код теста 1 остался в строке вердикта)');
   assert.match(r.stdout, /мутация применена/);
   assert.match(r.stdout, /убита/);
   assert.match(r.stdout, /ожидание подтверждено/);
@@ -206,10 +213,10 @@ test('mutate: --run упал (ожидание fail) — «убита», код 
   assert.equal(read(fx.file), fx.original); // байт в байт
 });
 
-test('mutate: --run прошёл, но ожидание fail — «выжила», «ожидание НЕ подтверждено», файл восстановлен', (t) => {
+test('mutate: --run прошёл, но ожидание fail — «выжила», «ожидание НЕ подтверждено», вердикт-код 1, файл восстановлен', (t) => {
   const fx = fixture(t);
   const r = runMutate(['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true']);
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: ожидание НЕ подтверждено — выжившая мутация при --expect fail обязана давать ненулевой код: гейт по коду выхода не имеет права принимать её за успех (прежний проброс давал 0 — ловушка ревью eb8c0631)');
   assert.match(r.stdout, /выжила/);
   assert.match(r.stdout, /ожидание НЕ подтверждено/);
   assert.equal(read(fx.file), fx.original);
@@ -227,13 +234,13 @@ test('mutate: --expect pass — безвредная мутация, «ожид�
   assert.equal(read(fx.file), fx.original);
 });
 
-test('mutate: --expect pass, но --run упал — «ожидание НЕ подтверждено», код проброшен', (t) => {
+test('mutate: --expect pass, но --run упал — «ожидание НЕ подтверждено», вердикт-код 1', (t) => {
   const fx = fixture(t);
   const r = runMutate([
     '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
     '--run', `${process.execPath} -e "process.exit(3)"`, '--expect', 'pass',
   ]);
-  assert.equal(r.code, 3); // проброс кода --run, а не 2: это не ошибка скрипта
+  assert.equal(r.code, 1, 'вердикт: ожидание НЕ подтверждено → 1 (код теста 3 — в строке вердикта; не 2 — это не ошибка скрипта)');
   assert.match(r.stdout, /убита/);
   assert.match(r.stdout, /ожидание НЕ подтверждено/);
   assert.equal(read(fx.file), fx.original);
@@ -244,7 +251,8 @@ test('mutate: --expect pass, но --run упал — «ожидание НЕ п�
 // затирать чужую правку этого же файла, сделанную за время --run (восстановилась бы копия
 // на момент старта — вживую наблюдалось во время ревью 70529f6). restore() сверяет хеш
 // файла на диске с хешем того, что записала мутация: при расхождении файл не перезаписывается,
-// предупреждение с путём копии — в stderr, копия не удаляется. Код выхода — вердикт --run.
+// предупреждение с путём копии — в stderr, копия не удаляется. Код выхода — вердикт
+// (из результата --run); конфликт его не меняет.
 
 /** Путь копии из предупреждения restore (каталог случайный — из stderr он только знаю). */
 function backupPathFrom(stderr: string): string {
@@ -261,7 +269,7 @@ test('mutate: одновременная правка файла во время
     // Подставная сессия: пишет в тот же файл во время прогона (--run завершается ДО восстановления).
     '--run', `${process.execPath} -e "require('fs').writeFileSync('${fx.file}', '${external}')"`,
   ]);
-  assert.equal(r.code, 0, 'код --run проброшен');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено; конфликт вердикт не меняет');
   assert.match(r.stdout, /выжила/, 'вердикт мутации не потерян');
   assert.match(r.stderr, /не совпадает с записанной мутацией/);
   const backup = backupPathFrom(r.stderr);
@@ -277,7 +285,7 @@ test('mutate: файл удалён во время --run — вслепую н�
     '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
     '--run', `rm -f '${fx.file}'`,
   ]);
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stderr, /не совпадает с записанной мутацией/);
   assert.doesNotMatch(r.stderr, /diff --git/, 'файл удалён — диффовать не с чем, предупреждение уже сказало про удаление');
   assert.equal(existsSync(fx.file), false, 'удалённый файл не пересоздан: удаление тоже не наше решение');
@@ -337,7 +345,7 @@ test('mutate: одновременная правка — дифф копии и
     '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
     '--run', `${process.execPath} -e "require('fs').writeFileSync('${fx.file}', '${external}')"`,
   ]);
-  assert.equal(r.code, 0, 'вердикт конфликта не изменился');
+  assert.equal(r.code, 1, 'вердикт (ожидание fail НЕ подтверждено: --run прошёл) — конфликт его не меняет');
   const warn = r.stderr.indexOf('не совпадает с записанной мутацией');
   assert.ok(warn !== -1, 'предупреждение на месте');
   const plus = r.stderr.indexOf(`+${external}`);
@@ -362,7 +370,7 @@ test('mutate: дифф обрезан — потолок строк (марке�
     '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
     '--run', `${process.execPath} ${writer}`,
   ]);
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stderr, /не совпадает с записанной мутацией/);
   // Потолок строк: маркер обрезки с полным диффом; строка за окном 40 не показана.
   assert.match(r.stderr, /дифф обрезан: показаны первые 40 из \d+ строк — полный: git diff --no-index/);
@@ -388,7 +396,7 @@ test('mutate: git недоступен — честное сообщение с 
     ],
     { env: { ...process.env, PATH: '/nonexistent-dir' } },
   );
-  assert.equal(r.code, 0, 'вердикт конфликта не изменился');
+  assert.equal(r.code, 1, 'вердикт (ожидание fail НЕ подтверждено: --run прошёл) — конфликт и фолбэк его не меняют');
   assert.match(r.stderr, /не совпадает с записанной мутацией/, 'предупреждение на месте');
   assert.match(r.stderr, /дифф получить не удалось — сравните вручную: git diff --no-index/, 'честная причина и команда ручного сравнения');
   assert.doesNotMatch(r.stderr, /diff --git/, 'диффа нет — git не запускался');
@@ -516,7 +524,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
 
 // --- Ошибка запуска --run: достижимая ветка при shell:true ------------------------------
 
-test('mutate: --run — несуществующая команда: код 127 через shell, «убита», файл восстановлен', (t) => {
+test('mutate: --run — несуществующая команда: код 127 через shell, «убита», вердикт-код 0, файл восстановлен', (t) => {
   const fx = fixture(t);
   // shell:true исполняет команду через /bin/sh, поэтому несуществующая команда — это не
   // событие 'error' spawn'а (практически недостижимо на POSIX — см. шапку файла),
@@ -525,7 +533,7 @@ test('mutate: --run — несуществующая команда: код 127 
     '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
     '--run', 'definitely-missing-command-xyz-918273',
   ]);
-  assert.equal(r.code, 127); // проброс кода shell, а не 2: это не ошибка аргументов скрипта
+  assert.equal(r.code, 0, 'вердикт: код 127 ≠ 0 — «убита» при --expect fail → подтверждено → 0; не 2 — это не ошибка аргументов скрипта');
   assert.match(r.stdout, /убита/);
   assert.match(r.stdout, /ожидание подтверждено/);
   assert.match(r.stdout, /восстановлен из копии/);
@@ -603,7 +611,7 @@ test('mutate: dist существовал — после восстановле�
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
     { cwd: fx.dir, env: fx.env },
   );
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stdout, /пересборка dist/);
   assert.match(r.stdout, /восстановлен из копии/);
   assert.ok(existsSync(fx.logFile), 'npm вызывался');
@@ -618,7 +626,7 @@ test('mutate: dist не существовал — ни одного вызов�
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
     { cwd: fx.dir, env: fx.env },
   );
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.doesNotMatch(r.stdout, /пересборка dist/);
   assert.ok(!existsSync(fx.logFile), 'npm не вызывался: dist не было до мутации');
   assert.equal(read(fx.file), fx.original);
@@ -632,7 +640,7 @@ test('mutate: dist появился во время --run (чистое дере
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'mkdir -p dist'],
     { cwd: fx.dir, env: fx.env },
   );
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stdout, /пересборка dist/);
   assert.equal(read(fx.logFile).trim(), 'run build', 'пересборка вызвана, несмотря на отсутствие dist до прогона');
   assert.equal(read(fx.distMarker), 'clean\n');
@@ -648,7 +656,7 @@ test('mutate: таймаут пересборки — предупреждени
     { cwd: fx.dir, env },
   );
   const elapsed = Date.now() - t0;
-  assert.equal(r.code, 0, 'код --run проброшен, таймаут пересборки его не подменяет');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено; таймаут пересборки его не подменяет');
   assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
   assert.match(r.stderr, /превышен таймаут 300 мс/);
   assert.ok(elapsed < 4000, `прогон дождался бы зависшую сборку (${elapsed} мс) — таймаут не сработал`);
@@ -670,7 +678,7 @@ test('mutate: таймаут пересборки — SIGTERM хватило: о
     { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
   );
   const elapsed = Date.now() - started;
-  assert.equal(r.code, 0, 'код --run проброшен');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stderr, /превышен таймаут 300 мс/);
   assert.ok(
     elapsed < 900,
@@ -703,7 +711,7 @@ test('mutate: таймаут пересборки — SIGTERM получил с�
     { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
   );
   const elapsed = Date.now() - started;
-  assert.equal(r.code, 0, 'код --run проброшен');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stderr, /превышен таймаут 300 мс/);
   assert.ok(existsSync(join(fx.dir, marker)), 'SIGTERM не дожил до реакции сборки — эскалация пришла раньше grace');
   assert.ok(elapsed < 3000, `прогон ждал сборку дольше её реакции (${elapsed} мс) — 12-секундная фикстура не снята`);
@@ -736,7 +744,7 @@ test('mutate: таймаут пересборки — дерево сборки 
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
     { cwd: fx.dir, env, timeoutMs: 12000 },
   );
-  assert.equal(r.code, 0, 'код --run проброшен (null — прогон висел: эскалация SIGKILL не сработала)');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено (null был бы — прогон висел: эскалация SIGKILL не сработала)');
   assert.match(r.stderr, /превышен таймаут 300 мс/);
   const written = read(join(fx.dir, 'bin', 'build.pid'));
   const [leaderPid, grandPid] = written.trim().split('\n').map(Number);
@@ -772,7 +780,7 @@ test('mutate: таймаут пересборки — лидер ушёл от S
     { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
   );
   const elapsed = Date.now() - started;
-  assert.equal(r.code, 0, 'код --run проброшен (null — прогон висел: эскалация SIGKILL не сработала)');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено (null был бы — прогон висел: эскалация SIGKILL не сработала)');
   assert.match(r.stderr, /превышен таймаут 300 мс/);
   const written = read(join(fx.dir, 'bin', 'build.pid'));
   const [leaderPid, memberPid] = written.trim().split('\n').map(Number);
@@ -839,7 +847,7 @@ test('mutate: таймаут пересборки — потолок grace по 
     },
   );
   const elapsed = Date.now() - started;
-  assert.equal(r.code, 0, 'код --run проброшен (null — прогон висел)');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено (null был бы — прогон висел)');
   // Граница времени — ПЕРВОЙ после кода: при настенных часах в потолке падает она (прогон
   // висит до смерти фикстуры), а сообщение называет причину; строки про причину уже сами
   // по себе вторичны (при не наступившем потолке их печатает горизонт).
@@ -873,7 +881,7 @@ test('mutate: фаза снятя закрыта — инструмент вых
     { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
   );
   const elapsed = Date.now() - started;
-  assert.equal(r.code, 0, 'код --run проброшен (null — прогон висел)');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено (null был бы — прогон висел)');
   assert.match(r.stderr, /превышен таймаут 300 мс/, 'причина честная: таймаут, а не «горизонт»');
   assert.doesNotMatch(r.stderr, /не дождались/, 'сборка вышла — горизонт её не догнал');
   assert.ok(
@@ -1028,7 +1036,7 @@ test('mutate: сборка убита сигналом — причина «си
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
     { cwd: fx.dir, env: fx.env },
   );
-  assert.equal(r.code, 0, 'код --run проброшен, пересборка его не подменяет');
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено; пересборка его не подменяет');
   assert.match(r.stderr, /сигнал SIGKILL/);
   assert.doesNotMatch(r.stderr, /код null/);
   assert.equal(read(fx.file), fx.original);
@@ -1046,20 +1054,20 @@ test('mutate: npm отсутствует на PATH — предупрежден�
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'exit 0'],
     { cwd: fx.dir, env },
   );
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
   assert.match(r.stderr, /ENOENT/);
   assert.doesNotMatch(r.stderr, /код null/);
   assert.equal(read(fx.file), fx.original);
 });
 
-test('mutate: провал пересборки — предупреждение в stderr, код выхода --run проброшен', (t) => {
+test('mutate: провал пересборки — предупреждение в stderr, вердикт-код не подменён пересборкой', (t) => {
   const fx = projectFixture(t, { withDist: true, buildExit: 1 });
   const r = runMutate(
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'false'],
     { cwd: fx.dir, env: fx.env },
   );
-  assert.equal(r.code, 1, 'код --run проброшен, а не подменён пересборкой');
+  assert.equal(r.code, 0, 'вердикт: --run упал при ожидании fail → подтверждено → 0; пересборка вердикт не подменяет');
   assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
   assert.match(r.stdout, /ожидание подтверждено/);
   assert.equal(read(fx.file), fx.original);
@@ -1077,7 +1085,7 @@ test('mutate: живой stdout — пересборка наследует stdi
     ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
     { cwd: fx.dir, env: fx.env },
   );
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено');
   assert.match(r.stdout, /BUILD_STDIO_MARK/, 'сборка наследует stdout mutate — её вывод виден');
   assert.doesNotMatch(r.stderr, /пересборка dist не удалась/);
   assert.equal(read(fx.file), fx.original);
@@ -1112,7 +1120,7 @@ test('mutate: мёртвый stdout — пересборка идёт со stdio
   const { code } = await new Promise<{ code: number | null }>((res) => {
     child.on('exit', (c) => res({ code: c }));
   });
-  assert.equal(code, 0, 'код --run проброшен: пересборка с ignore не падает на мёртвом fd');
+  assert.equal(code, 1, 'вердикт: --run прошёл при ожидании fail → НЕ подтверждено → 1; пересборка с ignore не падает на мёртвом fd');
   assert.doesNotMatch(stderr, /пересборка dist не удалась/);
   assert.equal(read(fx.file), fx.original);
 });
