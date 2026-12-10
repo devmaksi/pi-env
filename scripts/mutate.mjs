@@ -263,26 +263,12 @@ function rebuildDist() {
   });
   let timedOut = false;
   let settled = false;
-  let hardStop = null;
   const timer = setTimeout(() => {
     timedOut = true;
     killBuildTree(build, REBUILD_KILL_GRACE_MS);
-    // У фазы снятя есть конец, чем бы её ни держали: выход сборки ждём не дольше
-    // grace + горизонта. Сигнальная страховка в этой фазе уже не заводится (она только
-    // пока --run в полёте), поэтому горизонт — единственная гарантия, что инструмент выйдет.
-    hardStop = setTimeout(() => {
-      finish(`после SIGKILL группе выхода сборки не дождались за ${REBUILD_EXIT_GRACE_MS} мс`);
-      // Предупреждения мало: живой ребёнок держит event loop СВОИМ handle'ом, и процесс
-      // висел бы рядом с ним дальше (эмпирика: spawn('sleep', ['5']) с уже закрытым
-      // обещанием не выходил, пока sleep не вышел сам). unref снимает этот handle: finally
-      // дописывается и код выхода ставится как обычно, а член, переживший SIGKILL,
-      // остаётся жить — SIGKILL он уже получил, сделать ему больше нечего.
-      // Граница тоже эмпирическая: при stdio inherit/ignore (наш случай) процесс выходит
-      // сразу, а при stdio pipe loop держат ТРУБКИ ребёнка — unref одного процесса не спасает.
-      build.unref();
-    }, REBUILD_KILL_GRACE_MS + REBUILD_EXIT_GRACE_MS);
   }, REBUILD_TIMEOUT_MS);
   return new Promise((resolvePromise) => {
+    let hardStop = null;
     const finish = (reason) => {
       if (settled) return;
       settled = true;
@@ -295,6 +281,26 @@ function rebuildDist() {
       }
       resolvePromise();
     };
+    // Жёсткий горизонт фазы снятя: выход сборки ждём не дольше таймаута + grace эскалации
+    // + горизонта. Дедлайн у него АБСОЛЮТНЫЙ от старта сборки, поэтому заводится он здесь
+    // же, в области видимости finish, а не из колбэка таймаута: вложенный колбэк не видит
+    // finish, объявленного ниже в этом экзекьюторе, и при выстреле давал ReferenceError —
+    // инструмент падал с кодом 1 вместо честной причины (ревью 8e0645d, находка 1). Снимает
+    // его finish (выход сборки), поэтому стреляет он ровно там, где фаза снятя не закончилась:
+    // член группы пережил SIGKILL (непрерываемый сон — NFS/FUSE). Сигнальная страховка в этой
+    // фазе уже не заводится (она только пока --run в полёте), поэтому горизонт — единственная
+    // гарантия, что инструмент выйдет.
+    hardStop = setTimeout(() => {
+      finish(`после SIGKILL группе выхода сборки не дождались за ${REBUILD_EXIT_GRACE_MS} мс`);
+      // Предупреждения мало: живой ребёнок держит event loop СВОИМ handle'ом, и процесс
+      // висел бы рядом с ним дальше (эмпирика: spawn('sleep', ['5']) с уже закрытым
+      // обещанием не выходил, пока sleep не вышел сам). unref снимает этот handle: finally
+      // дописывается и код выхода ставится как обычно, а член, переживший SIGKILL,
+      // остаётся жить — SIGKILL он уже получил, сделать ему больше нечего.
+      // Граница тоже эмпирическая: при stdio inherit/ignore (наш случай) процесс выходит
+      // сразу, а при stdio pipe loop держат ТРУБКИ ребёнка — unref одного процесса не спасает.
+      build.unref();
+    }, REBUILD_TIMEOUT_MS + REBUILD_KILL_GRACE_MS + REBUILD_EXIT_GRACE_MS);
     build.on('exit', (code, signal) => {
       // Причина честная: таймаут — таймаут (иначе «код SIGTERM» вводил бы в заблуждение),
       // остальное — код или сигнал сборки. «код null» не остаётся ни одной из веток.
@@ -302,7 +308,7 @@ function rebuildDist() {
       else if (code !== 0) finish(code === null ? `сигнал ${signal ?? '?'}` : `код ${code}`);
       else finish(null);
     });
-    build.on('error', (err) => {
+    build.on('error', (/** @type {{ code?: string; message: string }} */ err) => {
       finish(err.code === 'ETIMEDOUT' ? `превышен таймаут ${REBUILD_TIMEOUT_MS} мс` : err.message);
     });
   });
