@@ -497,7 +497,11 @@ export function catalogPickerLines(
       if (cur.types.length > 0) right.push(t(lang, 'picker.types', { v: cur.types.join(', ') }));
       right.push(t(lang, 'picker.downloads', { n: cur.downloads }));
       if (cur.author !== null) right.push(t(lang, 'picker.author', { v: cur.author }));
-      if (cur.description !== null) right.push(truncateVisible(cur.description, L.rightWidth - 1));
+      // Описание переносится по ширине панели, а не режется: в одноколоночной раскладке
+      // rightWidth = 0, и truncateVisible(desc, -1) возвращал пустую строку — описание терялось
+      // молча. infoLineWidth даёт правую колонку в двухколоночной и всю внутреннюю ширину кадра
+      // в одноколоночной (секция дописывает эти строки в левую, где padRight режет по inner).
+      if (cur.description !== null) pushInfoLines(right, cur.description, infoLineWidth(L));
       right.push('pi install npm:' + cur.name);
       right.push(c(ANSI.dim, useColor) + t(lang, 'picker.hint.install') + c(ANSI.reset, useColor));
     }

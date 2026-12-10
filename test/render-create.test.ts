@@ -497,3 +497,47 @@ test('кадр формы с длинной ошибкой: куски видн�
     }
   }
 });
+
+// ─── длинное описание пакета каталога переносится, а не обрезается ───────
+
+// Тот же класс, что и у pkgInfoLines/mcpInfoLines: catalogPickerLines печатал описание
+// как truncateVisible(desc, L.rightWidth - 1), а в одноколоночной раскладке rightWidth = 0,
+// и truncateVisible с -1 возвращал пустую строку — описание терялось молча. Фикс — тот же
+// helper: pushInfoLines с infoLineWidth(L) (правая колонка либо вся внутренняя ширина кадра).
+const LONG_PKG_DESC = 'Пакет добавляет агенту инструменты веб-поиска через self-hosted SearXNG: категории, языки, подсказки и фильтры без внешних трекеров и рекламы, всё живёт на вашем сервере';
+
+const installItems = [{ name: 'searxng-pkg', types: ['extension'], downloads: 100, description: LONG_PKG_DESC, author: null }];
+
+function assertPickerDescWrapped(state: AppState, width: number, desc: string): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  const sec = renderCreate(state.create!, ctx);
+  const side = ctx.twoCol ? sec.right : sec.left;
+  const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  for (const piece of wrapVisible(desc, limit)) {
+    assert.ok(side.includes(piece), `w=${width}: кусок «${piece}» описания не найден на панели`);
+  }
+  assert.ok(side.every((l) => visibleWidth(l) <= limit), `w=${width}: строка панели шире ${limit} клеток`);
+}
+
+test('пикер установки: длинное описание пакета переносится, а не обрезается (обе раскладки)', () => {
+  for (const width of [90, 72, 50, 40]) {
+    assertPickerDescWrapped(editState({ view: 'install', installStatus: 'ready' as const, installCatalog: installItems }), width, LONG_PKG_DESC);
+  }
+});
+
+// Кадр: все куски перенесённого описания видны в кадре, рамка цела — под прежним
+// truncateVisible(desc, -1) описание в одноколоночной раскладке отсутствовало вовсе.
+test('кадр пикера установки с длинным описанием: куски видны, рамка цела', () => {
+  for (const width of [50, 40]) {
+    const s = render({ state: editState({ view: 'install', installStatus: 'ready' as const, installCatalog: installItems }), envs, width, height: 24, root: '/root', useColor: false, status: null });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    for (const piece of wrapVisible(LONG_PKG_DESC, width - 2)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не виден в кадре`);
+    }
+  }
+});
