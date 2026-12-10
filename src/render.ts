@@ -97,7 +97,9 @@ export function padRight(s: string, w: number): string {
   return truncateVisible(s, w);
 }
 
-function center(s: string, w: number): string {
+/** Экспортируется ради юнит-теста: на кадре эквивалентные мутации ветки обрезки невидимы —
+ * padRight сам режет результат center до клеток (находка 1 ревью fa13469). */
+export function center(s: string, w: number): string {
   const v = visibleWidth(s);
   if (v > w) return truncateVisible(s, w);
   if (v >= w) return s;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert';
-import { render, frameCtx, scrollTop, catalogPickerLines, visibleWidth, truncateVisible, padRight, wideCount, charWidth, truncateName } from '../src/render.js';
+import { render, frameCtx, scrollTop, catalogPickerLines, visibleWidth, truncateVisible, padRight, wideCount, charWidth, truncateName, center } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
 import { initialState, freshExt, freshCreate, freshMcpForm, type AppState } from '../src/state.js';
 import type { Catalog } from '../src/catalog.js';
@@ -215,12 +215,37 @@ test('«О программе»: байты центрированной стр�
   // занимает 70 клеток, слева floor((78 - 70) / 2) = 4 пробела. Прежняя модель центрировала по
   // единицам UTF-16 (↑↓ по одной) и на 2-клеточном терминале ставила легенду на клетку правее
   // истинного центра; рамку держит CUP-граница (wideCount > 0) в обеих моделях. Байты строки —
-  // осознанный пин: любое будущее изменение center/visibleWidth обязано пройти через этот тест,
-  // а не сдвинуть существующий контент молча (находка 1 ревью коммита 07ccd35: bench доказывает
-  // числа на репок, а не идентичность — длина строки не меняется, пробел переезжает).
+  // осознанный пин байтов кадра: сдвиг центрирования виден здесь (находка 1 ревью коммита
+  // 07ccd35: bench доказывает числа на репок, а не идентичность — длина строки не меняется,
+  // пробел переезает). Семантика ветки обрезки center() пинится юнит-тестом center ниже: на
+  // кадре она для текущего контента невидима (padRight режет сам).
   const s = render({ state: { ...initialState(), tab: 'about' }, envs, width: 80, height: 12, ...base });
   const lines = s.split('\n');
   assert.equal(lines[8], '│    ↑↓ перемещение  TAB вкладки  Enter ОК  Space toggle  Esc назад/выход    \x1b[9;80H│');
+});
+
+test('«О программе»: обрезанная строка about.keys при узкой ширине — пин байтов обрезанного кадра', () => {
+  // На w=40 (inner 38 клеток) about.keys не влезает (70 клеток) — center() обрезает. Пин фиксирует
+  // байты кадра обрезанной строки и бюджет обрезки (мутация truncateVisible(s, w - 1) убивается
+  // здесь). Мутации внутри center, эквивалентные на кадре, невидимы: padRight сам режет результат
+  // до клеток, поэтому slice вместо truncateVisible или удаление ветки для этой строки кадр не
+  // меняют — семантика ветки пинится юнит-тестом center ниже (находка 1 ревью fa13469).
+  const s = render({ state: { ...initialState(), tab: 'about' }, envs, width: 40, height: 12, ...base });
+  const lines = s.split('\n');
+  assert.equal(lines[8], '│↑↓ перемещение  TAB вкладки  Enter О\x1b[9;40H│');
+});
+
+test('center: ветка обрезки режет по кластерам, а не по кодовым единицам', () => {
+  // Ветка пинится здесь, а не на кадре: padRight сам режет результат center до клеток, поэтому
+  // мутации внутри center для текущего контента на кадре невидимы (находка 1 ревью fa13469:
+  // мутация truncateVisible → slice выживала полный прогон). Расхождение slice и truncateVisible
+  // наблюдаемо на парах суррогатов и нулевых знаках.
+  // '😀😀': 4 клетки > 3 — ветка берёт первый эмодзи (2 клетки); slice(0, 3) разрезал бы второй
+  // пополам (одиночный суррогат), удаление ветки вернуло бы всю строку.
+  assert.equal(center('😀😀', 3), '😀');
+  // 'e'+три комбинированных знака — один кластер (1 клетка) + 'a' (1) = 2 клетки ≤ 2 — ветка
+  // берёт знаки бесплатно; slice(0, 2) резал бы по единицам и терял знаки.
+  assert.equal(center('e\u0301\u0301\u0301ab', 2), 'e\u0301\u0301\u0301a');
 });
 
 const extCatalog: Catalog = {
