@@ -9,7 +9,8 @@
 (chmod 000 — подсказка про восстановление доступа, root-гард фазы и cleanup режима),
 обвязка фаз и файловые состояния `apply_registry_state`), непустоту фаз `repair`/`conflict`/`gap` (каждая связь
 после `R`, объявления и порядок `pi remove`/`pi install` после `S`, отрицательная
-проверка каталога команд), непустоту фазы `registry-repair` (висячая ссылка реестра:
+проверка каталога команд, метки строк списка «⚠ конфликт источников» / «⚠ не в хранилище»
+до нажатия S — парно, с мутациями «голый ⚠» и «перестановка меток»), непустоту фазы `registry-repair` (висячая ссылка реестра:
 парный кадр после `R` — статус и строка пакета из объявления, без «не читается» и без
 рапорта связей; диск — реестр обычный файл с объявлениями, связи целы, pi-команд нет),
 не-вакуумность фазы `store-unreadable` (chmod 000 на
@@ -59,9 +60,9 @@ from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJ
                            SIGINT_FIXTURE_TEXT, SIGINT_MARKER,
                            M_ABOUT, M_CLONE, M_CLONE_NAME, M_CJK_OVERFLOW_CARET, M_CJK_OVERFLOW_EMOJI, M_CJK_TRUNCATED, M_CONFLICT_BUSY,
                            M_CONFLICT_CONFIRM, M_CONFLICT_DONE, M_CONFLICT_IN_STORE,
-                           M_CONFLICT_TITLE, M_CONFLICT_UNPARSED, M_CONFLICT_UNRESOLVED,
-                           M_CONFLICT_WILL_INSTALL,
-                           M_CONFLICT_WILL_REMOVE,
+                           M_CONFLICT_ROW, M_CONFLICT_TITLE, M_CONFLICT_UNPARSED,
+                           M_CONFLICT_UNRESOLVED, M_CONFLICT_WILL_INSTALL,
+                           M_CONFLICT_WILL_REMOVE, M_GAP_ROW,
                            M_CORZINA, M_CORRUPT_REASON, M_DELETE_Z, M_ENABLE_UNPARSED, M_ENABLE_UNREADABLE, M_END_CONTIG, M_EXT, M_FORM_ROW,
                            M_FT01, M_FT11, M_FT21, M_FT30, M_FTUP, M_GAP_BUSY,
                            M_GAP_CONFIRM, M_GAP_DECLARED, M_GAP_DONE, M_GAP_TITLE,
@@ -133,8 +134,8 @@ REGISTRY_REPAIR_CHECKS = 10  # registry_repair_checks: 5 пар кадра + р�
 REGISTRY_LOOP_CHECKS = 11    # registry_loop_checks: тот же корпус, что registry_repair_checks (общий _registry_repair_common) + отсутствие хвоста loop-b, подписи — про петлю
 STORE_UNREADABLE_CHECKS = 13  # store_unreadable_checks: 4 пары кадра + models.json + 7 корней + режим cleanup
 STORE_UNREADABLE_EXT_CHECKS = 7  # store_unreadable_ext_checks: 6 пар кадра вкладки + режим cleanup
-CONFLICT_CHECKS = 6 # conflict_checks: объявления двух агентов + состав + реестр + порядок + каталог
-GAP_CHECKS = 5      # gap_checks: реестр + объявления не перезаписаны + порядок + каталог
+CONFLICT_CHECKS = 8 # conflict_checks: 2 пары меток строки списка + объявления двух агентов + состав + реестр + порядок + каталог
+GAP_CHECKS = 7      # gap_checks: 2 пары меток строки списка + реестр + объявления не перезаписаны + порядок + каталог
 CONFLICT_UNREADABLE_CHECKS = 7  # conflict_unreadable_checks: 2 пары кадра + объявления env/агента + реестр + pi-команды + режим cleanup
 ENABLE_UNREADABLE_CHECKS = 6   # enable_unreadable_checks: 2 пары кадра + связь включения + pi-команды + реестр + режим cleanup
 CONFLICT_UNPARSED_CHECKS = 6  # conflict_unparsable_checks: 2 пары кадра + объявления env/агента + реестр + pi-команды (cleanup-режима нет: setup прав не снимал)
@@ -161,6 +162,14 @@ def fake_stream(markers=(M_STORE_CONFIRM, M_STORE_ON), cups: int = 30, clears: i
 
 def failures(checks: list[tuple[bool, str]]) -> list[str]:
     return [label for ok, label in checks if not ok]
+
+
+# Здоровые кадры фаз conflict/gap (до нажатия S) для проверки меток строки списка:
+# строка пакета как её рисует extList (имя + «  » + счётчик + метки), у конфликта
+# разрыва нет и наоборот. Мутации «голый ⚠» и «перестановка меток» в src/sections.ts
+# дают кадры без своей метки / с чужой — каждый обязан ронять свою проверку фазы.
+CONFLICT_FRAME = "main-pkg  1 окр. " + M_CONFLICT_ROW
+GAP_FRAME = "gap-pkg  ⚠ 0 окр. " + M_GAP_ROW
 
 
 def rm(path: Path) -> None:
@@ -1401,9 +1410,31 @@ class ConflictChecksTest(unittest.TestCase):
             fx = self.sandbox(d)
             self.resolved_fs(fx)
             checks: list[tuple[bool, str]] = []
-            conflict_checks(checks, fx, self.store_invocations(fx))
+            conflict_checks(checks, CONFLICT_FRAME, fx, self.store_invocations(fx))
             self.assertEqual(failures(checks), [])
             self.assertGreaterEqual(len(checks), CONFLICT_CHECKS)
+
+    def test_row_label_missing_fails(self):
+        # мутация «голый ⚠» (возврат прежнего неразличимого маркера): метка конфликта
+        # не видна — список молчит без инфо-панели, падает ровно позитивная проверка
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, "main-pkg  1 окр.  ⚠", fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("конфликт источников", failures(checks)[0])
+
+    def test_swapped_labels_fails(self):
+        # мутация «перестановка меток»: строка конфликта получила чужой диагноз
+        # «не в хранилище» — падают обе половины пары (позитив и негатив)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.resolved_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            conflict_checks(checks, "main-pkg  1 окр. " + M_GAP_ROW,
+                            fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 2)
 
     def test_loser_left_in_registry_fails(self):
         # мутация «реестр не приведён»: победитель не поставлен, проигравший остался
@@ -1412,7 +1443,7 @@ class ConflictChecksTest(unittest.TestCase):
             self.resolved_fs(fx)
             write_json(fx["store"] / "settings.json", {"packages": [MAIN_PKG]})
             checks: list[tuple[bool, str]] = []
-            conflict_checks(checks, fx, self.store_invocations(fx))
+            conflict_checks(checks, CONFLICT_FRAME, fx, self.store_invocations(fx))
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("реестр", failures(checks)[0])
 
@@ -1424,7 +1455,7 @@ class ConflictChecksTest(unittest.TestCase):
             write_json(fx["env"] / "settings.json",
                        {"defaultProvider": "p1", "defaultModel": "m1", "packages": [ENV_PKG]})
             checks: list[tuple[bool, str]] = []
-            conflict_checks(checks, fx, self.store_invocations(fx))
+            conflict_checks(checks, CONFLICT_FRAME, fx, self.store_invocations(fx))
             self.assertEqual(len(failures(checks)), 1)
 
     def test_marks_lost_fails(self):
@@ -1434,7 +1465,7 @@ class ConflictChecksTest(unittest.TestCase):
             self.resolved_fs(fx)
             write_json(fx["agent"] / "settings.json", {"packages": [PI_UNPINNED]})
             checks: list[tuple[bool, str]] = []
-            conflict_checks(checks, fx, self.store_invocations(fx))
+            conflict_checks(checks, CONFLICT_FRAME, fx, self.store_invocations(fx))
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("артефактов", failures(checks)[0])
 
@@ -1447,7 +1478,7 @@ class ConflictChecksTest(unittest.TestCase):
             invocations = [(str(fx["store"]), ["install", PI_UNPINNED]),
                            (str(fx["store"]), ["remove", MAIN_PKG])]
             checks: list[tuple[bool, str]] = []
-            conflict_checks(checks, fx, invocations)
+            conflict_checks(checks, CONFLICT_FRAME, fx, invocations)
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("порядок", failures(checks)[0])
 
@@ -1460,7 +1491,7 @@ class ConflictChecksTest(unittest.TestCase):
             invocations = [(str(fx["env"]), ["remove", MAIN_PKG]),
                            (str(fx["store"]), ["install", PI_UNPINNED])]
             checks: list[tuple[bool, str]] = []
-            conflict_checks(checks, fx, invocations)
+            conflict_checks(checks, CONFLICT_FRAME, fx, invocations)
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("каталог хранилища", failures(checks)[0])
 
@@ -1511,9 +1542,30 @@ class GapChecksTest(unittest.TestCase):
             fx = self.sandbox(d)
             self.repaired_fs(fx)
             checks: list[tuple[bool, str]] = []
-            gap_checks(checks, fx, self.store_invocations(fx))
+            gap_checks(checks, GAP_FRAME, fx, self.store_invocations(fx))
             self.assertEqual(failures(checks), [])
             self.assertGreaterEqual(len(checks), GAP_CHECKS)
+
+    def test_row_label_missing_fails(self):
+        # мутация «голый ⚠»: метка разрыва не видна — падает ровно позитивная проверка
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            gap_checks(checks, "gap-pkg  ⚠ 0 окр.  ⚠", fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("не в хранилище", failures(checks)[0])
+
+    def test_swapped_labels_fails(self):
+        # мутация «перестановка меток»: строка разрыва получила чужой диагноз
+        # «конфликт источников» — падают обе половины пары (позитив и негатив)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.repaired_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            gap_checks(checks, "gap-pkg  ⚠ 0 окр. " + M_CONFLICT_ROW,
+                       fx, self.store_invocations(fx))
+            self.assertEqual(len(failures(checks)), 2)
 
     def test_registry_not_aligned_fails(self):
         # мутация «реестр не приведён»: разрыв остался (проигравший на месте)
@@ -1521,7 +1573,7 @@ class GapChecksTest(unittest.TestCase):
             fx = self.sandbox(d)
             write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED, GAP_OLD]})
             checks: list[tuple[bool, str]] = []
-            gap_checks(checks, fx, self.store_invocations(fx))
+            gap_checks(checks, GAP_FRAME, fx, self.store_invocations(fx))
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("реестр", failures(checks)[0])
 
@@ -1534,7 +1586,7 @@ class GapChecksTest(unittest.TestCase):
             write_json(fx["env"] / "settings.json",
                        {"defaultProvider": "p1", "defaultModel": "m1", "packages": [GAP_NEW]})
             checks: list[tuple[bool, str]] = []
-            gap_checks(checks, fx, self.store_invocations(fx))
+            gap_checks(checks, GAP_FRAME, fx, self.store_invocations(fx))
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("не перезаписаны", failures(checks)[0])
 
@@ -1545,7 +1597,7 @@ class GapChecksTest(unittest.TestCase):
             invocations = [(str(fx["store"]), ["install", GAP_NEW]),
                            (str(fx["store"]), ["remove", GAP_OLD])]
             checks: list[tuple[bool, str]] = []
-            gap_checks(checks, fx, invocations)
+            gap_checks(checks, GAP_FRAME, fx, invocations)
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("порядок", failures(checks)[0])
 
@@ -3492,6 +3544,10 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertTrue(ru["status.store-unreadable"].startswith(M_STORE_UNREADABLE))
         self.assertEqual(M_MODELS_UNREADABLE, ru["envs.problem.models-unreadable"])
         self.assertTrue(ru["envs.problem.store-unreadable"].startswith(M_NO_ACCESS_STORE))
+        # метки строк списка вкладки «Расширения» (фазы conflict/gap): композиция раскладки
+        # «⚠ » + значение словаря (extList склеивает « ⚠ »), как у M_PKG_ROW
+        self.assertEqual(M_CONFLICT_ROW, "⚠ " + ru["ext.store.conflict.row"])
+        self.assertEqual(M_GAP_ROW, "⚠ " + ru["ext.store.gap.row.short"])
         self.assertEqual(M_CONFLICT_TITLE, ru["ext.conflict.title"].replace("{name}", PI_UNPINNED))
         self.assertEqual(M_CONFLICT_IN_STORE, ru["ext.conflict.in-store"].replace("{v}", MAIN_PKG))
         self.assertEqual(M_CONFLICT_WILL_REMOVE,
@@ -3582,6 +3638,7 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_STORE_UNREADABLE, M_MODELS_UNREADABLE, M_NO_ACCESS_STORE,
                    M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
                    M_CONFLICT_WILL_INSTALL, M_CONFLICT_CONFIRM, M_CONFLICT_BUSY,
+                   M_CONFLICT_ROW, M_GAP_ROW,
                    M_CONFLICT_DONE, M_CONFLICT_UNRESOLVED, M_CONFLICT_UNPARSED,
                    M_ENABLE_UNPARSED, M_ENABLE_UNREADABLE,
                    M_GAP_TITLE, M_GAP_DECLARED, M_GAP_CONFIRM,
@@ -3731,16 +3788,19 @@ class ThresholdTest(unittest.TestCase):
             write_json(fx["agent"] / "settings.json",
                        {**read_json(fx["agent"] / "settings.json"), "packages": [PI_UNPINNED]})
             write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED]})
-            stream_checks(checks, fake_stream(markers=needles["conflict"]), COLS, ROWS,
-                          needles["conflict"])
-            conflict_checks(checks, fx, [(str(fx["store"]), ["remove", MAIN_PKG]),
-                                         (str(fx["store"]), ["install", PI_UNPINNED])])
+            conflict_stream = fake_stream(markers=needles["conflict"])
+            stream_checks(checks, conflict_stream, COLS, ROWS, needles["conflict"])
+            conflict_checks(checks, conflict_stream, fx,
+                            [(str(fx["store"]), ["remove", MAIN_PKG]),
+                             (str(fx["store"]), ["install", PI_UNPINNED])])
             # фаза «разрыв реестра»: тот же цикл, итог — реестр приведён
             gap_setup(fx)
             write_json(fx["store"] / "settings.json", {"packages": [PI_UNPINNED, GAP_NEW]})
-            stream_checks(checks, fake_stream(markers=needles["gap"]), COLS, ROWS, needles["gap"])
-            gap_checks(checks, fx, [(str(fx["store"]), ["remove", GAP_OLD]),
-                                    (str(fx["store"]), ["install", GAP_NEW])])
+            gap_stream = fake_stream(markers=needles["gap"])
+            stream_checks(checks, gap_stream, COLS, ROWS, needles["gap"])
+            gap_checks(checks, gap_stream, fx,
+                       [(str(fx["store"]), ["remove", GAP_OLD]),
+                        (str(fx["store"]), ["install", GAP_NEW])])
             # фаза «конфликт при нечитаемом реестре»: setup оставляет реестр читаемым
             # (права снимает hook между нажатиями), guard отказал — объявления целы,
             # pi-команд нет (cleanup в синтетике не нужен: setup не делал chmod)

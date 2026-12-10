@@ -275,6 +275,15 @@ M_PKG_ROW = "demo-pkg  1 окр."
 M_STORE_UNREADABLE = "Хранилище не читается"  # начало status.store-unreadable
 M_MODELS_UNREADABLE = "каталог моделей не читается"  # envs.problem.models-unreadable
 M_NO_ACCESS_STORE = "нет прав на хранилище"  # начало envs.problem.store-unreadable
+# Метки двух ⚠-состояний в строке списка пакета вкладки «Расширения» (карточки eb8c0631
+# и 2237d27c): список говорит сам, без инфо-панели, поэтому метка обязана быть видна
+# в кадре ДО нажатия S — фазы conflict/gap вкладку уже открывают. Парные негативы держат
+# conflict_checks/gap_checks: после разрешения состояние исчезает и метка в поток не
+# возвращается (иначе конфликтная строка показывала бы чужую «не в хранилище» и наоборот —
+# состояния лечатся РАЗНЫМИ экранами S). Композиция раскладки: '⚠ ' + значение словаря
+# (extList склеивает « ⚠ »), согласие со словарём держит MarkerLocaleTest.
+M_CONFLICT_ROW = "⚠ конфликт источников"  # ext.store.conflict.row
+M_GAP_ROW = "⚠ не в хранилище"  # ext.store.gap.row.short
 # Фазы `conflict`/`gap`: кадры суб-экранов выбора и приведения (ext.conflict.*, busy.resolving,
 # ext.gap.*, статусы status.conflict-resolved / status.registry-repaired — по префиксу).
 # Предпросмотр жертв (in-store / will-remove / will-install) — обязанность разрушительной
@@ -2112,10 +2121,16 @@ def _pi_ops(invocations: list[tuple[str, list[str]]]) -> list[tuple[str, str, st
     return ops
 
 
-def conflict_checks(checks: list[tuple[bool, str]], fx: dict[str, Path],
+def conflict_checks(checks: list[tuple[bool, str]], text: str, fx: dict[str, Path],
                     invocations: list[tuple[str, list[str]]]) -> None:
-    """Итог разрешения конфликта (фаза `conflict`): объявления едины, хранилище приведено,
-    команды ушли в каталог хранилища в правильном порядке.
+    """Итог разрешения конфликта (фаза `conflict`): метка строки списка, объявления едины,
+    хранилище приведено, команды ушли в каталог хранилища в правильном порядке.
+
+    Метка строки (M_CONFLICT_ROW) обязана быть видна в кадре ДО нажатия S: смысл карточки
+    eb8c0631 — список говорит сам, без инфо-панели, и голый ⚠ был бы неразличим на узком
+    терминале. Пара замкнута негативом: у конфликта разрыва нет, поэтому чужая метка
+    «⚠ не в хранилище» (M_GAP_ROW) в потоке отсутствовать обязан — перестановка меток в
+    extList дала бы строке конфликта чужой диагноз (лечится другим экраном S).
 
     Порядок в журнале принципиален: `doResolveConflict` сначала снимает проигравшего
     (`pi remove`), потом ставит победителя (`pi install`) — обратный порядок оставил бы
@@ -2124,6 +2139,17 @@ def conflict_checks(checks: list[tuple[bool, str]], fx: dict[str, Path],
     файлы, не тронув реестр.
     """
 
+    pairs: list[tuple[str, bool, str]] = [
+        (M_CONFLICT_ROW, True,
+         "строка списка до нажатия S: метка «⚠ конфликт источников» видна (список говорит сам, без инфо-панели)"),
+        (M_GAP_ROW, False,
+         "чужая метка «⚠ не в хранилище» исключена: у конфликта разрыва нет (лечится другим экраном S)"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
     store_dir = str(fx["store"])
     agent_packages = read_json(fx["agent"] / "settings.json").get("packages")
     env_packages = read_json(fx["env"] / "settings.json").get("packages")
@@ -2144,12 +2170,29 @@ def conflict_checks(checks: list[tuple[bool, str]], fx: dict[str, Path],
            f"обе команды ушли в каталог хранилища {store_dir}: {[a for a, _, _ in ops]}")
 
 
-def gap_checks(checks: list[tuple[bool, str]], fx: dict[str, Path],
+def gap_checks(checks: list[tuple[bool, str]], text: str, fx: dict[str, Path],
                invocations: list[tuple[str, list[str]]]) -> None:
-    """Итог приведения реестра (фаза `gap`, режим `'store'`): реестр приведён к объявлениям,
-    объявления окружений НЕ перезаписаны (режим `'store'` их не трогает — `sameSources`).
+    """Итог приведения реестра (фаза `gap`, режим `'store'`): метка строки списка,
+    реестр приведён к объявлениям, объявления окружений НЕ перезаписаны (режим `'store'`
+    их не трогает — `sameSources`).
+
+    Метка строки (M_GAP_ROW) обязана быть видна в кадре ДО нажатия S: разрыв — состояние
+    списка, а не суб-экрана, и голый ⚠ был бы неразличим без инфо-панели. Пара замкнута
+    негативом: у разрыва конфликта нет (объявления окружений едины), поэтому чужая метка
+    «⚠ конфликт источников» (M_CONFLICT_ROW) в потоке отсутствовать обязан.
     """
 
+    pairs: list[tuple[str, bool, str]] = [
+        (M_GAP_ROW, True,
+         "строка списка до нажатия S: метка «⚠ не в хранилище» видна (список говорит сам, без инфо-панели)"),
+        (M_CONFLICT_ROW, False,
+         "чужая метка «⚠ конфликт источников» исключена: у разрыва конфликта нет (объявления едины)"),
+    ]
+    for marker, present, label in pairs:
+        found = marker in text
+        expect(checks, found == present, label
+               + ("" if found == present else
+                  (f": в кадре есть «{marker}»" if found else f": в кадре нет «{marker}»")))
     store_dir = str(fx["store"])
     env_packages = read_json(fx["env"] / "settings.json").get("packages")
     agent_packages = read_json(fx["agent"] / "settings.json").get("packages")
@@ -2988,11 +3031,11 @@ PHASES = (
                          M_NAME_INVALID, M_STORE_CONFIRM, M_STORE_ON)),
     ("repair", "починка связи (R)", (M_STORE_REPAIRED,)),
     ("conflict", "конфликт источников (S)",
-     (M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE, M_CONFLICT_WILL_INSTALL,
-      M_CONFLICT_CONFIRM, M_CONFLICT_BUSY, M_CONFLICT_DONE)),
+     (M_CONFLICT_ROW, M_CONFLICT_TITLE, M_CONFLICT_IN_STORE, M_CONFLICT_WILL_REMOVE,
+      M_CONFLICT_WILL_INSTALL, M_CONFLICT_CONFIRM, M_CONFLICT_BUSY, M_CONFLICT_DONE)),
     ("gap", "разрыв реестра (S)",
-     (M_GAP_TITLE, M_GAP_DECLARED, M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_CONFIRM,
-      M_GAP_BUSY, M_GAP_DONE)),
+     (M_GAP_ROW, M_GAP_TITLE, M_GAP_DECLARED, M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL,
+      M_GAP_CONFIRM, M_GAP_BUSY, M_GAP_DONE)),
     ("conflict-unreadable", "конфликт при нечитаемом реестре (S)",
      (M_CONFLICT_TITLE, M_CONFLICT_CONFIRM, M_CONFLICT_UNRESOLVED)),
     ("conflict-unparsable", "конфликт при неразбираемом реестре (S)",
@@ -3339,9 +3382,14 @@ def main(argv: Sequence[str]) -> int:
                 # pi-команд нет; root-гард не нужен — ELOOP не зависит от прав).
                 registry_loop_checks(checks, text, fx)
             elif name == "conflict":
-                conflict_checks(checks, fx, read_pi_log(fx))
+                # Хук проверяет и кадр ДО нажатия S (метка «⚠ конфликт источников» видна,
+                # чужой «не в хранилище» нет), и итог операции (объявления, реестр,
+                # порядок и каталог команд).
+                conflict_checks(checks, text, fx, read_pi_log(fx))
             elif name == "gap":
-                gap_checks(checks, fx, read_pi_log(fx))
+                # Зеркально: метка «⚠ не в хранилище» видна, чужого конфликта нет + итог
+                # приведения (реестр, объявления не перезаписаны, порядок, каталог).
+                gap_checks(checks, text, fx, read_pi_log(fx))
             elif name == "conflict-unreadable":
                 # Права снял hook шага (chmod между нажатиями), а не setup: хук проверяет кадр
                 # отказа И диск (объявления не переписаны, pi-команд в хранилище нет).
