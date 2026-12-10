@@ -478,6 +478,61 @@ test('mutate: таймаут пересборки — предупреждени
   assert.equal(read(fx.file), fx.original);
 });
 
+test('mutate: таймаут пересборки — SIGTERM хватило: опрос снимает эскалацию, а не отсиживает grace', (t) => {
+  // Фикстура молчит про SIGTERM (дефолтная реакция node — выход), поэтому SIGTERM группе
+  // хватает и SIGKILL не нужен. Опрос живости снимает эскалацию в течение KILL_POLL_MS
+  // после смерти группы, и процесс выходит сразу. Без опроса (одноразовая проверка на самом
+  // grace) тот же прогон висел все 1000 мс эскалационного таймера после того, как сборка
+  // давно вышла: замер до правки 1327 мс против 377 мс у опроса (находка 3 ревью 8e0645d).
+  // Порог 900 мс стоит между замером (~400 мс) и grace (1000 мс): и регрессия видна, и
+  // загрузка машины не валит тест.
+  const fx = projectFixture(t, { withDist: true, npmSleepMs: 5000 });
+  const started = Date.now();
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(r.code, 0, 'код --run проброшен');
+  assert.match(r.stderr, /превышен таймаут 300 мс/);
+  assert.ok(
+    elapsed < 900,
+    `прогон отсидел grace эскалации (${elapsed} мс при grace 1000 мс) — SIGTERM хватило, опрос обязан был снять эскалацию`,
+  );
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: таймаут пересборки — SIGTERM получил свой шанс: эскалация не раньше grace', (t) => {
+  // Оборотная сторона потолка опроса: grace — не только «когда опрос снимается», но и
+  // МИНИМАЛЬНЫЙ шанс SIGTERM сработать. Сборка фикстуры реагирует на SIGTERM отложенно
+  // (300 мс) и успевает выйти сама; мутация «эскалация на первом тике» (`if (Date.now() -
+  // startedAt < graceMs) return;` → `if (false) return;`) посылает SIGKILL через KILL_POLL_MS
+  // и роняет именно этот тест: маркера реакции нет.
+  const marker = join('bin', 'graceful');
+  const fx = projectFixture(t, {
+    withDist: true,
+    buildScript:
+      `process.on('SIGTERM', () => {\n` +
+      `  setTimeout(() => {\n` +
+      `    fs.writeFileSync(require('path').join(__dirname, 'graceful'), 'graceful\\n');\n` +
+      `    process.exit(0);\n` +
+      `  }, 300);\n` +
+      `});\n` +
+      `setTimeout(() => {}, 12000);\n`,
+  });
+  const started = Date.now();
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(r.code, 0, 'код --run проброшен');
+  assert.match(r.stderr, /превышен таймаут 300 мс/);
+  assert.ok(existsSync(join(fx.dir, marker)), 'SIGTERM не дожил до реакции сборки — эскалация пришла раньше grace');
+  assert.ok(elapsed < 3000, `прогон ждал сборку дольше её реакции (${elapsed} мс) — 12-секундная фикстура не снята`);
+  assert.equal(read(fx.file), fx.original);
+});
+
 test('mutate: таймаут пересборки — дерево сборки снято по ГРУППЕ: внук с SIG_IGN на SIGTERM мёртв, а не сирота', async (t) => {
   // Форма дерева — как у настоящей сборки: npm (лидер группы, detached) и свой потомок.
   // ОБа несут SIG_IGN на SIGTERM (игнор наследуется через exec): SIGTERM группе не берёт
