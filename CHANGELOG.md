@@ -62,9 +62,10 @@ Russian text: [CHANGELOG.ru.md](CHANGELOG.ru.md).
   file is present **and readable** (`present`; a dangling link or a directory on that path proves
   nothing). The file can be deleted by hand, and on a `linked` connection the form row «Storage»
   switches the link *off*, so a hint to enable it would have been a lie. With none of the three the
-  old pair of strings stays; when the shared package root is gone the tab says “The store has no
-  shared package root” with the `R` hint; when both are on disk it says “The store registry is empty:
-  no packages” with “＋ Install”.
+  old pair of strings stays; when the shared package root is gone and a root link exists (live or
+  broken — `R` repairs it) the tab says “The store has no shared package root” with the `R` hint;
+  a readable registry alone has no link to repair, so that case keeps the old pair; when both are
+  on disk it says “The store registry is empty: no packages” with “＋ Install”.
   The registry file itself is a fact with states, not a boolean: `storeRegistryFileState` returns
   `absent` / `present` / `broken`, because `statSync` follows symlinks and a dangling link (the store
   was moved, the target deleted) — or a directory sitting on that path — looked like “no file at all”.
