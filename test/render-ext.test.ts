@@ -41,6 +41,9 @@ test('вкладка «Расширения»: конфликт источник
   const s = render({ state, envs, width: 90, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.conflict', { name: 'npm:pi-open-tui' })), s);
   assert.ok(s.includes('npm:pi-open-tui@0.4.6'), s);
+  // Метка в самой строке: без неё два ⚠-состояния неразличимы, а на узком терминале
+  // инфо-панель видна не всегда
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.conflict.row')), s);
 });
 
 // Имя из package.json всегда со scope — сравнение идёт по источнику объявления, поэтому
@@ -747,10 +750,60 @@ test('разрыв реестра: метка в списке, инфо-пане
   };
   const s = render({ state, envs, width: 110, height: 20, ...base });
   assert.ok(s.includes(t('ru', 'ext.store.gap.row')), s);
+  // Метка в самой строке — своя, не общая с конфликтом источников
+  assert.ok(s.includes('⚠ ' + t('ru', 'ext.store.gap.row.short')), s);
   assert.ok(s.includes(t('ru', 'ext.gap.declared', { v: 'npm:pi-open-tui' })), s);
   assert.ok(s.includes(t('ru', 'ext.gap.registered', { v: 'npm:pi-open-tui@0.4.6' })), s);
   assert.ok(s.includes(t('ru', 'ext.store.hint.gap')), s);
   assert.ok(s.includes(t('ru', 'ext.store.gaps', { n: 1 })), s);
+});
+
+// Два разных ⚠ в одном кадре: строка обязана сама говорить, какой экран откроет `S`
+// (выбор победителя или приведение реестра) — на узком терминале инфо-панель видна не всегда.
+test('кадр: конфликт и «не в хранилище» различимы в строках списка', () => {
+  const envs = [
+    env('dev-supo', ['npm:pi-conf', 'npm:pi-gap', 'npm:pi-ok']),
+    env('dev-vtb', ['npm:pi-conf@0.4.6']),
+  ];
+  const state: AppState = {
+    ...st,
+    storePackages: [pkg('pi-conf'), pkg('pi-gap'), pkg('pi-ok')],
+    storeGaps: [{ identity: 'npm:pi-gap', declared: 'npm:pi-gap', registered: ['npm:pi-gap@0.4.6'] }],
+    // Курсор на чистой строке: инфо-панель всех строк кадра чистая, негативы строк
+    // проверяют левую колонку целиком
+    selected: 2,
+  };
+  const s = render({ state, envs, width: 110, height: 20, ...base });
+  const rowWith = (name: string): string => s.split('\n').find((l) => l.includes(name)) ?? '';
+  const confRow = rowWith('pi-conf');
+  assert.ok(confRow.includes('⚠ ' + t('ru', 'ext.store.conflict.row')), confRow);
+  assert.ok(!confRow.includes(t('ru', 'ext.store.gap.row.short')), confRow);
+  const gapRow = rowWith('pi-gap');
+  assert.ok(gapRow.includes('⚠ ' + t('ru', 'ext.store.gap.row.short')), gapRow);
+  assert.ok(!gapRow.includes(t('ru', 'ext.store.conflict.row')), gapRow);
+  const okRow = rowWith('pi-ok');
+  assert.ok(!okRow.includes('⚠'), okRow);
+});
+
+// Строки с метками остаются ровно leftWidth: построчный дифф живёт на фиксированной ширине
+// (длинная метка обрезается padRight — инвариант кадра держится).
+test('кадр с конфликтом и разрывом: ровно height строк фиксированной ширины', () => {
+  const envs = [env('dev-supo', ['npm:pi-conf']), env('dev-vtb', ['npm:pi-conf@0.4.6'])];
+  const state: AppState = {
+    ...st,
+    storePackages: [pkg('pi-conf'), pkg('pi-gap')],
+    storeGaps: [{ identity: 'npm:pi-gap', declared: 'npm:pi-gap', registered: [] }],
+  };
+  for (const width of [40, 62, 90, 110]) {
+    const s = render({ state, envs, width, height: 20, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 20, `width=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+  }
 });
 
 test('подсказка приведения только при разрыве реестра', () => {

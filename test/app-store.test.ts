@@ -928,9 +928,12 @@ test('сквозной: хранилище приводится к победи�
 
 test('сквозной: после разрешения конфликт исчезает из перечитанного снимка, статус называет победителя', async () => {
   const fx = conflictRoot();
-  // Строка пакета: счётчик «N окр.» + ` ⚠` — это маркер именно конфликта источников
+  // Строка пакета: счётчик «N окр.» + ` ⚠ <метка>` — метка различает состояние:
+  // конфликт источников — «конфликт источников», разрыв реестра — «не в хранилище»
   // (осиротевший пакет даёт `⚠` перед счётчиком, окружение — в другом месте кадра).
-  const conflictRow = t('ru', 'ext.store.usage', { n: 3 }) + ' ⚠';
+  const usage = t('ru', 'ext.store.usage', { n: 3 });
+  const conflictRow = usage + ' ⚠ ' + t('ru', 'ext.store.conflict.row');
+  const gapRow = usage + ' ⚠ ' + t('ru', 'ext.store.gap.row.short');
   const before = await driveAt(fx.rt, ['tab', 'ctrlc'], fx.agent);
   assert.ok(before.painted.join('\n').includes(conflictRow), before.painted.join('\n').slice(0, 1500));
 
@@ -940,9 +943,11 @@ test('сквозной: после разрешения конфликт исч�
   const after = await driveAt(fx.rt, ['tab', 'ctrlc'], fx.agent);
   const frames = after.painted.join('\n');
   assert.ok(!frames.includes(t('ru', 'ext.store.conflict', { name: 'npm:pi-open-tui' })), frames.slice(0, 1500));
-  // Маркер на строке остаётся, но это уже другой случай: победитель не установлен в
-  // хранилище (разрыв реестра), и вкладка предлагает привести реестр к объявлениям.
-  assert.ok(frames.includes(conflictRow), 'разрыв реестра остаётся помечен');
+  // Маркер на строке меняется вместе с состоянием: победитель не установлен в
+  // хранилище (разрыв реестра) — строка говорит «не в хранилище», а не
+  // «конфликт источников», и вкладка предлагает привести реестр к объявлениям.
+  assert.ok(frames.includes(gapRow), 'разрыв реестра помечен своей меткой');
+  assert.ok(!frames.includes(conflictRow), 'метка конфликта не осталась');
   assert.ok(frames.includes(t('ru', 'ext.store.gaps', { n: 2 })), frames.slice(0, 1500));
   assert.ok(!frames.includes(t('ru', 'ext.conflict.hint')), 'подсказки выбора победителя больше нет');
 });

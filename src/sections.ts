@@ -863,8 +863,17 @@ function extList(ctx: Ctx): Section {
       : p.missing === true
         ? '⚠ ' + t(ctx.lang, 'ext.store.nofiles.row')
         : pkgMarker(p, ctx.state.pkgCheck, ctx.state.pkgLatest, ctx.lang);
+    // Два разных ⚠-состояния получают две разные метки: конфликт источников (лечит `S`
+    // выбором победителя) и «не в хранилище» (лечит `S` приведением реестра). Общий
+    // голый маркер был неразличим без инфо-панели, а на узком терминале она видна не
+    // всегда. Состояния могут совпасть на одной строке: конфликт считает объявления
+    // ВСЕХ окружений, разрыв — только связанных с хранилищем, поэтому при обоих
+    // истинах печатаются обе метки.
+    const pk = pkey(p);
+    const flags = (conflicts.has(pk) ? ' ⚠ ' + t(ctx.lang, 'ext.store.conflict.row') : '')
+      + (gapOf.has(pk) ? ' ⚠ ' + t(ctx.lang, 'ext.store.gap.row.short') : '');
     const text = truncateName(p.name, PKG_NAME_MAX) + '  ' + (orphans.has(p.source) ? '⚠ ' : '')
-      + t(ctx.lang, 'ext.store.usage', { n: users.length }) + (conflicts.has(pkey(p)) || gapOf.has(pkey(p)) ? ' ⚠' : '') + '  '
+      + t(ctx.lang, 'ext.store.usage', { n: users.length }) + flags + '  '
       + marker;
     left.push(listRow(i, ctx.state.selected, text, ctx.L.leftWidth, ctx.useColor));
   });
