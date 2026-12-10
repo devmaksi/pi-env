@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addEntry, artifactFilePath, artifactItems, artifactRel, compositionOf, coversItem, disableEntry,
-  globSupported, globToRegExp, itemDisabled, itemEnabled, itemTopLevel, matchesExact, matchesGlob, matchesGlobItem,
-  outsideEntries, parseEntry, setItemMark,
+  globSupported, globToRegExp, itemDisabled, itemDisabledBy, itemEnabled, itemTopLevel, matchesExact, matchesGlob, matchesGlobItem,
+  outsideEntries, parseEntry, setItemGlobal, setItemMark,
 } from '../src/artifacts.js';
 import { EXTGLOB, GOLDEN } from './glob-golden.js';
 
@@ -78,6 +78,78 @@ test('setItemMark: отметка снимает `-`-запись, снятие 
   assert.deepEqual(off, ['-skills/foo']);
   assert.deepEqual(setItemMark(off, 'skills', 'foo', true), []);
   assert.deepEqual(setItemMark(['skills/bar'], 'skills', 'foo', false), ['skills/bar', '-skills/foo']);
+});
+
+// --- Глобальная отметка состава (подрез 2b′: суб-экран «Общий состав артефактов») ---
+
+test('setItemGlobal: off ставит `-`, on снимает `-`; повтор идемпотентен', () => {
+  const off = setItemGlobal(['skills/bar'], 'skills', 'foo', false);
+  assert.deepEqual(off, ['skills/bar', '-skills/foo']);
+  // Повторный off не дублирует запись, on снимает её и не плодит `+` (маски нет — `+` не нужен)
+  assert.deepEqual(setItemGlobal(off, 'skills', 'foo', false), off);
+  const on = setItemGlobal(off, 'skills', 'foo', true);
+  assert.deepEqual(on, ['skills/bar']);
+  assert.deepEqual(setItemGlobal(on, 'skills', 'foo', true), ['skills/bar']);
+});
+
+test('setItemGlobal: off ставит `-`, даже когда предмет возвращает `+` (− перебивает + в порядке pi)', () => {
+  // Маска снимает предмет, но `+` его возвращает: цель off — снят ВСЕМ, поэтому `-` пишется
+  // (он в порядке pi последний и перебивает force-include).
+  const out = setItemGlobal(['!skills/foo*', '+skills/foo'], 'skills', 'foo', false);
+  assert.deepEqual(out, ['!skills/foo*', '+skills/foo', '-skills/foo']);
+});
+
+test('setItemGlobal: on снимает `-`-записи ЛЮБОЙ формы, не только дословно свою', () => {
+  // `-skills/foo/SKILL.md` снимает тот же предмет (спецслучай SKILL.md у pi): «включить всем»
+  // обязано убрать и его, иначе отметка молча не действовала бы.
+  const out = setItemGlobal(['-skills/foo/SKILL.md', 'skills/bar'], 'skills', 'foo', true);
+  assert.deepEqual(out, ['skills/bar']);
+});
+
+test('setItemGlobal: off не дублирует `!glob`, который уже снимает предмет', () => {
+  // Та же граница, что у compositionOf: дублировать снятие нечем. Соседние записи сохраняются.
+  const entries = ['!skills/foo*', 'skills/bar'];
+  assert.deepEqual(setItemGlobal(entries, 'skills', 'foo', false), entries);
+});
+
+test('setItemGlobal: on включает предмет, снятый `!glob`, записью `+` (force-include pi)', () => {
+  // Маска пользователя НЕ выбрасывается (pi-env не имеет права её снять): `+` перебивает
+  // исключение в порядке pi (`!` → `+` → `-`), предмет виден.
+  const entries = ['!skills/foo*'];
+  assert.deepEqual(setItemGlobal(entries, 'skills', 'foo', true), ['!skills/foo*', '+skills/foo']);
+  // Повторный on не дублирует `+`
+  assert.deepEqual(setItemGlobal(['!skills/foo*', '+skills/foo'], 'skills', 'foo', true), ['!skills/foo*', '+skills/foo']);
+  // `-`-запись предмета убирается в любой форме, маска остаётся
+  const both = setItemGlobal(['!skills/foo*', '-skills/foo'], 'skills', 'foo', true);
+  assert.deepEqual(both, ['!skills/foo*', '+skills/foo']);
+});
+
+test('setItemGlobal: on при `-` и маске, которая НЕ задевает предмет, `+` не добавляет', () => {
+  // `!themes/dark.json` не задевает `light.json`: предмет и так видим после снятия `-`,
+  // force-include был бы лишней записью.
+  const out = setItemGlobal(['!themes/dark.json', '-themes/light.json'], 'themes', 'light.json', true);
+  assert.deepEqual(out, ['!themes/dark.json']);
+});
+
+test('setItemGlobal: неразобранная extglob-маска не считается снятием (off пишет `-`, on — `+`)', () => {
+  // `globSupported` отбраковывает extglob: полагаться на её снятие нельзя — тот же принцип,
+  // что у compositionOf (`opaque`). pi (minimatch) такую маску РАЗБИРАЕТ: off guaranteeрует
+  // снятие `-`-записью, on — force-include `+`.
+  const off = setItemGlobal(['!skills/?(f)oo'], 'skills', 'foo', false);
+  assert.deepEqual(off, ['!skills/?(f)oo', '-skills/foo']);
+  const on = setItemGlobal(['!skills/?(f)oo'], 'skills', 'foo', true);
+  assert.deepEqual(on, ['!skills/?(f)oo', '+skills/foo']);
+});
+
+test('itemDisabledBy: механизм снятия — `-`-запись, `!glob` или оба', () => {
+  assert.deepEqual(itemDisabledBy([], 'skills', 'foo', '/agent'), []);
+  assert.deepEqual(itemDisabledBy(['-skills/foo'], 'skills', 'foo', '/agent'), ['entry']);
+  assert.deepEqual(itemDisabledBy(['!skills/foo*'], 'skills', 'foo', '/agent'), ['glob']);
+  assert.deepEqual(itemDisabledBy(['!skills/foo*', '-skills/foo'], 'skills', 'foo', '/agent'), ['glob', 'entry']);
+  // `+` гасит маску: снятие тогда только от `-`-записи
+  assert.deepEqual(itemDisabledBy(['!skills/foo*', '+skills/foo', '-skills/foo'], 'skills', 'foo', '/agent'), ['entry']);
+  // Неразобранная extglob-маска снятия не утверждает: предмет виден (маску pi-env не читает)
+  assert.deepEqual(itemDisabledBy(['!skills/?(f)oo'], 'skills', 'foo', '/agent'), []);
 });
 
 test('compositionOf: `-` только на общие предметы вне выбора', () => {

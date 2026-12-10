@@ -1331,7 +1331,12 @@
   `settings.<root>` остаётся как есть («не linked» ≠ «корня нет»: `existsSync` сквозь висячую или
   нечитаемую ссылку отвечает «нет», и `unset` стёр бы записи состава молча; `R` починит связь —
   и запись снова будет валидна); `CreateRequest.artifactMarks` — предзаполнение
-  состава из связи окружения (`freshEdit(..., marks)`, `buildCreateRequest`)
+  состава из связи окружения (`freshEdit(..., marks)`, `buildCreateRequest`);
+  подрез 2b′: `SettingsRootForm` (`absent`/`array`/`object`) и `settingsRootForm(envDir, root)` —
+  форма записи `settings.<root>` (deprecated-объект `skills` pi мигрирует сам при загрузке),
+  `readArtifactLists(envDir)` — одно чтение всех пяти корней на окружение (`form` + `entries`);
+  `writeResourceList` при object-форме корня делает ранний `return` (состав туда не пишется —
+  перезапись стёрла бы object-запись молча)
   `cloneEnvironment(root, srcPath, newName, existing, lang)` (копирование каталога
   окружения как есть через `copyRecursive`; при сбое неполная копия удаляется)
 - `src/selfupdate.ts` — версия и способ установки (чистые): `parseVersion`/`compareVersions`/`isOutdated`, `classifyInstall`
@@ -1469,7 +1474,24 @@
   `resolveExtensionEntries`), скилл — каталог, где прямо лежит `SKILL.md`, с входом вглубь
   (`collectSkillItems` — порт `collectSkillEntries`), плюс `.md` верхнего уровня;
   `prompts`/`agents` — `.md`, `themes` — `.json`), `artifactFilePath` (файл предмета: для скилла-каталога
-  — его `SKILL.md`)
+  — его `SKILL.md`); подрез 2b′: `DisableMechanism` (`glob`/`entry`) и `itemDisabledBy(entries, root, item, path)` —
+  чем предмет снят (extglob-маска, которую pi-env не разбирает, снятия НЕ утверждает — `globSupported`);
+  `setItemGlobal(entries, root, item, on)` переписан под порядок pi (`!` → `+` → `-`):
+  `off` пишет `-` даже когда пользовательский `+` возвращает предмет (`-` последний и перебивает
+  force-include), но не дублирует `-`, если предмет уже снят читаемой `!glob` без перекрывающего `+`;
+  `on` снимает `-`-записи ЛЮБОЙ формы предмета (включая `-skills/foo/SKILL.md` — спецслучай pi:
+  `entryTargetsItem` сравнивает и путь предмета, и его файл) и добавляет `+<путь>`, когда снятие
+  было glob'ом или неразобранной extglob-маской (minimatch в pi её разбирает, force-include безвреден);
+  чужие маски пользователя никогда не выбрасываются)
+- `src/composition.ts` — общий состав артефактных корней (подрез 2b′, чистое): `ArtifactCompItem`
+  (`root`/`item`/`visible`/`disabled[{env, via}]`/`objectForm`/`manageable`), `artifactComposition(envs, storeDir)` —
+  снимок предметов всех артефактных корней общего каталога и их видимости по окружениям (порядок
+  детерминирован: корни — `ARTIFACT_ROOTS`, предметы — сортировка `artifactItems`; учитываются только
+  корни в состоянии `linked`, object-форма видима но в жертвы не входит, `agents/` — `manageable: false`);
+  `compVictims(item, on)` — окружения, где глобальная отметка изменит записи (on — снявшие,
+  off — видящие без object-формы); `openComposeTarget(item)` — цель по умолчанию (противоположность
+  текущему состоянию) или `null`, когда жертв нет (`agents/` — тоже `null`: контракт функции
+  самодостаточен, внешний guard дублирует проверку)
 - `src/fscopy.ts` — `copyRecursive` (чистая): копирование каталога с сохранением симлинков (`lstat`,
   битые симлинки переносятся как есть — клон включённого окружения остаётся включённым);
   общая для создания окружения, клонирования и выключения пакетных корней
@@ -1508,13 +1530,19 @@
   единственный источник для пометок `⚠`, сводки, строки «Убрать осиротевшие пакеты (N)» и её
   учёта в `listLength`; `orphanSnapshots` — снимки-сироты `<store>` (тот же принцип: один снимок
   на все слои — пометки строки «Убрать снимки-сироты (N)», сводки `ext.store.snapshots` и её учёта
-  в `listLength`; пересчитывает `readOrphanSnapshots` в `applyKey`/`reloadCatalog`); `storeRegistryFile` — состояние файла реестра (`absent`/`present`/`broken`),
+  в `listLength`; пересчитывает `readOrphanSnapshots` в `applyKey`/`reloadCatalog`);
+  `artifactComp` — снимок общего состава артефактов (подрез 2b′, `ArtifactCompItem[]` из
+  `src/composition.ts`): тот же принцип одного снимка на все слои — строка «Общий состав артефактов (N)»
+  вкладки, суб-экран списка и подтверждение живут на нём, её учитывает `listLength('extensions')`;
+  пересчитывает `readArtifactComp` в `applyKey`/`reloadCatalog` (порядок детерминирован — сравнение
+  `sameComp` не даёт кадру перерисоваться без причины); `storeRegistryFile` — состояние файла реестра (`absent`/`present`/`broken`),
   поле обязательное, значение по умолчанию `initialState` — `absent`, состояние передаётся параметром;
   `storeRegistryBroken` — второй обязательный снимок `{ target, installRepairs } | null` (по умолчанию
   `null`, и без деталей подсказка самая осторожная — ручная починка), `storeRegistryCorrupt` —
   третий обязательный (`{ path, error } | null`, по умолчанию `null`): битое содержимое читаемого
   реестра — вкладка печатает причину под существующей подписью,
-  `Action` (`clone-start`/`clone-result`),
+  `Action` (`clone-start`/`clone-result`/`compose-result` — результат записи состава;
+  диспетчеризуется в `applyExtResult` по `extView === 'composing'` и закрывает экран процесса),
   `ReducerCtx` (`envNames` — строки списка окружений целиком, с основной записью: по ним живут
   курсор/`listLength`/Enter; `realNames` + `realNamesOf` — имена обычных окружений для уникальности;
   `trashNames`, `twoColumns`),
@@ -1549,7 +1577,13 @@
   и процесс приведения хранилища, поля `conflictName`/`resolving`; `gap` — суб-экран
   приведения реестра, `extGap` ведёт курсор по `ctx.gaps`; `confirm` — шаг подтверждения перед
   `resolving`: первый Enter на `resolve`/`gap` только ставит отметку, второй запускает операцию,
-  ↑↓ её снимают, Esc закрывает суб-экран) + `extMachine(state, action, ctx)`
+  ↑↓ её снимают, Esc закрывает суб-экран); подрез 2b′: `artifacts` — суб-экран списка предметов
+  общего состава (курсор по предметам `ctx.state.artifactComp`, ↑↓ круг, PgUp/PgDn — `PAGE_SIZE`),
+  `artifact-confirm` — подтверждение глобальной отметки (`ExtState.compose`: `{root, item, on}`;
+  цель меняется ↑↓ через `openComposeTarget` противоположности, Esc — назад в список; Enter по
+  предмету без жертв или по `agents/` молчит), `composing` — запись состава (синхронная файловая
+  операция: не процесс, Esc не снимает); `findCompItem(comp, target)` — поиск предмета снимка
+  по цели + машины `extArtifacts`/`extArtifactConfirm`) + `extMachine(state, action, ctx)`
   и чистая `conflictSourcesOf(ctx, name)` — варианты суб-экрана из снимка окружений (чистые)
 - `src/state-mcp.ts` — `McpTab`/`freshMcpForm` вкладки «MCP», `McpFormAdd`,
   `isPrintable` (единый предикат печатного символа всех текстовых полей: одна клавиша-кодпоинт,
@@ -1590,7 +1624,15 @@
   «Расширения» (`renderExtTab`; `storeEmptyState` — разбор пустого списка: строка/подсказка/путь/
   `reason`; битое содержимое реестра даёт ту же строку `ext.store.registry-broken` с причиной;
   строки чистки `btn.purge-orphans`/`btn.purge-snapshots` — только при N > 0, индекс строки
-  снимков от НАЛИЧНЫХ строк; `formatSize(bytes, lang)` — размер снимка для кадра, «?» при `null`),
+  снимков от НАЛИЧНЫХ строк; `formatSize(bytes, lang)` — размер снимка для кадра, «?» при `null`;
+  подрез 2b′: строка «Общий состав артефактов (N)» (`btn.artifact-comp`) — только при непустом
+  `AppState.artifactComp`, стоит между кнопками установки и строками чистки (управление составом —
+  не разрушительная операция); `extArtifactsView` — суб-экран списка предметов (суффикс строки:
+  «N окр.» / «⚠ N окр. + снято: M», object-форма помечена `ext.comp.object-form` с перечислением
+  окружений, `agents/` — без подсказки Enter); подтверждение (`EXT_BUSY['artifact-confirm']`) —
+  цель, список жертв (`compVictims`) и object-форма вне жертв; длинные строки инфо-панели и extra
+  переносится (`pushInfoLine`/`wrapVisible` по ширине панели/колонки — сырая печать резала бы
+  объяснение object-формы на границе),
   «MCP» (`renderMcpTab`, `renderMcpForm`), список MCP в форме
   окружения, список окружений + инфо-панель детализации, вкладка «Настройки»
   (`renderSettings`), суб-экран «Корзина»
@@ -1609,6 +1651,13 @@
   `doRemoveSnapshots(names)` — очередь `rmSync` по снимкам-сиротам в `<store>` под замком хранилища
   (синхронная файловая операция, не дочерний процесс: провал останавливает очередь, остаток видим,
   повтор идемпотентен; итог `status.snapshots-removed`/`status.snapshots-partial`),
+  `doComposeArtifacts(root, item, on)` — запись общего состава артефактов (подрез 2b′):
+  по всем связанным (`linked`) окружениям `setItemGlobal` + `patchSettings` (object-форма
+  пропускается со счётчиком `skipped`; неизменившийся список пропускается — запись идемпотентна);
+  синхронная файловая операция (не дочерний процесс, экран `composing` даже не успевает отрисоваться):
+  провал останавливает очередь и рапортует `status.comp-partial` с причиной, остальное остаётся
+  в старом состоянии; после записи `cache.invalidate()` и немедленный пересчёт снимка `artifactComp`
+  (строка вкладки не имеет права обещать работу, которой нет),
   `doInstall` (при установке в `<store>` прежде всего спрашивает `storeRegistryUnreadable`/
   `storeRegistryUnparsable` и `broken` с `installRepairs === false` — `pi install` на таком реестре
   выходит кодом 0 «Installed» и файл не перезаписывает, при отказе ноль pi-команд и причина в
@@ -1627,7 +1676,10 @@
   или битом содержимом — пустой список), `readStoreOrphans` (снимок `storeOrphans` пересчитывается
   в `applyKey` и `reloadCatalog`), `readOrphanSnapshots(envs)` (снимок `orphanSnapshots`: живые
   ключи — окружения + основной агент + каталожные записи корзины по исходному пути; пересчитывается
-  там же и после `doRemoveSnapshots`), `doMcpAdd`, `loadPackageCatalog`)
+  там же и после `doRemoveSnapshots`), `readArtifactComp`/`sameComp` (снимок `artifactComp`:
+  пересчёт в `applyKey`/`reloadCatalog`; `sameComp` сравнивает root/item/visible/objectForm/
+  manageable/disabled — порядок детерминирован, перерисовка без причины не нужна),
+  `doMcpAdd`, `loadPackageCatalog`)
   поверх `pi-actions.ts`/`cmd.ts`, объект `Loop` для побочных эффектов
   (`prevFrame` + `paintFrame` — дифф-репок; `makeProgressPainter`/`PROGRESS_THROTTLE_MS` — throttle прогресса каталога; `cache` — снимок окружений из `env-cache.ts`, `startOp`/`cancelBusy`/`cancelAll` — отмена процессов, `opTicker` — секунды, `Loop` отдаёт `invalidate`/`trashNames`;
   `envRows` — строки списка окружений для курсора, `realNames` — имена для уникальности).
@@ -1659,7 +1711,9 @@
   один раз за подтверждение, а не на каждом репаке процесса; по переходу
   `confirm-snapshots` → `removing-snapshots` зовёт `doRemoveSnapshots` (тот же принцип), а при
   открытии `confirm-snapshots` (`prevExt === null`) достраивает размеры снимков `snapshotDirSize` —
-  один раз на открытие, не на каждое нажатие),
+  один раз на открытие, не на каждое нажатие; по переходу `artifact-confirm` → `composing` зовёт
+  `doComposeArtifacts` (тот же принцип: ровно один за подтверждение — условие по `prevExt.view`,
+  а не по текущему),
   sync-копирование/удаление MCP (`copyMcpEntry`/`removeMcpEntry`),
   `doSubmit` передаёт в `updateEnvironmentAt` `linkedRoots`/`unreadableRoots`/`brokenRoots` из снимка
   `rootLinks` окружения (состояние корней на момент сохранения; «не linked» ≠ «корня нет» —
@@ -1672,7 +1726,7 @@
   каждая мутация зовёт `loop.invalidate()` (кэш снимка),
   `prev.cancelRequested` → `loop.cancelBusy()`; интерфейс `Loop` —
   окно в цикл (state/setState/status/обёртки команд/`invalidate`/`trashNames`/`storeDir`/
-  `storeInstallSources`/`doResolveConflict`); `hooksExt` по переходу `resolve` → `resolving` зовёт
+  `storeInstallSources`/`doResolveConflict`/`doComposeArtifacts(root, item, on)`); `hooksExt` по переходу `resolve` → `resolving` зовёт
   разрешение конфликта, а по `gap` → `resolving` — приведение реестра (`mode: 'store'`);
   только с экрана выбора — иначе операция перезапускалась бы на каждом репаке);
   `storeOperation` — один диалог «Хранилища» для всех срезов
@@ -1919,6 +1973,31 @@
   агента не трогает, битый реестр не объявляет пакеты окружения пропавшими (контроль: читаемый
   реестр с другим пакетом объявляет missing по-прежнему); `pi-actions.test.ts` —
   `buildCreateRequest` сохраняет путь предмета хранилища и сворачивает только имя каталога
+- `test/composition.test.ts` — общий состав артефактов (подрез 2b′): `artifactComposition`
+  (предметы сортированы, видимость по linked-корням, снятие через `-`-запись и `!glob` —
+  `via: entry|glob`, object-форма видима но не жертва, `agents/` — `manageable: false`);
+  `compVictims` (on — снявшие, off — видящие; object-форма исключена в обе стороны);
+  `openComposeTarget` (противоположность текущему состоянию, `null` без жертв и на `agents/`);
+  мутации убиваются тестами каждого предиката отдельно; `test/artifacts.test.ts` дополнен —
+  `setItemGlobal`/`itemDisabledBy` (off не дублирует читаемое `!glob`-снятие, on снимает `-`-запись
+  любой формы предмета и добавляет `+` при glob/extglob-снятии, чужие маски сохраняются);
+  `test/create.test.ts` — `settingsRootForm`/`readArtifactLists` (absent/array/object) и
+  `updateEnvironmentAt` НЕ перезаписывает object-форму связанного корня (критерий карточки);
+  `test/state.test.ts` — `artifactComp` в `initialState` и учёт строки состава в `listLength`;
+  `test/state-ext.test.ts` — машина суб-экранов состава (Enter по строке → список, ↑↓ круг,
+  PgUp/PgDn, Enter → подтверждение, цель противоположности, Enter без жертв молчит,
+  `compose-result` закрывает `composing` и чужой экран — нет);
+  `test/render-ext.test.ts` — строка «Общий состав артефактов (N)» под кнопками (курсор на ней,
+  без строки при пустом каталоге), суб-экран списка (суффиксы видимости/снятий, glob-механизм,
+  object-форма с перечислением, `agents/` без подсказки), подтверждение с жертвами, `composing`
+  без «Esc — прервать», порядок «состав ПЕРЕД чисткой», построчный дифф кадра на ширинах 40/62/90,
+  `cursorRow` строки состава (в т.ч. курсор за списком);
+  `test/render-cursor-invariant.test.ts` — инвариант курсора на новых view (`artifact-confirm`/
+  `composing` — no-cursor, `ext-artifacts` — курсор и кламп на сетке размеров);
+  `test/app-store.test.ts` — сквозной `run()` на связанном корне `skills`: Enter по строке →
+  Enter по предмету → подтверждение → запись состава во все связанные окружения
+  (`status.comp-applied`, `-`-запись снята/поставлена), object-форма видна и не перезаписана
+  (`status.comp-skipped`), ноль pi-команд (синхронная операция)
 - `demo/ptycast.py` — PTY-стенд съёмки: `openpty` + reader-поток, запись asciinema
   cast v2, `alt_fix` (первый кадр после `\x1b[?1049h`), `Step` (клавиши, маркер,
   пауза до клавиш, `hook` — внешнее файловое действие МЕЖДУ нажатиями: после маркера,
@@ -2244,7 +2323,10 @@
   Их состав — записи `settings.<корень>`, а не файлы: pi показывает предмет, если ни одна
   запись корня с ним не совпала, и разрешает запись относительно каталога агента. Поэтому снятие всегда
   пишется относительно (`-skills/foo` через `disableEntry`), абсолютный путь хранилища запрещён, `!pattern`
-  pi-env не создаёт и object-записи не читает. Совпадение считается по пути **найденного pi файла**,
+  pi-env не создаёт (но ЧИТАЕТ: `itemDisabledBy` различает `!glob`-снятие и `-`-запись, а `setItemGlobal`
+  при включении поверх glob-снятия дописывает `+path` — порядок pi `!` → `+` → `-`); object-записи
+  `settings.<root>` читаются (`settingsRootForm`) и никогда не перезаписываются (pi мигрирует
+  deprecated-объект skills сам). Совпадение считается по пути **найденного pi файла**,
   поэтому имя предмета берётся там же (`artifactItems`): у расширения-каталога — его входной файл
   (`pkg/index.ts`), у скилла — каталог, где прямо лежит `SKILL.md` (`nested/inner`); снятие по
   верхнему уровню (`-extensions/pkg`, `-skills/nested`) ни с чем не совпадает и молча оставляет общий
@@ -2265,7 +2347,9 @@
   (осиротевание появляется и без внешней команды: окружение уехало в корзину) и в `reloadCatalog`.
   Считайте `storeOrphanNames` в одном месте: своё вычисление в слое отрисовки даёт два разных
   списка и расхождение счётчика строки с пометками `⚠` — тот же дефект, что уже лечили на
-  `envNames`/`realNames`.
+  `envNames`/`realNames`. Тот же принцип у общего состава артефактов: `AppState.artifactComp`
+  (`src/composition.ts`) — строка вкладки, её учёт в `listLength` и суб-экраны состава живут на
+  одном снимке, пересчёт `readArtifactComp` в `applyKey`/`reloadCatalog`.
 - Очередь внешних команд в общее хранилище — последовательная и остановимая на первой неудаче
   (`doStoreInstallSources`, `doRemoveOrphans`): `storeLock.attempt` в цикле, провал/отмена одного —
   `break`, затем `reloadCatalog` и один `*-result` в reducer, чтобы экран процесса закрылся. Остаток
@@ -2562,7 +2646,11 @@
   `Esc` отменяет и на подтверждении, и в процессе (там же `⏳ N с` и «Esc — прервать»);
   на строке «Убрать снимки-сироты (N)» (тоже только при N > 0) — подтверждение со списком
   копий и их размеров, повторный Enter — последовательное `rmSync` в `<store>` (синхронная
-  файловая операция: `⏳ N с` и «Esc — прервать» на ней нет, `Esc` экран удаления не закрывает)
+  файловая операция: `⏳ N с` и «Esc — прервать» на ней нет, `Esc` экран удаления не закрывает);
+  в суб-экране «Общий состав артефактов» — Enter по предмету открывает подтверждение глобальной
+  отметки (цель меняется ↑↓), повторный Enter — запись состава во все связанные окружения
+  (синхронная файловая операция, экран `composing` без «прервать»; Enter по предмету без жертв
+  и на `agents/` молчит — подсказки кадра там нет)
 - C — клонировать выбранное окружение (суб-экран с именем копии; Enter — копировать каталог
   как есть, Esc — отмена); на основной строке — форма создания окружения из основного (дерево
   агентского каталога не копируется); на строках «Создать»/«Корзина», в форме, в суб-экране «Корзина»
@@ -3586,9 +3674,30 @@
   «прошёл, код 0») и тернарник сигнальной ветки — первой в порядке (code сигнально убитого
   --run равен null, killed уже true; прежний порядок делал ветку недостижимой и печатал
   «код null»); ветка закреплена тестом «--run убит сигналом» с негативом «код null».
-- Не начато осознанно (подрез 2b′): отметки состава общего каталога во вкладке «Расширения»/в новом
-  экране (снимок `AppState`, единая точка как у осиротевших) и object-записи `settings.<корень>` —
-  сейчас pi-env их не читает и не пишет `!pattern`.
+- Готов: общий состав артефактных корней — место управления видимость предметов без обхода
+  окружений (подрез 2b′, карточка 473b7e3f): строка «Общий состав артефактов (N)» вкладки
+  «Расширения» (только при непустом общем каталоге, между установкой и строками чистки) и суб-экран
+  `artifacts` — предметы всех связанных артефактных корней (`src/composition.ts`, снимок
+  `AppState.artifactComp` — ОДИН на все слои, как у осиротевших: строка, счётчик `listLength`,
+  суб-экран и запись живут на нём, своё вычисление в слоях дало бы два списка): кто видит предмет
+  («N окр.»), кто снял (`-`-запись или `!glob` — `itemDisabledBy` различает механизм), object-форма
+  `settings.<root>` помечена и вне жертв. Enter — подтверждение (`artifact-confirm`) со списком
+  жертв (`compVictims`) до записи (конвенция разрушительных операций), цель меняется ↑↓
+  (`openComposeTarget` — противоположность текущему состоянию; Enter по предмету без жертв и на
+  `agents/` молчит — контракт функции самодостаточен), повторный Enter — `doComposeArtifacts`
+  (`setItemGlobal` по всем linked-окружениям + `patchSettings`; синхронная файловая операция —
+  не процесс, экран `composing` без «прервать» и без «⏳ N с»; провал останавливает очередь и
+  рапортует `status.comp-partial`, остальное в старом состоянии — повтор идемпотентен; после
+  записи `cache.invalidate()` и немедленный пересчёт снимка). `setItemGlobal` переписан под
+  порядок pi (`!` → `+` → `-`): off пишет `-` даже поверх пользовательского `+`, но не дублирует
+  читаемое `!glob`-снятие; on снимает `-` любой формы предмета (включая `-skills/foo/SKILL.md`)
+  и добавляет `+path` при glob/extglob-снятии — `!pattern` уважается, чужие маски не выбрасываются.
+  Object-записи `settings.<root>` читаются (`settingsRootForm`/`readArtifactLists`) и НЕ
+  перезаписываются (`writeResourceList` — ранний return; pi мигрирует deprecated-объект skills сам).
+  `agents/` — без управления (pi не читает `settings.agents`). Тесты: `test/composition.test.ts`,
+  дополнения в `artifacts/create/state/state-ext/render-ext/render-cursor-invariant/app-store`
+  (сквозной `run()`: строка → список → подтверждение → запись, object-форма не перезаписана,
+  ноль pi-команд); мутации предикатов убиваются тестами каждого края отдельно.
 - Ограничения MCP (осознанно): `headers`/oauth/`timeout` — только в ручном
   `mcp.json`; правка существующего сервера — удалить + добавить; значения env/args
   в форме — без пробелов (разбор по пробелам); `pi mcp login`/`logout` из TUI не

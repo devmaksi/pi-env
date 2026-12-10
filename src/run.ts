@@ -8,7 +8,8 @@ import {
 } from './environments.js';
 import { createScanCache, type ScanCacheDeps } from './env-cache.js';
 import { repairModelsLink, repairStoreRegistry, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryDanglingLink, storeRegistryFileState, storeRegistrySources, storeRegistryUnparsable, storeRegistryUnreadable, storeAgentKey, listOrphanSnapshots, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type OrphanSnapshot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
-import { artifactItems, itemEnabled } from './artifacts.js';
+import { artifactItems, itemEnabled, setItemGlobal } from './artifacts.js';
+import { artifactComposition, type ArtifactCompItem } from './composition.js';
 import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
 import { listProviders, loadCatalog, listRegistryPackages, fetchPackageCatalog, normalizePkgSource, type CatalogPkg } from './catalog.js';
@@ -19,7 +20,7 @@ import { createThrottle, type Throttle, type ThrottleDeps } from './throttle.js'
 import { createTicker } from './ticker.js';
 import { createStoreLock, targetsStore } from './oplock.js';
 import { render } from './render.js';
-import { patchSettings, readSettings, settingsListOf } from './create.js';
+import { patchSettings, readSettings, settingsListOf, readArtifactLists } from './create.js';
 import { parseMcpList, readMcpServers } from './mcp.js';
 import { AppState, busyProcessView, initialState, Key, reducer, type Action, type McpFormAdd, makeCtx, type ReducerCtx, type ArtifactMarks } from './state.js';
 import { createTerm, Term } from './terminal.js';
@@ -217,7 +218,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   // поэтому после создания кэша и журнала.
   const reg0 = registrySnapshot();
   storeGaps = readStoreGaps(reg0);
-  state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(), orphanSnapshots: readOrphanSnapshots(), ...reg0 };
+  state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(), orphanSnapshots: readOrphanSnapshots(), artifactComp: readArtifactComp(), ...reg0 };
 
   function load(): { envs: Environment[]; status: string | null } {
     const scanned = cache.get().envs;
@@ -299,6 +300,15 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   }
 
   /**
+   * Состав общих артефактных корней по свежему снимку окружений (подрез 2b′). Один снимок
+   * на все слои — принцип осиротевших: своё вычисление в слое отрисовки дало бы второй
+   * список, расходящийся со счётчиком строки вкладки и подтверждением глобальной отметки.
+   */
+  function readArtifactComp(envs: Environment[] = load().envs): ArtifactCompItem[] {
+    return artifactComposition(envs, storeDir);
+  }
+
+  /**
    * Снимки-сироты по свежему снимку окружений: ключи владельцев считаются от ТЕКУЩИХ путей
    * каталогов (окружения + main-агент), плюс каталожные записи корзины — окружение
    * восстановимо, и его снимок может быть единственной копией предмета, не переехавшего
@@ -355,7 +365,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     storeGaps = readStoreGaps(reg);
     state = {
       ...state, catalog, storePackages, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(),
-      orphanSnapshots: readOrphanSnapshots(),
+      orphanSnapshots: readOrphanSnapshots(), artifactComp: readArtifactComp(),
       storeNpmRoot: storeRootExists(storeDir, 'npm'),
       ...reg,
     };
@@ -528,6 +538,50 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     repaint();
   }
 
+  /**
+   * Запись состава общего корня во все связанные окружения разом (глобальная отметка,
+   * подрез 2b′): `setItemGlobal` — записи `-`/`+` в `settings.<root>`. Это синхронная
+   * файловая операция (не дочерний процесс: подсказки «прервать» нет, `Esc` экран не
+   * снимает — конвенция store-op), поэтому экран `composing` не успевает отрисоваться.
+   * Окружения в object-форме пропускаются: pi мигрирует её сам при загрузке, перезапись
+   * списком потеряла бы миграцию. Провал останавливает очередь: остаток остаётся в старом
+   * состоянии (видимым в снимке состава), повтор операции идемпотентен.
+   */
+  function doComposeArtifacts(root: ArtifactRoot, item: string, on: boolean): void {
+    const lang = state.language;
+    const targets = load().envs.filter((e) => e.details.rootLinks[root] === 'linked');
+    let done = 0;
+    let skipped = 0;
+    let failed: string | null = null;
+    let reason = '';
+    for (const e of targets) {
+      const lists = readArtifactLists(e.path);
+      if (lists[root].form === 'object') { skipped++; continue; }
+      const entries = lists[root].entries;
+      const next = setItemGlobal(entries, root, item, on);
+      // Записи не изменились — окружение уже в целевом состоянии (состав не переписываем).
+      if (next.length === entries.length && next.every((v, i) => v === entries[i])) continue;
+      try {
+        patchSettings(e.path, next.length > 0 ? { [root]: next } : {}, next.length > 0 ? [] : [root]);
+        done++;
+      } catch (err) {
+        failed = e.name;
+        reason = errText(err);
+        break;
+      }
+    }
+    cache.invalidate();
+    // Снимок пересчитывается сразу: строка вкладки и суб-экран не имеют права обещать
+    // работу, которой уже нет (следующее нажатие пересчитала бы его и без этого).
+    state = { ...state, artifactComp: readArtifactComp() };
+    if (failed !== null) {
+      statusMsg = t(lang, 'status.comp-partial', { done, v: reason }) + (skipped > 0 ? ' · ' + t(lang, 'status.comp-skipped', { n: skipped }) : '');
+    } else {
+      statusMsg = t(lang, 'status.comp-applied', { n: done }) + (skipped > 0 ? ' · ' + t(lang, 'status.comp-skipped', { n: skipped }) : '');
+    }
+    state = reducer(state, { type: 'compose-result', ok: failed === null, message: statusMsg }, rctx());
+  }
+
   async function doInstall(installDir: string, source: string, envName: string | null): Promise<void> {
     const lang = state.language;
     // Установка в хранилище: реестр, который pi не прочтёт (права), не разберёт
@@ -670,6 +724,17 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     return a.length === b.length && a.every((s, i) => s.name === b[i].name && s.at === b[i].at);
   }
 
+  /** Сравнение снимков состава: порядок детерминирован (корни, предметы, окружения). */
+  function sameComp(a: ArtifactCompItem[], b: ArtifactCompItem[]): boolean {
+    return a.length === b.length && a.every((it, i) => {
+      const o = b[i];
+      return o !== undefined && it.root === o.root && it.item === o.item
+        && sameSources(it.visible, o.visible) && sameSources(it.objectForm, o.objectForm)
+        && it.manageable === o.manageable && it.disabled.length === o.disabled.length
+        && it.disabled.every((d, j) => o.disabled[j] !== undefined && d.env === o.disabled[j].env && sameSources(d.via, o.disabled[j].via));
+    });
+  }
+
   /**
    * pi mcp list --json: живой статус серверов каталога dir.
    * Успех — по содержимому stdout: код 1 — норма при неподключённых серверах.
@@ -797,6 +862,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     storeInstallSources: (sources) => { void doStoreInstallSources(sources); },
     doRemoveOrphans: (sources) => { void doRemoveOrphans(sources); },
     doRemoveSnapshots: (names) => { void doRemoveSnapshots(names); },
+    doComposeArtifacts: (root, item, on) => { doComposeArtifacts(root, item, on); },
     doMcpAdd: (dir, form, scope) => { void doMcpAdd(dir, form, scope); },
     doMcpCheck: (dir, scope) => { void doMcpCheck(dir, scope); },
     cancelBusy: () => cancelBusy(),
@@ -823,6 +889,11 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     // путей, и сноска/перенос каталога вне TUI делает снимок сиротой без внешней команды.
     const snaps = readOrphanSnapshots(envs);
     if (!sameSnapshots(state.orphanSnapshots, snaps)) state = { ...state, orphanSnapshots: snaps };
+    // Состав общих корней пересчитывается по тому же принципу: предметы общего каталога и
+    // записи окружений могут измениться вне TUI (правка settings.json руками, перенос
+    // предмета). Строка вкладки, суб-экран и подтверждение обязаны видеть одно и то же.
+    const comp = readArtifactComp(envs);
+    if (!sameComp(state.artifactComp, comp)) state = { ...state, artifactComp: comp };
     const rows = envRows(envs);
     const names = realNames(envs);
     const tnames = trashNames();

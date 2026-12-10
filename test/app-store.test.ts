@@ -2146,3 +2146,95 @@ test('сквозной: R инвалидирует кэш — при замор�
     `неотмеченный pkg сохранил запись: ${JSON.stringify(afterLinked)}`);
   assert.ok(paintedHas(painted, t('ru', 'form.updated', { v: env })), painted.join('\n').slice(-700));
 });
+
+// --- Подрез 2b′: общий состав артефактов ---
+
+/**
+ * Корень с включённым хранилищем: e0 и e1 связаны с <store> по `skills`, в общем каталоге
+ * предмет `e2e`; e0 снял его `-`-записью, e1 видит. Реестр пакетов пуст (включение хранилища
+ * пишет `<store>/settings.json` даже без объявленных пакетов) — строка состава стоит на
+ * месте строки пакетов пустого списка.
+ */
+function rootWithLinkedSkills(): { rt: string; agent: string } {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  const store = join(rt, '.store');
+  file(join(store, 'skills', 'e2e', 'SKILL.md'), 'e2e');
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  for (const name of ['e0', 'e1']) {
+    mkdirSync(join(rt, name), { recursive: true });
+    symlinkSync(join(store, 'skills'), join(rt, name, 'skills'), 'dir');
+  }
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ skills: ['-skills/e2e'] }));
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({}));
+  return { rt, agent };
+}
+
+test('сквозной: общий состав артефактов — суб-экран, подтверждение жертв и запись состава', async () => {
+  const { rt, agent } = rootWithLinkedSkills();
+  // Вкладка «Расширения» (TAB, selected=0): пакетов нет — «Обновить все» (0), «Установить» (1),
+  // строка состава (2). Enter — суб-экран списка; Enter по предмету — подтверждение (цель
+  // «включить»: e0 снял предмет, жертва одна); Enter — запись состава во все связанные.
+  const { painted, launches } = await driveAt(rt, ['tab', 'down', 'down', 'enter', 'enter', 'enter', 'ctrlc'], agent);
+  const all = painted.join('\n');
+  // Строка вкладки: предмет в общем каталоге есть — строка обещает работу
+  assert.ok(paintedHas(painted, t('ru', 'btn.artifact-comp', { n: 1 })), all.slice(-1400));
+  // Суб-экран: предмет, кто видит, кто снял и чем
+  assert.ok(paintedHas(painted, 'skills/e2e'), all.slice(-1400));
+  assert.ok(paintedHas(painted, 'e0: ' + t('ru', 'ext.comp.via.entry')), all.slice(-1400));
+  // Подтверждение: цель и список жертв до применения
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.target-on')), all.slice(-1400));
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.will-change', { n: 1 })), all.slice(-1400));
+  // Итог: запись состоялась, состав записан в одном окружении (e1 уже был в целевом состоянии)
+  assert.ok(paintedHas(painted, t('ru', 'status.comp-applied', { n: 1 })), all.slice(-700));
+  // Диск: `-`-запись e0 снята (список пуст — ключ снят), e1 не тронут
+  const e0 = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  assert.ok(!(e0.skills ?? []).includes('-skills/e2e'), JSON.stringify(e0));
+  const e1 = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
+  assert.deepEqual(e1, {}, JSON.stringify(e1));
+  // Состав — синхронная файловая операция: дочерних процессов нет
+  assert.deepEqual(launches, [], 'состав не запускает pi-команды');
+});
+
+test('сквозной: предмет, который никто не снимал — цель «скрыть», жертвы — видящие', async () => {
+  const { rt, agent } = rootWithLinkedSkills();
+  // e0 убираем из фикстуры снятия: предмет видят оба связанных — цель по умолчанию «скрыть»
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const { painted } = await driveAt(rt, ['tab', 'down', 'down', 'enter', 'enter', 'enter', 'ctrlc'], agent);
+  const all = painted.join('\n');
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.target-off')), all.slice(-1400));
+  // Жертвы off — видящие (e0 и e1); object-формы нет — обе в списке
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.will-change', { n: 2 })), all.slice(-1400));
+  assert.ok(paintedHas(painted, t('ru', 'status.comp-applied', { n: 2 })), all.slice(-700));
+  // Диск: у обоих окружений предмет снят `-`-записью
+  for (const name of ['e0', 'e1']) {
+    const s = JSON.parse(readFileSync(join(rt, name, 'settings.json'), 'utf8'));
+    assert.deepEqual(s.skills, ['-skills/e2e'], `${name}: ${JSON.stringify(s)}`);
+  }
+});
+
+test('сквозной: объект-форма settings.skills — предмет виден, но в жертвы не входит', async () => {
+  const { rt, agent } = rootWithLinkedSkills();
+  // e0 в object-форме (deprecated-запись pi мигрирует сам): виден, но состав туда не пишется.
+  // e1 ничего не снял — предмет видят оба; цель по умолчанию «скрыть», жертва только e1:
+  // e0 в object-форме — НЕ жертва (запись туда была бы стёрта молча).
+  writeFileSync(join(rt, 'e0', 'settings.json'),
+    JSON.stringify({ skills: { enableSkillCommands: true, customDirectories: [] } }));
+  const { painted } = await driveAt(rt, ['tab', 'down', 'down', 'enter', 'enter', 'enter', 'ctrlc'], agent);
+  const all = painted.join('\n');
+  // Суб-экран: object-форма помечена (текст длинный — переносится по ширине панели,
+  // проверяются куски первой строки переноса) и перечислены окружения в этой форме
+  assert.ok(paintedHas(painted, 'settings.skills'), all.slice(-1400));
+  assert.ok(paintedHas(painted, 'объектной форме'), all.slice(-1400));
+  assert.ok(paintedHas(painted, 'e0'), all.slice(-1400));
+  // Цель «скрыть», жертва одна (e1): object-форма e0 в список жертв не попала
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.target-off')), all.slice(-1400));
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.will-change', { n: 1 })), all.slice(-1400));
+  assert.ok(paintedHas(painted, t('ru', 'status.comp-applied', { n: 1 })), all.slice(-700));
+  // Диск: object-форма e0 НЕ перезаписана, e1 получил снятие предмета
+  const e0 = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  assert.deepEqual(e0.skills, { enableSkillCommands: true, customDirectories: [] }, JSON.stringify(e0));
+  const e1 = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
+  assert.deepEqual(e1.skills, ['-skills/e2e'], JSON.stringify(e1));
+});

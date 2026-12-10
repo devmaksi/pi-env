@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { render, visibleWidth, wrapVisible } from '../src/render.js';
-import { freshExt, initialState, type AppState } from '../src/state.js';
+import { freshExt, initialState, type AppState, type ArtifactCompItem } from '../src/state.js';
 import { renderExtTab, formatSize } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
 import { type Environment } from '../src/environments.js';
@@ -1921,4 +1921,176 @@ test('кадр вкладки «Расширения» с длинным scoped-
       assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» автора не виден в кадре`);
     }
   }
+});
+
+// ─── «Общий состав артефактов» (подрез 2b′) ────────────────────────────────────
+
+// Предметы общих корней и их видимость: строка вкладки ведёт на суб-экран, а суб-экран
+// живёт на снимке `AppState.artifactComp` (принцип осиротевших: один снимок на все слои).
+const compItem = (over: Partial<ArtifactCompItem> = {}): ArtifactCompItem => ({
+  root: 'skills', item: 'e2e',
+  visible: ['dev-supo', 'admin'], disabled: [{ env: 'test-ai', via: ['entry'] }],
+  objectForm: [], manageable: true, ...over,
+});
+
+const compState = (selected: number, items: ArtifactCompItem[] = [compItem()]): AppState => ({
+  ...st,
+  storePackages: [pkg('pi-zentui')],
+  artifactComp: items,
+  selected,
+});
+
+test('строка «Общий состав артефактов» под кнопками, с числом предметов и курсором на ней', () => {
+  // 1 пакет + «Обновить все» + «Установить» + строка состава: список индекс 3
+  const s = render({ state: compState(3), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes('> ✓ ' + t('ru', 'btn.artifact-comp', { n: 1 })), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.row.hint')), s);
+  // «Обновить все» и «Установить» остались над ней
+  assert.ok(s.includes(t('ru', 'btn.update-all')), s);
+  assert.ok(s.includes(t('ru', 'btn.install')), s);
+});
+
+test('предметов в общем каталоге нет — строки состава нет (кнопка без работы была бы обманкой)', () => {
+  const s = render({ state: compState(3, []), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(!s.includes(t('ru', 'btn.artifact-comp')), s);
+  assert.ok(!s.includes(t('ru', 'ext.comp.row.hint')), s);
+});
+
+test('инфо-панель строки состава: что показывает суб-экран', () => {
+  const s = render({ state: compState(3), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.comp.title')), s);
+  // Текст длинный — переносится по ширине панели: проверяется начало
+  assert.ok(s.includes('кто их видит и кто'), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.items', { n: 1 })), s);
+});
+
+test('строка состава стоит ПЕРЕД строками чистки (управление составом — не разрушительная операция)', () => {
+  const items = [compItem()];
+  const state: AppState = {
+    ...compState(4, items),
+    storeOrphans: ['npm:pi-orphan-ext'],
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  const compIdx = s.split('\n').findIndex((l) => l.includes(t('ru', 'btn.artifact-comp', { n: 1 })));
+  const purgeIdx = s.split('\n').findIndex((l) => l.includes(t('ru', 'btn.purge-orphans', { n: 1 })));
+  assert.ok(compIdx >= 0 && purgeIdx >= 0, s);
+  assert.ok(compIdx < purgeIdx, 'строка состава выше строки чистки');
+});
+
+test('суб-экран состава: предметы с суффиксом видимости и снятий', () => {
+  const items = [
+    compItem({ item: 'e2e', visible: ['dev-supo', 'admin'], disabled: [{ env: 'test-ai', via: ['entry'] }] }),
+    compItem({ root: 'extensions', item: 'alpha.ts', visible: ['dev-supo', 'admin', 'test-ai'], disabled: [] }),
+  ];
+  const state: AppState = { ...compState(0, items), ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.comp.title')), s);
+  // Суффикс: «⚠ N окр.» у предмета со снятием, «✓ N окр.» у видимого всем
+  assert.ok(s.includes(t('ru', 'ext.comp.row-usage', { n: 2 })), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.row-disabled', { n: 1 })), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.row-usage', { n: 3 })), s);
+  // Инфо-панель: кто видит, кто снял и чем
+  assert.ok(s.includes(t('ru', 'ext.comp.visible', { n: 2 })), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.disabled', { n: 1 })), s);
+  assert.ok(s.includes('test-ai: ' + t('ru', 'ext.comp.via.entry')), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.hint.enter')), s);
+});
+
+test('суб-экран состава: механизм снятия glob и object-форма', () => {
+  const items = [
+    compItem({ item: 'gamma', visible: [], disabled: [{ env: 'dev-supo', via: ['glob'] }], objectForm: ['admin'] }),
+  ];
+  const state: AppState = { ...compState(0, items), ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes('dev-supo: ' + t('ru', 'ext.comp.via.glob')), s);
+  // Текст object-формы длинный — переносится по ширине панели: проверяется начало строки
+  assert.ok(s.includes('settings.skills'), s);
+  assert.ok(s.includes('admin'), s);
+});
+
+test('суб-экран состава: agents/ — без подсказки Enter (состава у pi нет)', () => {
+  const items = [compItem({ root: 'agents', item: 'a1.md', visible: ['dev-supo'], disabled: [], manageable: false })];
+  const state: AppState = { ...compState(0, items), ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(!s.includes(t('ru', 'ext.comp.hint.enter')), s);
+  // Текст про agents/ длинный — переносится: проверяется начало строки
+  assert.ok(s.includes('agents/ — общий каталог целиком'), s);
+});
+
+test('подтверждение состава: цель, список жертв и подсказки вместо запуска', () => {
+  const state: AppState = {
+    ...compState(0),
+    ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'e2e', on: true } }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.comp.target-on')), s);
+  assert.ok(s.includes('skills/e2e'), s);
+  // Жертва on — снявший предмет (test-ai)
+  assert.ok(s.includes(t('ru', 'ext.comp.will-change', { n: 1 })), s);
+  assert.ok(s.includes('test-ai'), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.target.hint')), s);
+  assert.ok(s.includes(t('ru', 'hint.cancel')), s);
+  assert.ok(!s.includes(t('ru', 'hint.kill')), s, 'синхронная операция — «прервать» нечем');
+});
+
+test('подтверждение состава: цель off перечисляет видящие (object-форма не жертва)', () => {
+  const items = [compItem({ visible: ['dev-supo', 'admin'], disabled: [], objectForm: ['admin'] })];
+  const state: AppState = {
+    ...compState(0, items),
+    ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'e2e', on: false } }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.comp.target-off')), s);
+  assert.ok(s.includes(t('ru', 'ext.comp.will-change', { n: 1 })), s);
+  // dev-supo — жертва; admin в object-форме перечислен отдельно как не жертва
+  const lines = s.split('\n');
+  assert.ok(lines.some((l) => l.includes('dev-supo')), s);
+  // объяснение object-формы переносится: начало строки видно в кадре
+  assert.ok(s.includes('settings.skills'), s);
+});
+
+test('composing: синхронная запись — без «прервать», без счётчика', () => {
+  const state: AppState = {
+    ...compState(0),
+    ext: freshExt({ view: 'composing', compose: { root: 'skills', item: 'e2e', on: true } }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'busy.composing')), s);
+  assert.ok(!s.includes(t('ru', 'hint.kill')), s);
+});
+
+// Третья кнопка и её суб-экраны не имеют права сломать построчный дифф.
+test('кадр со строкой состава и её суб-экранами: ровно height строк фиксированной ширины', () => {
+  const items = [compItem(), compItem({ root: 'extensions', item: 'beta/index.ts', visible: [], disabled: [{ env: 'admin', via: ['glob'] }], objectForm: [] })];
+  const views = [
+    null,
+    freshExt({ view: 'artifacts', cursor: 1 }),
+    freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'e2e', on: true } }),
+    freshExt({ view: 'composing', compose: { root: 'skills', item: 'e2e', on: true } }),
+  ];
+  for (const ext of views) {
+    for (const width of [40, 62, 90]) {
+      const s = render({ state: ext === null ? compState(3, items) : { ...compState(3, items), ext }, envs: purgeEnv(), width, height: 20, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 20, `width=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+      }
+    }
+  }
+});
+
+// cursorRow строки состава: фактический индекс в `left` (заголовок 0, пакет 1, разделитель 2,
+// кнопки 3..): арифметика по числу пакетов без заголовка давала бы сдвиг.
+test('вкладка «Расширения»: cursorRow строки «Общий состав артефактов»', () => {
+  const envs = purgeEnv();
+  const sec = renderExtTab(null, sectionCtx(compState(3), 110, 24, envs));
+  const comp = rowOf(sec, t('ru', 'btn.artifact-comp', { n: 1 }));
+  assert.ok(comp >= 0, sec.left.join('\n'));
+  assert.equal(sec.cursorRow, comp, 'курсор на строке состава');
+  // Курсор за списком (selected больше listLength): страховка — последняя нарисованная строка
+  const beyond = renderExtTab(null, sectionCtx({ ...compState(9), storeOrphans: [] }, 110, 24, envs));
+  assert.ok(beyond.cursorRow <= beyond.left.length - 1, beyond.left.join('\n'));
 });

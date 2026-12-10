@@ -91,6 +91,12 @@ export interface Loop {
    * под замком хранилища. Список — снимок, зафиксированный на подтверждении.
    */
   doRemoveSnapshots(names: string[]): void;
+  /**
+   * Записать состав общего корня во все связанные окружения разом (глобальная отметка):
+   * `-`/`+`-записи в `settings.<root>`. Окружения в object-форме пропускаются (pi мигрирует
+   * их сам). Синхронная файловая операция — не дочерний процесс.
+   */
+  doComposeArtifacts(root: ArtifactRoot, item: string, on: boolean): void;
   runSelfUpdate(): void;
   loadChangelog(): void;
 }
@@ -306,6 +312,10 @@ function hooksExt(loop: Loop, prevExt: ExtState | null): void {
   } else if (e.view === 'removing-snapshots' && prevExt !== null && prevExt.view === 'confirm-snapshots') {
     // Тот же принцип: один вход на подтверждение → одна очередь удаления снимков.
     loop.doRemoveSnapshots((e.snapshots ?? []).map((s) => s.name));
+  } else if (e.view === 'composing' && prevExt !== null && prevExt.view === 'artifact-confirm' && e.compose !== null) {
+    // Один вход на подтверждение → одна запись состава. Условие по `prevExt`, а не по одному
+    // факту `view`: иначе запись перезапускалась бы на каждом репаке экрана.
+    loop.doComposeArtifacts(e.compose.root, e.compose.item, e.compose.on);
   } else if (e.view === 'confirm-snapshots' && prevExt === null) {
     // Размеры снимков вычисляются ОДИН раз на открытие: обход дерева снимков дорог
     // (пакетное дерево — сотни МБ), и на каждое нажатие клавиши запрещён. Список уже

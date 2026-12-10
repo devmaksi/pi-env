@@ -16,7 +16,7 @@ const envs = (n: number) => Array.from({ length: n }, (_, i) => `env${i}`);
 test('initialState', () => {
   assert.deepEqual(initialState(), {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], orphanSnapshots: [], storeRegistryFile: 'absent', storeRegistryBroken: null, storeRegistryCorrupt: null, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], orphanSnapshots: [], artifactComp: [], storeRegistryFile: 'absent', storeRegistryBroken: null, storeRegistryCorrupt: null, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   });
   // У состояния файла реестра нет третьего значения вроде `undefined`: значение по умолчанию —
   // `absent` («реестра нет»), а снимок хранилища задаётся параметром целиком.
@@ -43,6 +43,10 @@ test('initialState', () => {
     initialState(emptyCatalog(), [], [], [], [], 'present', null, null, [{ name: 'skills.from-e0.h123456-1', root: 'skills', at: 1 }]).orphanSnapshots,
     [{ name: 'skills.from-e0.h123456-1', root: 'skills', at: 1 }],
   );
+  // Состав общих корней (подрез 2b′) — пятый снимок: строка «Общий состав артефактов»
+  // появляется только при непустом списке, поэтому значение по умолчанию — пустой.
+  assert.ok('artifactComp' in initialState(), 'ключ обязан быть в снимке, а не появляться позже');
+  assert.deepEqual(initialState().artifactComp, []);
 });
 
 test('listLength', () => {
@@ -60,6 +64,15 @@ test('listLength', () => {
     ...initialState(), storeOrphans: ['npm:x'], orphanSnapshots: [{ name: 'y', root: 'skills', at: 1 }],
   }), 7);
   assert.equal(listLength('extensions', 0, 3, { ...initialState(), orphanSnapshots: [] }), 5);
+  // Строка «Общий состав артефактов» — та же условность: только когда в общем каталоге есть
+  // предметы, и её индекс зависит от того, стоит ли она ПЕРЕД строками чистки.
+  const compItem = { root: 'skills' as const, item: 'e2e', visible: ['e0'], disabled: [], objectForm: [], manageable: true };
+  assert.equal(listLength('extensions', 0, 3, { ...initialState(), artifactComp: [compItem] }), 6);
+  assert.equal(listLength('extensions', 0, 3, {
+    ...initialState(), artifactComp: [compItem], storeOrphans: ['npm:x'],
+    orphanSnapshots: [{ name: 'y', root: 'skills', at: 1 }],
+  }), 8);
+  assert.equal(listLength('extensions', 0, 3, { ...initialState(), artifactComp: [] }), 5);
   assert.equal(listLength('settings', 0), SETTINGS_COUNT);
   assert.equal(SETTINGS_COUNT, 5);
   assert.equal(LANGUAGE_ROW, 4);

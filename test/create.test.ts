@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync, symlinkSync, lstatSync, readlinkSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateName, createEnvironment, readSettings, updateEnvironment, updateEnvironmentAt, cloneEnvironment } from '../src/create.js';
+import { validateName, createEnvironment, readSettings, updateEnvironment, updateEnvironmentAt, cloneEnvironment, settingsRootForm, readArtifactLists } from '../src/create.js';
 import { t } from '../src/i18n.js';
 import { listSkills } from '../src/catalog.js';
 import { storeAgentKey, storeRootConflicts, storeRootSnapshotName } from '../src/store.js';
@@ -868,6 +868,74 @@ test('updateEnvironmentAt на связанных промптах и темах
   // общий каталог не вырос и не shrunk
   assert.ok(existsSync(join(store, 'prompts', 'deploy.md')));
   assert.ok(existsSync(join(store, 'themes', 'dark.json')));
+});
+
+// --- Object-форма settings.<root> (подрез 2b′, критерий a3): pi мигрирует её сам,
+// pi-env не имеет права перезаписать её составом ---
+
+test('settingsRootForm: absent / array / object / битый файл', () => {
+  const dir = tmpDir();
+  try {
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'settings.json');
+    writeFileSync(file, '{}');
+    assert.equal(settingsRootForm(dir, 'skills'), 'absent');
+    writeFileSync(file, JSON.stringify({ skills: ['-skills/a'] }));
+    assert.equal(settingsRootForm(dir, 'skills'), 'array');
+    writeFileSync(file, JSON.stringify({ skills: { customDirectories: ['/x'], enableSkillCommands: true } }));
+    assert.equal(settingsRootForm(dir, 'skills'), 'object');
+    writeFileSync(file, '{ не json');
+    assert.equal(settingsRootForm(dir, 'skills'), 'absent', 'правка терпима: битый файл — absent');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('readArtifactLists: формы и записи всех корней одним чтением', () => {
+  const dir = tmpDir();
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      skills: ['-skills/a', 'skills/b'],
+      prompts: { customDirectories: ['/x'] },
+      themes: ['!themes/dark.json'],
+    }));
+    const lists = readArtifactLists(dir);
+    assert.equal(lists.skills.form, 'array');
+    assert.deepEqual(lists.skills.entries, ['-skills/a', 'skills/b']);
+    assert.equal(lists.prompts.form, 'object');
+    assert.deepEqual(lists.prompts.entries, [], 'object-запись: записей нет, форма помечена');
+    assert.equal(lists.themes.form, 'array');
+    assert.deepEqual(lists.themes.entries, ['!themes/dark.json']);
+    assert.equal(lists.extensions.form, 'absent');
+    assert.deepEqual(lists.extensions.entries, []);
+    assert.equal(lists.agents.form, 'absent');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('updateEnvironmentAt: object-форма settings.skills не перезаписывается составом (a3)', () => {
+  const root = tmpDir();
+  try {
+    const store = join(root, '.store');
+    const env = join(root, 'e-obj');
+    mkdirSync(env, { recursive: true });
+    for (const r of ['extensions', 'skills']) {
+      mkdirSync(join(store, r), { recursive: true });
+      symlinkSync(join(store, r), join(env, r), 'dir');
+    }
+    mkdirSync(join(store, 'skills', 'shared-a'), { recursive: true });
+    writeFileSync(join(store, 'skills', 'shared-a', 'SKILL.md'), 'a');
+    // Deprecated skills-объект: pi мигрирует его при загрузке (core/settings-manager.js),
+    // сохранение формы не имеет права перезаписать его списком `-`-снятий.
+    writeFileSync(join(env, 'settings.json'), JSON.stringify({
+      skills: { customDirectories: ['/somewhere'], enableSkillCommands: true },
+    }));
+    const res = updateEnvironmentAt(env, { name: 'e-obj', skills: [] },
+      { allTools: [], allSkills: [{ name: 'shared-a', path: join(store, 'skills', 'shared-a') }] },
+      { rename: true, syncResources: true, storeDir: store, linkedRoots: ['extensions', 'skills'] }, 'ru');
+    assert.equal(res.ok, true, res.ok ? '' : res.error);
+    const raw = JSON.parse(readFileSync(join(env, 'settings.json'), 'utf8'));
+    assert.deepEqual(raw.skills, { customDirectories: ['/somewhere'], enableSkillCommands: true },
+      'object-форма не перезаписана составом');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('updateEnvironmentAt: смешанное состояние — extensions и skills не связаны, свои файлы сохраняются, промпт из общего корня не снимается', () => {
