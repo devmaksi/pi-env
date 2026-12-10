@@ -42,7 +42,7 @@
  * который не снят SIGTERM'ом.
  */
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -53,9 +53,12 @@ const USAGE = 'использование: node scripts/mutate.mjs --file <фа�
 // это ловит PTY-фаза hangup: раньше выход уходил из handler'а синхронно, и отложенная
 // ошибка не успевала выстрелить, теперь же поток жив до конца пересборки. Вывод в
 // мёртвый терминал молча пропускается: код выхода — продукт инструмента, а не эхо.
-// Граница той же сцены: сама пересборка при уже мёртвом терминале может упасть — npm/tsc
-// наследуют мёртвый tty, — и предупреждение говорит это честно (чинить нечего: пересборка
-// без терминала — не работа инструмента).
+// Граница той же сцены закрыта: при непригодном собственном stdout (терминал мёртв —
+// EIO, pipe без читателя — EPIPE) пересборка dist запускается со stdio: ignore —
+// терминал сборке не нужен, dist нужен. npm/tsc, унаследовавшие мёртвый tty, писали
+// в него и выходили с кодом 1 — dist оставался от мутированной сборки, а предупреждение
+// лишь констатировало. Детект — синхронная пустая запись-зонд (stdoutUnwritable):
+// событие 'error' потока асинхронно и прилетает уже после spawn пересборки.
 for (const stream of [process.stdout, process.stderr]) {
   stream.on('error', () => {});
 }
@@ -200,6 +203,24 @@ function killBuildTree(build, graceMs) {
   }, KILL_POLL_MS);
 }
 
+/**
+ * Собственный stdout не пишется: терминал мёртв (запись даёт EIO) или pipe без
+ * читателя (EPIPE). Зонд — ПУСТАЯ запись через fs.writeSync: синхронный syscall,
+ * не замусоривает вывод и не зависит от буферизации потока; эмпирика (прогон под
+ * PTY): пустая запись на мёртвом PTY и на pipe без читателя бросает синхронно,
+ * а событие 'error' потока асинхронно — для решения ДО spawn годится только зонд.
+ * Любая ошибка записи — «не пишется»: EBADF/ENXIO делают fd непригодным для
+ * наследования так же, как EIO/EPIPE.
+ */
+function stdoutUnwritable() {
+  try {
+    writeSync(1, '');
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function rebuildDist() {
   if (projectRoot === null) return;
   const distPath = join(projectRoot, 'dist');
@@ -209,11 +230,14 @@ function rebuildDist() {
   // пересобирать нечего.
   if (!existsSync(distPath)) return;
   console.log('mutate: пересборка dist из восстановленного src...');
+  // Мёртвый терминал сборке не нужен, dist нужен: при непригодном собственном stdout
+  // сборка идёт со stdio: ignore — иначе npm/tsc наследуют мёртвый tty, пишут в него
+  // и выходят с кодом 1, а dist остаётся от мутированной сборки.
   // npm запускается напрямую, БЕЗ shell:true: прямой ребёнок — сам npm, поэтому группа
   // (detached) — сама сборка, а не промежуточный слой sh вокруг неё, и при отсутствии
   // npm событие 'error' несёт ENOENT, а не код 127 от shell (находка 3 ревью 997344e).
   const build = spawn('npm', ['run', 'build'], {
-    stdio: 'inherit',
+    stdio: stdoutUnwritable() ? 'ignore' : 'inherit',
     cwd: projectRoot,
     detached: true,
   });

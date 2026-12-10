@@ -31,7 +31,9 @@ Delete==Backspace), позитивной стороне пагинации (`pag
 `scripts/mutate.mjs`, каждая мутация пути hangup роняет ровно свой check, обвязка фаз
 и setup-фикстура) и фазы «sigint» (тот же стенд, другой путь доставки: Ctrl+C → ISIG →
 SIGINT в fg-группу; маркер привязан к списку сигналов handler'а, каждая мутация пути
-роняет ровно свой check, фаза в PHASES и её setup пересоздаёт каталог).
+роняет ровно свой check, фаза в PHASES и её setup пересоздаёт каталог) и пересборку dist
+после сигнала в обеих фазах (предупреждение «пересборка dist не удалась» в stderr и
+свежесть mtime — каждая мутация роняет ровно свою проверку).
 """
 
 import argparse
@@ -140,9 +142,10 @@ ENABLE_UNPARSED_CHECKS = 5    # enable_unparsable_checks: 2 пары кадра 
 NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
 SUB_PAGE_CHECKS = 5  # sub_page_checks: суб-экран открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
 FORM_PAGE_CHECKS = 5  # form_page_checks: пикер открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
-HANGUP_CHECKS = 7    # hangup_checks: маркер, выход 130, pgid-разделение, живость до сигнала,
-                     # внук мёртв, sh мёртв, fixture восстановлен
-SIGINT_CHECKS = 7    # sigint_checks: тот же набор через signal_checks (маркер SIGINT,
+HANGUP_CHECKS = 9    # hangup_checks: маркер, выход 130, pgid-разделение, живость до сигнала,
+                     # внук мёртв, sh мёртв, fixture восстановлен, пересборка без предупреждения,
+                     # dist свежий
+SIGINT_CHECKS = 9    # sigint_checks: тот же набор через signal_checks (маркер SIGINT,
                      # триггер Ctrl+C): каждая проверка — своя
 
 
@@ -2449,7 +2452,10 @@ def synthetic_signal_phase(tmp: Path, *, dir_name: str, fixture_text: str, marke
                            signaled: int | None = None, sleep_pid: int | None = None,
                            sh_pgid: int | None = None, mutate_pid: int | None = None,
                            tree_alive: bool = True,
-                           original_text: str | None = None) -> HangupPhaseRun:
+                           original_text: str | None = None,
+                           rebuild_warning: bool = False,
+                           dist_stale: bool = False,
+                           dist_equal: bool = False) -> HangupPhaseRun:
     """Синтетический HangupPhaseRun фазы mutate (`hangup`/`sigint`) без PTY.
 
     Мёртвые pid — реально завершённые и уже собранные потомки, «живой» — этот
@@ -2457,8 +2463,12 @@ def synthetic_signal_phase(tmp: Path, *, dir_name: str, fixture_text: str, marke
     любого pid): он не опрашивается в /proc, только сравнивается с pgid.
     `original_text` — эталон для проверки восстановления (по умолчанию — содержимое
     fixture: мутация «fixture не восстановлен» передаёт мутированный `fixture_text`
-    и чистый `original_text`). Общее для HangupChecksTest и SigintChecksTest:
-    одна фабрика — один набор мутаций на две фазы.
+    и чистый `original_text`). `rebuild_warning` — в stderr процесса есть
+    предупреждение про провал пересборки; `dist_stale` — dist не переписан
+    (mtime старше снимка до фазы); `dist_equal` — mtime ровно равен снимку (файл
+    вообще не переписывали: строгое «>» не должно пропускать это вакуумно — «не
+    переписан» и «переписан» под «>=» неразличимы). Общее для HangupChecksTest
+    и SigintChecksTest: одна фабрика — один набор мутаций на две фазы.
     """
 
     no_process_pid = 2**30
@@ -2467,10 +2477,25 @@ def synthetic_signal_phase(tmp: Path, *, dir_name: str, fixture_text: str, marke
     fixture = ddir / "fixture.txt"
     fixture.write_text(fixture_text, encoding="utf-8")
     errlog = ddir / "mutate.err"
-    errlog.write_text(
-        errtext if errtext is not None
-        else f"mutate: мутация применена\n{marker}, файл восстановлен из копии\n",
-        encoding="utf-8")
+    default_err = f"mutate: мутация применена\n{marker}, файл восстановлен из копии\n"
+    if rebuild_warning:
+        default_err += ("mutate: ВНИМАНИЕ: пересборка dist не удалась (код 1) — "
+                        "dist может содержать мутированную сборку\n")
+    errlog.write_text(errtext if errtext is not None else default_err, encoding="utf-8")
+    # dist под пересборку: mtime управляется мутациями («застарел» — старше, «равен» —
+    # ровно снимок). Метки фиксированные и точно представимые (1000.0/2000.0/500.0):
+    # с time.time() кейс «равно» мог бы разъехаться на 1 ulp через ns-округление,
+    # и строгое «>» стало бы непроверяемым
+    dist_file = tmp / "dist" / "index.js"
+    dist_file.parent.mkdir(parents=True, exist_ok=True)
+    dist_file.write_text("// dist\n", encoding="utf-8")
+    dist_before = 1000.0
+    at = 2000.0
+    if dist_stale:
+        at = 500.0
+    elif dist_equal:
+        at = dist_before
+    os.utime(dist_file, (at, at))
     dead: list[int] = []
     for _ in range(2):
         pid = os.fork()
@@ -2488,7 +2513,7 @@ def synthetic_signal_phase(tmp: Path, *, dir_name: str, fixture_text: str, marke
     return HangupPhaseRun(
         run=run, obs=obs, fixture=fixture,
         original=(fixture_text if original_text is None else original_text).encode("utf-8"),
-        errlog=errlog)
+        errlog=errlog, dist=dist_file, dist_before=dist_before)
 
 
 class HangupChecksTest(unittest.TestCase):
@@ -2511,13 +2536,17 @@ class HangupChecksTest(unittest.TestCase):
                    sleep_pid: int | None = None, sh_pgid: int | None = None,
                    mutate_pid: int | None = None, tree_alive: bool = True,
                    fixture_text: str | None = None,
-                   original_text: str | None = None) -> HangupPhaseRun:
+                   original_text: str | None = None,
+                   rebuild_warning: bool = False,
+                   dist_stale: bool = False,
+                   dist_equal: bool = False) -> HangupPhaseRun:
         return synthetic_signal_phase(
             tmp, dir_name="hangup",
             fixture_text=HANGUP_FIXTURE_TEXT if fixture_text is None else fixture_text,
             marker=HANGUP_MARKER, errtext=errtext, exit_code=exit_code, signaled=signaled,
             sleep_pid=sleep_pid, sh_pgid=sh_pgid, mutate_pid=mutate_pid, tree_alive=tree_alive,
-            original_text=original_text)
+            original_text=original_text,
+            rebuild_warning=rebuild_warning, dist_stale=dist_stale, dist_equal=dist_equal)
 
     def test_healthy_synthetic_passes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2593,6 +2622,39 @@ class HangupChecksTest(unittest.TestCase):
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("fixture восстановлен", failures(checks)[0])
 
+    def test_rebuild_warning_fails_own_check(self):
+        # пересборка провалилась (мёртвый tty уронил бы сборку кодом 1): предупреждение
+        # в stderr — падает РОВНО проверка пересборки; без неё dist остался бы от
+        # мутированной сборки, а остальные проверки прошли бы
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), rebuild_warning=True)
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("пересборка", failures(checks)[0])
+
+    def test_dist_stale_fails_own_check(self):
+        # dist не переписан (mtime старше снимка до фазы): пересборка не состоялась —
+        # падает РОВНО проверка свежести (без mtime «пересборку не вызвали» прошло бы
+        # вакуумно: предупреждения нет, и остальные проверки зелёные)
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), dist_stale=True)
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("dist свежий", failures(checks)[0])
+
+    def test_dist_equal_fails_own_check(self):
+        # mtime ровно равен снимку: файл вообще не переписывали — строгое «>» не должно
+        # пропустить это вакуумно (под «>=» «не переписан» неразличим с «переписан» —
+        # именно вакуумный проход вскрыла мутация «handler не ловит сигнал»)
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), dist_equal=True)
+            hangup_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("dist свежий", failures(checks)[0])
+
     def test_proc_stat_state_parsing(self):
         # comm со скобками и пробелами: состояние — после ПОСЛЕДНЕЙ ')' (как /proc)
         self.assertEqual(proc_stat_state("1234 (node) S 1 1234 0 -1 4194560"), "S")
@@ -2618,6 +2680,8 @@ class HangupChecksTest(unittest.TestCase):
         prefix, _, sig = HANGUP_MARKER.partition("получен ")
         self.assertEqual(prefix, "mutate: ")
         self.assertIn(f"'{sig}'", signals.group(1))
+        # проверка пересборки ищет строку предупреждения `scripts/mutate.mjs`
+        self.assertIn("пересборка dist не удалась", src)
 
     def test_hangup_phase_wired(self):
         # фаза обязана быть в PHASES (иначе проверка живёт только в тестах); она
@@ -2660,13 +2724,17 @@ class SigintChecksTest(unittest.TestCase):
                    sleep_pid: int | None = None, sh_pgid: int | None = None,
                    mutate_pid: int | None = None, tree_alive: bool = True,
                    fixture_text: str | None = None,
-                   original_text: str | None = None) -> HangupPhaseRun:
+                   original_text: str | None = None,
+                   rebuild_warning: bool = False,
+                   dist_stale: bool = False,
+                   dist_equal: bool = False) -> HangupPhaseRun:
         return synthetic_signal_phase(
             tmp, dir_name="sigint",
             fixture_text=SIGINT_FIXTURE_TEXT if fixture_text is None else fixture_text,
             marker=SIGINT_MARKER, errtext=errtext, exit_code=exit_code, signaled=signaled,
             sleep_pid=sleep_pid, sh_pgid=sh_pgid, mutate_pid=mutate_pid, tree_alive=tree_alive,
-            original_text=original_text)
+            original_text=original_text,
+            rebuild_warning=rebuild_warning, dist_stale=dist_stale, dist_equal=dist_equal)
 
     def test_healthy_synthetic_passes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2743,6 +2811,35 @@ class SigintChecksTest(unittest.TestCase):
             self.assertEqual(len(failures(checks)), 1)
             self.assertIn("fixture восстановлен", failures(checks)[0])
 
+    def test_rebuild_warning_fails_own_check(self):
+        # пересборка провалилась: предупреждение в stderr — падает РОВНО проверка
+        # пересборки (тот же набор, что у hangup: фабрика и signal_checks общие)
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), rebuild_warning=True)
+            sigint_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("пересборка", failures(checks)[0])
+
+    def test_dist_stale_fails_own_check(self):
+        # dist не переписан (mtime старше снимка до фазы) — падает РОВНО проверка свежести
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), dist_stale=True)
+            sigint_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("dist свежий", failures(checks)[0])
+
+    def test_dist_equal_fails_own_check(self):
+        # mtime ровно равен снимку — строгое «>» не должно пропустить это вакуумно
+        # (тот же кейс, что у hangup: фабрика и signal_checks общие)
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            phase = self.make_phase(Path(d), dist_equal=True)
+            sigint_checks(checks, phase)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("dist свежий", failures(checks)[0])
+
     def test_marker_tied_to_mutate_script(self):
         # маркер фазы — строка handler'а `scripts/mutate.mjs`: связь с источником,
         # чтобы правка списка сигналов или шаблона console.error была видна тесту
@@ -2753,6 +2850,9 @@ class SigintChecksTest(unittest.TestCase):
         prefix, _, sig = SIGINT_MARKER.partition("получен ")
         self.assertEqual(prefix, "mutate: ")
         self.assertIn(f"'{sig}'", signals.group(1))
+        # проверка пересборки ищет строку предупреждения `scripts/mutate.mjs`: правка
+        # текста предупреждения была видна тесту, а не только прогону
+        self.assertIn("пересборка dist не удалась", src)
 
     def test_sigint_phase_wired(self):
         # фаза обязана быть в PHASES (иначе проверка живёт только в тестах); она

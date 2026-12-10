@@ -9,7 +9,12 @@
  * появился во время --run — пересборка состоялась; провал сборки — предупреждение
  * в stderr, код выхода --run проброшен; таймаут пересборки — предупреждение называет
  * таймаут, прогон не ждёт зависшую сборку; absence npm на PATH — предупреждение с ошибкой
- * запуска (ENOENT), не «код null»); дерево сборки при таймауте снято ПО ГРУППЕ (лидер и внук
+ * запуска (ENOENT), не «код null»); stdio пересборки зависит от пригодности собственного
+ * stdout (мёртвый терминал сборке не нужен, dist нужен): при живом stdout сборка
+ * наследует его (вывод сборки виден в stdout mutate — убивает мутацию «всегда ignore»),
+ * при мёртвом (pipe без читателя, EPIPE) идёт со stdio: ignore и не падает на записи
+ * в неписбемый fd (убивает мутацию «зонда нет/всегда inherit» — сборка с наследованием
+ * вышла бы кодом 1 и оставила dist мутированным); дерево сборки при таймауте снято ПО ГРУППЕ (лидер и внук
  * с SIG_IGN на SIGTERM мёртвы — прямой kill и SIGTERM группе их не берут), сборка, снятая
  * сигналом, говорит «сигнал SIGKILL», сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run
  * (код 130, restore в handler'е, ребёнок снят; без exec — снимается ГРУППА: внук не
@@ -623,6 +628,58 @@ test('mutate: провал пересборки — предупреждение
   assert.equal(r.code, 1, 'код --run проброшен, а не подменён пересборкой');
   assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
   assert.match(r.stdout, /ожидание подтверждено/);
+  assert.equal(read(fx.file), fx.original);
+});
+
+// --- Пригодность собственного stdout для пересборки: живой — наследование, мёртвый — ignore
+test('mutate: живой stdout — пересборка наследует stdio: вывод сборки виден в stdout mutate', (t) => {
+  // Мутация «зонд всегда true» (stdio: ignore навсегда) съела бы вывод сборки —
+  // маркер бы исчез: этот тест её убивает.
+  const fx = projectFixture(t, {
+    withDist: true,
+    buildScript: `process.stdout.write('BUILD_STDIO_MARK\\n');\n`,
+  });
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: fx.env },
+  );
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /BUILD_STDIO_MARK/, 'сборка наследует stdout mutate — её вывод виден');
+  assert.doesNotMatch(r.stderr, /пересборка dist не удалась/);
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: мёртвый stdout — пересборка идёт со stdio ignore: сборка не падает на записи в неписбемый fd', async (t) => {
+  // Мёртвый терминал (закрытие PTY — EIO; здесь — pipe без читателя, EPIPE) сборке не
+  // нужен, dist нужен: зонд `stdoutUnwritable` видит fd непригодным, сборка идёт со
+  // stdio: ignore. Мутация «зонда нет/всегда inherit» дала бы обратное: сборка, пишущая
+  // в мёртвый fd, вышла бы кодом 1 (эмпирика: EPIPE без обработчика роняет процесс),
+  // dist остался бы от мутированной сборки, а в stderr было бы предупреждение.
+  const fx = projectFixture(t, {
+    withDist: true,
+    // Сборка МНОГО пишет в stdout (как настоящий npm/tsc): с наследованием первая же
+    // запись упала бы в мёртвый pipe.
+    buildScript: `for (let i = 0; i < 2000; i++) process.stdout.write('x'.repeat(100) + '\\n');\n`,
+  });
+  const child: ChildProcess = spawn(
+    process.execPath,
+    [scriptPath, '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { stdio: ['ignore', 'pipe', 'pipe'], cwd: fx.dir, env: fx.env },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  // Читатель закрыт немедленно (до загрузки node ребёнком): записи mutate в stdout
+  // дают EPIPE — пустой обработчик потока его проглатывает, процесс жив до пересборки.
+  child.stdout!.on('error', () => {});
+  child.stdout!.destroy();
+  let stderr = '';
+  child.stderr!.on('data', (d) => { stderr += d; });
+  const { code } = await new Promise<{ code: number | null }>((res) => {
+    child.on('exit', (c) => res({ code: c }));
+  });
+  assert.equal(code, 0, 'код --run проброшен: пересборка с ignore не падает на мёртвом fd');
+  assert.doesNotMatch(stderr, /пересборка dist не удалась/);
   assert.equal(read(fx.file), fx.original);
 });
 

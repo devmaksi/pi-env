@@ -190,6 +190,13 @@ MIN_CHECKS = 40
 # \x03 в master превращает ядро (ISIG) в SIGINT fg-группы терминала. Detached-дерево
 # fg-сигнал не получает — handler обязан снять группу сам. Маркер — та же строка
 # handler'а `scripts/mutate.mjs` с другим именем сигнала.
+#
+# Обе фазы проверяют и пересборку dist после сигнала (карточка «Пересборка dist при
+# мёртвом терминале»): предупреждения «пересборка dist не удалась» в stderr нет, а
+# dist/index.js переписан (mtime СТРОГО новее снимка до фазы: файл, который не переписали,
+# остаётся равным снимку, и «>=» пропустило бы его вакуумно — закреплено мутацией «handler
+# не ловит сигнал»); при мёртвом терминале сборка идёт со stdio: ignore, и мёртвый tty
+# не должен ронять пересборку кодом 1.
 HANGUP_DIR = "hangup"
 HANGUP_MARKER = "mutate: получен SIGHUP"
 HANGUP_SLEEP = 30            # время жизни внука `--run`; на сорванном пути живёт до cleanup
@@ -2636,13 +2643,18 @@ def mutate_setup(fx: dict[str, Path], dir_name: str) -> None:
 class HangupPhaseRun:
     """Всё, что нужно проверкам фаз mutate (`hangup`/`sigint`): итог стенда, наблюдения
     до сигнала (mutate_pid, sleep_pid, sh_pgid — int; tree_alive — bool), fixture,
-    его исходное содержимое и stderr процесса."""
+    его исходное содержимое, stderr процесса и снимок dist до запуска mutate
+    (`dist` — файл, который пересборка обязана переписать; `dist_before` — его mtime
+    до фазы; None — файла не было или песочница вне дерева репозитория, где
+    findProjectRoot mutate нашёл бы проект с build-скриптом)."""
 
     run: HangupRun
     obs: dict[str, int | bool]
     fixture: Path
     original: bytes
     errlog: Path
+    dist: Path | None = None
+    dist_before: float | None = None
 
 
 def run_mutate_phase(fx: dict[str, Path], args: argparse.Namespace, *, ctrlc: bool) -> HangupPhaseRun:
@@ -2687,6 +2699,16 @@ def run_mutate_phase(fx: dict[str, Path], args: argparse.Namespace, *, ctrlc: bo
 
     runner = record_ctrlc if ctrlc else record_hangup
     signal_kwarg = {"before_signal": before_signal} if ctrlc else {"before_hangup": before_signal}
+    # Снимок dist до mutate: пересборка после сигнала обязана переписать его — иначе
+    # dist остался бы от мутированной сборки (тот же класс, что ложный PTY-прогон по
+    # устаревшему бинарю). Проверка свежести законна, когда песочница лежит под
+    # деревом репозитория: findProjectRoot mutate от fixture поднимается до REPO
+    # (package.json со build-скриптом — там; между песочницей и REPO package.json нет)
+    # и пересборка переписывает именно REPO/dist/index.js. Для --sandbox вне дерева
+    # проект не находится, пересборки нет — снимка тоже нет, проверка не применяется.
+    dist_path = REPO / "dist" / "index.js"
+    under_repo = REPO in hdir.parents
+    dist_before = dist_path.stat().st_mtime if under_repo and dist_path.is_file() else None
     run = runner(
         ["node", str(REPO / "scripts" / "mutate.mjs"),
          "--file", str(fixture), "--old", old, "--new", new,
@@ -2694,7 +2716,9 @@ def run_mutate_phase(fx: dict[str, Path], args: argparse.Namespace, *, ctrlc: bo
         cwd=REPO, env=dict(os.environ), cols=args.cols, rows=args.rows,
         stderr_path=errlog, exit_grace=HANGUP_EXIT_GRACE, **signal_kwarg)
     return HangupPhaseRun(run=run, obs=obs, fixture=fixture,
-                          original=fixture_text.encode("utf-8"), errlog=errlog)
+                          original=fixture_text.encode("utf-8"), errlog=errlog,
+                          dist=dist_path if under_repo else None,
+                          dist_before=dist_before)
 
 
 def signal_checks(checks: list[tuple[bool, str]], phase: HangupPhaseRun, *,
@@ -2708,6 +2732,14 @@ def signal_checks(checks: list[tuple[bool, str]], phase: HangupPhaseRun, *,
     зелень: без detached дерево получило бы fg-сигнал ядра само (маркер и восстановление
     были бы — а убийство группы handler'ом не проверяется), а дерево, никогда не жившее,
     делало бы «мертво после» вакуумным.
+
+    Пересборка dist после сигнала проверяется парой: предупреждения «пересборка dist не
+    удалась» в stderr нет (иначе мёртвый tty уронил бы сборку кодом 1 — тот же класс, что
+    ложный PTY-прогон по устаревшему бинарю), а dist переписан (mtime СТРОГО новее снимка
+    до фазы). Строгость не косметика: файл, который не переписали, остаётся равным снимку,
+    и «>=» пропустило бы и «пересборку не вызвали», и «handler умер до пересборки» вакуумно
+    (закреплено мутацией «убрать SIGHUP из списка handler'а»: без строгого «>» она роняет
+    5 проверок вместо 6 — проверка свежести проходила бы вакуумно).
     """
 
     run, obs = phase.run, phase.obs
@@ -2732,6 +2764,16 @@ def signal_checks(checks: list[tuple[bool, str]], phase: HangupPhaseRun, *,
            "sh (лидер группы --run) мёртв после сигнала")
     restored = phase.fixture.is_file() and phase.fixture.read_bytes() == phase.original
     expect(checks, restored, "fixture восстановлен байт в байт handler'ом до выхода")
+    expect(checks, "пересборка dist не удалась" not in errtext,
+           f"пересборка dist после сигнала не провалилась ({signal_name}): "
+           "предупреждения в stderr нет")
+    dist, dist_before = phase.dist, phase.dist_before
+    if dist is not None and dist_before is not None:
+        mtime = dist.stat().st_mtime if dist.is_file() else None
+        expect(checks, mtime is not None and mtime > dist_before,
+               "dist свежий: пересборка после сигнала переписала его "
+               "(mtime строго новее снимка до фазы — «не переписан» вакуумно не проходит), "
+               "а не оставлена мутированной сборкой")
 
 
 def hangup_checks(checks: list[tuple[bool, str]], phase: HangupPhaseRun) -> None:
