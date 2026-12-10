@@ -423,7 +423,10 @@ export function mcpInfoLines(
   // Строки переносятся по ширине панели (`pushInfoLines`), а не режутся: команда/аргументы
   // сервера и ошибки могут быть длинными, и оборванный хвост теряет смысл.
   const width = infoLineWidth(L);
-  const lines = [c(ANSI.bold, useColor) + (s?.name ?? live?.name ?? '') + c(ANSI.reset, useColor)];
+  // Имя сервера переносится по ширине панели, а не режется: длинное имя обрезало бы хвост
+  // идентификатора (тот же класс, что у команды/аргументов ниже). Стиль — каждый кусок отдельно.
+  const lines: string[] = [];
+  pushInfoLines(lines, s?.name ?? live?.name ?? '', width, (x): string => c(ANSI.bold, useColor) + x + c(ANSI.reset, useColor));
   if (s !== null) {
     pushInfoLines(lines, t(lang, 'mcp.info.type', { v: s.type }), width);
     if (s.type === 'stdio') {
@@ -452,7 +455,10 @@ export function pkgInfoLines(p: PkgItem, check: PkgCheck, latest: Record<string,
   // Строки переносятся по ширине панели (`pushInfoLines`), а не режутся: длинный git:-источник
   // резался padRight и в правой колонке, и в левой (одноколоночная раскладка), и хвост терялся.
   const width = infoLineWidth(L);
-  const lines = [c(ANSI.bold, useColor) + p.name + c(ANSI.reset, useColor)];
+  // Имя пакета переносится по ширине панели, а не режется: длинное scoped-имя теряет хвост,
+  // если его печатать сырым push (тот же класс, что у pkg.source ниже).
+  const lines: string[] = [];
+  pushInfoLines(lines, p.name, width, (x): string => c(ANSI.bold, useColor) + x + c(ANSI.reset, useColor));
   pushInfoLines(lines, t(lang, 'pkg.source', { v: p.source }), width);
   pushInfoLines(lines, t(lang, 'pkg.version', { v: p.version ?? '—' }), width);
   pushInfoLines(lines, updateLine(p, check, latest, lang), width);

@@ -1164,6 +1164,43 @@ test('кадр вкладки «Расширения» с длинным git-и�
   }
 });
 
+test('вкладка «Расширения»: длинное scoped-имя пакета переносится, а не обрезается', () => {
+  // Имя пакета в первой строке pkgInfoLines печаталось сырым push: длинное scoped-имя
+  // резалось padRight на границе панели — терялся хвост идентификатора.
+  const longName = '@devmaksi/very-long-package-name-for-wrap-check-the-tail';
+  const p: PkgItem = {
+    source: 'npm:' + longName, name: longName,
+    path: '/store/npm/node_modules/' + longName, version: null, description: null, extensions: [], skills: [],
+  };
+  const envsLong = [env('dev-supo', ['npm:' + longName])];
+  const state: AppState = { ...st, storePackages: [p], selected: 0 };
+  for (const width of [90, 72, 50, 40]) {
+    assertInfoPanelWrapped(state, envsLong, width, (s, c) => renderExtTab(s.ext, c), [longName]);
+  }
+});
+
+test('кадр вкладки «Расширения» с длинным именем пакета: куски видны, рамка цела', () => {
+  const longName = '@devmaksi/very-long-package-name-for-wrap-check-the-tail';
+  const p: PkgItem = {
+    source: 'npm:' + longName, name: longName,
+    path: '/store/npm/node_modules/x', version: null, description: null, extensions: [], skills: [],
+  };
+  const envsLong = [env('dev-supo', ['npm:' + longName])];
+  const state: AppState = { ...st, storePackages: [p], selected: 0 };
+  for (const width of [90, 72, 50, 40]) {
+    const s = render({ state, envs: envsLong, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    for (const piece of wrapVisible(longName, panelWidth(width))) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не виден в кадре`);
+    }
+  }
+});
+
 // ─── перенос объявлений конфликта/разрыва и путей в инфо-панели extList ───
 
 // Объявления конфликта ('  ' + env + ': ' + source), строки разрыва реестра

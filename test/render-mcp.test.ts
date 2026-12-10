@@ -339,6 +339,38 @@ test('вкладка «MCP»: длинная ошибка конфигураци
   }
 });
 
+test('вкладка «MCP»: длинное имя сервера переносится, а не обрезается', () => {
+  // Имя сервера в первой строке mcpInfoLines печаталось сырым push: длинное имя резалось
+  // padRight на границе панели — терялся хвост идентификатора.
+  const longName = 'docs-mcp-server-with-a-very-long-name-for-wrap-check-the-tail';
+  const server: McpServer = { name: longName, type: 'stdio', command: 'npx', args: [], env: {}, headers: {} };
+  const cat: Catalog = { providers: [], tools: [], packages: [], skills: [], mcp: [server] };
+  const state = { ...initialState(cat), tab: 'mcp' as const, selected: 0 };
+  for (const width of [90, 72, 50, 40]) {
+    assertMcpPanelWrapped(state, width, [longName]);
+  }
+});
+
+// Кадр: ровно height строк фиксированной видимой ширины, и ВСЕ куски перенесённых строк
+// видны в кадре — под мутацией «без переноса» хвост терялся бы за границей колонки.
+test('кадр вкладки «MCP» с длинным именем сервера: куски видны, рамка цела', () => {
+  const longName = 'docs-mcp-server-with-a-very-long-name-for-wrap-check-the-tail';
+  const server: McpServer = { name: longName, type: 'stdio', command: 'npx', args: [], env: {}, headers: {} };
+  const cat: Catalog = { providers: [], tools: [], packages: [], skills: [], mcp: [server] };
+  const state = { ...initialState(cat), tab: 'mcp' as const, selected: 0 };
+  for (const width of [90, 72, 50, 40]) {
+    const s = render({ state, envs, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    for (const piece of wrapVisible(longName, panelWidth(width))) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не виден в кадре`);
+    }
+  }
+});
+
 // Кадр: ровно height строк фиксированной видимой ширины, и ВСЕ куски перенесённых строк
 // видны в кадре — под мутацией «без переноса» хвост терялся бы за границей колонки.
 test('кадр вкладки «MCP» с длинной командой: куски видны, рамка цела', () => {
