@@ -31,7 +31,8 @@
  * scripts/mutate-kill.mjs (test/mutate-kill.test.ts: выстрел = честная причина +
  * build.unref(); в самом скрипте выстрел достижим только при члене группы,
  * пережившем SIGKILL, — фикстурой не строится),
- * и ошибка запуска — заведомо несуществующая команда: вердикт «тесты не запускались», код 2.
+ * и ошибка запуска — заведомо несуществующая команда и скрипт без флага +x:
+ * вердикт «тесты не запускались», код 2.
  * Ядра хелперов procStatZombie/fileHasContent (разбор /proc-строки, непустота pid-файла) вынесены
  * в helpers-mutate.ts и покрыты прямыми юнит-тестами синтетическими данными: их ветки
  * недетерминированны для интеграционных тестов (зомби пожинает init в среде с systemd,
@@ -70,17 +71,18 @@
  * мутации код 0, и гейт по коду выхода принимал её за успех (ловушка встречена в ревью
  * eb8c0631). Матрицу вердикт-кода держат тесты основного пути: убитая/выжившая × fail/pass.
  * Сбой запуска --run — отдельный вердикт «тесты не запускались» и код 2 (карточка
- * «mutate.mjs: сбой запуска --run считается «убита» (код 127)»): код 127 от shell
- * (команда не найдена — эвристика, граница — в шапке scripts/mutate-verdict.mjs) и
- * ошибка spawn — НЕ «убита» при --expect fail: гейт по коду выхода не имеет права
- * видеть успех, хотя тесты не запускались вовсе. Пины вердикт-строки: «упал, код N» /
+ * «mutate.mjs: сбой запуска --run считается «убита» (код 127)» и follow-up
+ * «Расширить вердикт сбоя запуска mutate.mjs на код 126»): коды 126/127 от shell
+ * (команда не найдена / найдена, но не исполняема — эвристика, граница — в шапке
+ * scripts/mutate-verdict.mjs) и ошибка spawn — НЕ «убита» при --expect fail:
+ * гейт по коду выхода не имеет права видеть успех, хотя тесты не запускались вовсе. Пины вердикт-строки: «упал, код N» /
  * «прошёл, код 0» / «убит сигналом X» — находки 2–3 ревью 182033c.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -571,6 +573,30 @@ test('mutate: --run — несуществующая команда: код 127 
   ]);
   assert.equal(r.code, 2, 'вердикт: сбой запуска — проверка не состоялась → 2 (не 0 — ложный успех гейта, не 1 — «мутация выжила»)');
   assert.match(r.stdout, /тесты не запускались/);
+  assert.match(r.stdout, /проверка НЕ подтверждена/);
+  assert.doesNotMatch(r.stdout, /убита|выжила/, 'статус мутации неизвестен — вердикт-строка его не утверждает');
+  assert.match(r.stdout, /восстановлен из копии/);
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: --run — скрипт без флага +x: код 126 через shell — «тесты не запускались», вердикт-код 2, файл восстановлен', (t) => {
+  const fx = fixture(t);
+  // POSIX: команда найдена, но не может быть исполнена (нет флага +x) — sh выходит с 126
+  // (даже под root: у файла нет НИ ОДНОГО бита исполнения, exec(2) даёт EACCES).
+  // Тот же класс сбоя запуска, что и 127 (follow-up-карточка «Расширить вердикт сбоя
+  // запуска mutate.mjs на код 126»): при --expect fail прежняя формула `killed = code !== 0`
+  // считала 126 провалом теста — «убита» → код 0 — гейт по коду выхода видел успех
+  // вакуумно, хотя тесты не запускались вовсе.
+  const script = join(fx.dir, 'noexec.sh');
+  writeFileSync(script, '#!/bin/sh\necho hi\n', 'utf8');
+  chmodSync(script, 0o644);
+  const r = runMutate([
+    '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+    '--run', `"${script}"`,
+  ]);
+  assert.equal(r.code, 2, 'вердикт: сбой запуска — проверка не состоялась → 2 (не 0 — ложный успех гейта, не 1 — «мутация выжила»)');
+  assert.match(r.stdout, /тесты не запускались/);
+  assert.match(r.stdout, /вероятно, команда не исполняема/);
   assert.match(r.stdout, /проверка НЕ подтверждена/);
   assert.doesNotMatch(r.stdout, /убита|выжила/, 'статус мутации неизвестен — вердикт-строка его не утверждает');
   assert.match(r.stdout, /восстановлен из копии/);
