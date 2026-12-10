@@ -15,7 +15,7 @@ import {
   initialState, emptyCatalog, freshCreate, freshEdit, freshExt, freshTrash, freshClone, freshMcpForm,
   formRows, extraRows, packageListSources, mcpListNames, modelRows, mcpRows, updateListLength, UPDATE_ROW_COMMANDS,
   listLength, mcpFormRows,
-  type AppState, type CreateState, type CreateView, type ExtView,
+  type AppState, type CreateState, type CreateView, type ExtView, type ArtifactCompItem,
 } from '../src/state.js';
 import { packageConflicts, conflictSources, pkgIdentity, type Environment } from '../src/environments.js';
 import { type McpServer, type McpLiveStatus } from '../src/mcp.js';
@@ -52,7 +52,7 @@ import { type TrashEntry } from '../src/trash.js';
  * Секция списка от размеров не зависит (окном управляет `scrollTop` в `render`), сетка —
  * про robustность раскладки, а не про сам инвариант.
  *
- * Осознанно вне перебора (артефакты, редьюсер туда не ходит — курсор клампит):
+ * Осознанно вне перебора:
  *  - курсор ЗА нарисованным списком перебирается у ВСЕХ секций-списков: у кнопочных и
  *    клампнутых (корзина, resolve, gap) страховка держит последнюю строку списка, у секций
  *    с чистой арифметикой (форма, пикеры, каталог, модельный список, MCP-форма, вкладки
@@ -191,6 +191,18 @@ const catalogBig: Catalog = {
 };
 
 const extEnvs = [env('dev-x')];
+
+// Предметы общего каталога (строка «Общий состав артефактов» и её суб-экраны):
+// один предмет со снятием и один видимый всем — разные ветки суффикса строки.
+const compItem = (over: Partial<ArtifactCompItem> = {}): ArtifactCompItem => ({
+  root: 'skills', item: 'e2e',
+  visible: ['dev-x'], disabled: [{ env: 'dev-y', via: ['entry'] }],
+  objectForm: [], manageable: true, ...over,
+});
+const compItems = (): ArtifactCompItem[] => [
+  compItem(),
+  compItem({ root: 'extensions', item: 'alpha.ts', visible: ['dev-x', 'dev-y'], disabled: [] }),
+];
 const conflictEnvs = [env('env-a', { details: { packages: ['npm:conf-pkg'] } }), env('env-b', { details: { packages: ['npm:conf-pkg@2.0.0'] } })];
 const CONFLICT_ID = pkgIdentity('npm:conf-pkg');
 
@@ -223,14 +235,15 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
     }
   }
 
-  // ── 2. Вкладка «Расширения»: список пакетов хранилища + кнопки (+ строка чистки) ──
-  for (const n of [0, 1, 3, 12]) for (const orph of [0, 1]) {
+  // ── 2. Вкладка «Расширения»: список пакетов хранилища + кнопки (+ состав артефактов, чистки) ──
+  for (const n of [0, 1, 3, 12]) for (const orph of [0, 1]) for (const comp of [0, 1]) {
     const base: AppState = {
       ...initialState(), tab: 'extensions', storePackages: storePkgs(n),
       storeOrphans: orph === 1 ? ['npm:gone-ext'] : [],
+      artifactComp: comp === 1 ? compItems() : [],
     };
     const legal = listLength('extensions', 0, n, base);
-    const label = `ext-list(n=${n},orph=${orph})`;
+    const label = `ext-list(n=${n},orph=${orph},comp=${comp})`;
     for (let selected = 0; selected < legal; selected++) {
       const state = { ...base, selected };
       for (const [w, h] of SIZES) {
@@ -266,11 +279,39 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
     ['resolving', { resolving: 'npm:conf-pkg' }],
     ['confirm-orphans', { purge: ['npm:gone-ext'] }],
     ['removing-orphans', { removing: 'npm:gone-ext' }],
+    // Состав артефактов: подтверждение и синхронная запись — списков нет, курсора нет.
+    ['artifact-confirm', { compose: { root: 'skills', item: 'e2e', on: true } }],
+    ['composing', { compose: { root: 'skills', item: 'e2e', on: true } }],
   ];
   for (const [view, over] of extBusy) {
     const state: AppState = { ...initialState(), tab: 'extensions', ext: freshExt({ view, ...over }) };
     for (const [w, h] of SIZES) {
       checkNoCursor(`ext-busy(${view}) ${size(w, h)}`, renderExtTab(state.ext, sectionCtx(state, w, h, extEnvs)));
+    }
+  }
+  // Состав артефактов: список предметов (курсор по предметам, кламп внутри секции).
+  {
+    const items = compItems();
+    for (let cursor = 0; cursor <= items.length + 2; cursor++) {
+      const state: AppState = { ...initialState(), tab: 'extensions', artifactComp: items, ext: freshExt({ view: 'artifacts', cursor }) };
+      for (const [w, h] of SIZES) {
+        const sec = renderExtTab(state.ext, sectionCtx(state, w, h, extEnvs));
+        const label = `ext-artifacts(cur=${cursor}) ${size(w, h)}`;
+        if (cursor < items.length) checkCursor(label, sec, true);
+        else checkClampedRow(label, sec, items.length); // 1 + (len - 1) — последняя строка списка
+      }
+    }
+    // Пустой состав: строка «— пусто —», курсора нет (редьюсер туда не заходит).
+    const emptyState: AppState = { ...initialState(), tab: 'extensions', artifactComp: [], ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+    for (const [w, h] of SIZES) {
+      checkNoCursor(`ext-artifacts(empty) ${size(w, h)}`, renderExtTab(emptyState.ext, sectionCtx(emptyState, w, h, extEnvs)));
+    }
+    // Подтверждение состава: жертвы перечислены, но списка-с курсором нет — cursorRow -1.
+    for (const on of [true, false]) {
+      const state: AppState = { ...initialState(), tab: 'extensions', artifactComp: items, ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'e2e', on } }) };
+      for (const [w, h] of SIZES) {
+        checkNoCursor(`ext-artifact-confirm(on=${on}) ${size(w, h)}`, renderExtTab(state.ext, sectionCtx(state, w, h, extEnvs)));
+      }
     }
   }
   // Пикер каталога pi.dev: курсор по пакетам каталога (строка 2 + i).
@@ -610,6 +651,12 @@ test('инвариант cursorRow: «> »-строка стоит ровно н
     const base: AppState = { ...initialState(), tab: 'extensions', storePackages: storePkgs(12), storeOrphans: ['npm:gone-ext'] };
     for (const selected of [0, 6, 13, 14]) for (const w of [40, 100]) {
       frameCase(`frame(ext,sel=${selected})`, { ...base, selected }, extEnvs, w);
+    }
+    // Строка состава в кадре h=8: 3 пакета + кнопки; курсор на строке состава (индекс 5)
+    // и на строке чистки (6) — окно обязана оставить обе в видимых строках.
+    const compBase: AppState = { ...initialState(), tab: 'extensions', storePackages: storePkgs(3), storeOrphans: ['npm:gone-ext'], artifactComp: compItems() };
+    for (const selected of [0, 5, 6]) for (const w of [40, 100]) {
+      frameCase(`frame(ext-comp,sel=${selected})`, { ...compBase, selected }, extEnvs, w);
     }
     const mcpBase: AppState = { ...initialState(), tab: 'mcp', catalog: { ...catalogEmpty, mcp: servers(4) }, mcpLive: liveReport(['aaa', 'zzz']) };
     for (const selected of [0, 5, 6]) for (const w of [40, 100]) {

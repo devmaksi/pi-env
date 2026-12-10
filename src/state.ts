@@ -5,6 +5,7 @@ import { hotkey } from './keys.js';
 import { localeCodes } from './i18n.js';
 import { mergeLive } from './mcp.js';
 import type { OrphanSnapshot } from './store.js';
+import type { ArtifactCompItem } from './composition.js';
 import type { StoreRegistryBroken, StoreRegistryCorrupt, StoreRegistryFile } from './store.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { mcpMachine, freshMcpForm, freshMcpTab, applyMcpLiveMain, onRefreshMcp } from './state-mcp.js';
@@ -33,7 +34,7 @@ export {
 export type { CreateView, CreateState, ArtifactMarks } from './state-form.js';
 export { mcpFormRows, mcpFormStep, mcpListNames, freshMcpForm, freshMcpTab, MCP_TYPES, MCP_EXPOSURES, MCP_ENUM_ROWS, enumValues, TEXT_ROWS } from './state-mcp.js';
 export type { McpFormAdd, McpTabView, McpTab, McpFormStep, McpExposure } from './state-mcp.js';
-export { freshExt, conflictSourcesOf } from './state-ext.js';
+export { freshExt, conflictSourcesOf, findCompItem } from './state-ext.js';
 export { freshTrash, applyTrashResult, trashMachine } from './state-trash.js';
 export type { TrashPending, TrashState } from './state-trash.js';
 export { freshClone, cloneMachine, applyCloneResult } from './state-clone.js';
@@ -43,6 +44,8 @@ export type { UpdateCheck, UpdateUi } from './state-update.js';
 export type { SelfUpdate } from './selfupdate-net.js';
 export type { InstallKind, ChangelogRow } from './selfupdate.js';
 export type { ExtView, ExtState, SnapshotItem } from './state-ext.js';
+export type { ArtifactCompItem } from './composition.js';
+export { compVictims, openComposeTarget } from './composition.js';
 export type { PackageConflict, ConflictSource } from './environments.js';
 
 export type Tab = 'envs' | 'extensions' | 'mcp' | 'settings' | 'update' | 'about';
@@ -90,6 +93,13 @@ export interface AppState {
    * и расхождение счётчика строки с пометками). Пересчёт — `readOrphanSnapshots` в `run.ts`.
    */
   orphanSnapshots: OrphanSnapshot[];
+  /**
+   * Состав общих артефактных корней (подрез 2b′): предметы `<store>/<root>` и то, кто их
+   * видит и кто снял. Это ОДИН снимок на все слои (принцип `orphanSnapshots`): им помечена
+   * строка «Общий состав артефактов», живёт суб-экран списка и подтверждение глобальной
+   * отметки. Пересчёт — `readArtifactComp` в `run.ts` (там же, что у осиротевших).
+   */
+  artifactComp: ArtifactCompItem[];
   /**
    * Объявления реестра `<store>/settings.json` целиком (строки, а не разобранные пакеты):
    * суб-экраны `resolve`/`gap` показывают по ним, что сейчас стоит в хранилище и что
@@ -162,11 +172,12 @@ export function initialState(
   storeRegistryBroken: StoreRegistryBroken | null = null,
   storeRegistryCorrupt: StoreRegistryCorrupt | null = null,
   orphanSnapshots: OrphanSnapshot[] = [],
+  artifactComp: ArtifactCompItem[] = [],
 ): AppState {
   return {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
     // `absent` — честное значение «по умолчанию»: каталога хранилища, чей реестр не читался, нет
-    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, orphanSnapshots, storeRegistryFile, storeRegistryBroken, storeRegistryCorrupt, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, orphanSnapshots, artifactComp, storeRegistryFile, storeRegistryBroken, storeRegistryCorrupt, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   };
 }
 
@@ -189,6 +200,7 @@ export type Action =
   | { type: 'remove-result'; ok: boolean; message: string }
   | { type: 'install-result'; ok: boolean; message: string; sources?: string[] }
   | { type: 'resolve-result'; ok: boolean; message: string }
+  | { type: 'compose-result'; ok: boolean; message: string }
   | { type: 'mcp-result'; ok: boolean; message: string; scope: 'main' | 'create'; list?: McpServer[] }
   | { type: 'mcp-live-result'; ok: boolean; message: string; scope: 'main' | 'create'; report: McpLiveReport | null }
   | { type: 'trash-result'; ok: boolean; message: string }
@@ -206,6 +218,7 @@ export function listLength(tab: Tab, envCount: number, pkgCount = 0, state?: App
   if (tab === 'extensions') {
     let len = pkgCount + 2;
     if (state !== undefined) {
+      if (state.artifactComp.length > 0) len++;
       if (state.storeOrphans.length > 0) len++;
       if (state.orphanSnapshots.length > 0) len++;
     }
@@ -451,7 +464,8 @@ function applyExtResult(state: AppState, action: Action, ctx: ReducerCtx): AppSt
     (action.type === 'update-result' && extView === 'updating') ||
     (action.type === 'remove-result' && (extView === 'removing' || extView === 'removing-orphans' || extView === 'removing-snapshots')) ||
     (action.type === 'install-result' && extView === 'installing') ||
-    (action.type === 'resolve-result' && extView === 'resolving');
+    (action.type === 'resolve-result' && extView === 'resolving') ||
+    (action.type === 'compose-result' && extView === 'composing');
   return matches ? { ...state, ext: null, selected: clampSelected(state, ctx) } : null;
 }
 
@@ -548,13 +562,22 @@ function enterExtensions(state: AppState): AppState {
     return { ...state, ext: freshExt({ view: 'updating', updating: p.source }) };
   }
   if (state.selected === n) return { ...state, ext: freshExt({ view: 'updating', updating: null }) };
-  // Строки чистки — под кнопками, каждая только когда чистить есть что: индекс считается
-  // от НАЛИЧНЫХ строк (строка снимков встаёт на место строки осиротевших пакетов). Та же
-  // условность у `listLength('extensions')`; Enter по внедиапазонной строке — ничего
+  // Строки управления и чистки — под кнопками: строка состава есть, когда в общем каталоге
+  // есть предметы (иначе она обещала бы работу без предмета), строки чистки — только когда
+  // чистить есть что. Индекс считается от НАЛИЧНЫХ строк. Та же условность у
+  // `listLength('extensions')`; Enter по внедиапазонной строке — ничего
   // (старый гвард пустого списка осиротевших: курсор за нарисованными строками).
-  const len = n + 2 + (state.storeOrphans.length > 0 ? 1 : 0) + (state.orphanSnapshots.length > 0 ? 1 : 0);
+  const len = n + 2 + (state.artifactComp.length > 0 ? 1 : 0) +
+    (state.storeOrphans.length > 0 ? 1 : 0) + (state.orphanSnapshots.length > 0 ? 1 : 0);
   if (state.selected >= len) return state;
   let row = n + 2;
+  // Строка «Общий состав артефактов»: суб-экран списка предметов и их видимости.
+  if (state.artifactComp.length > 0) {
+    if (state.selected === row) {
+      return { ...state, ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+    }
+    row++;
+  }
   if (state.storeOrphans.length > 0) {
     // Строка «Убрать осиротевшие пакеты (N)»: список убираемых фиксируется в момент Enter —
     // очередь идёт по нему, а не по снимку, который мог измениться во время чистки.

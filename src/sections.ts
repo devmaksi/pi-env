@@ -8,6 +8,8 @@ import {
   mcpListNames,
   packageListSources,
   TEXT_ROWS,
+  compVictims,
+  findCompItem,
   type AppState,
   type CreateState,
   type ExtState,
@@ -32,6 +34,7 @@ import {
   padRight,
   listRow,
   truncateName,
+  visibleWidth,
   pkgInfoLines,
   pkgMarker,
   formPkgMarker,
@@ -660,6 +663,7 @@ export function renderExtTab(ext: ExtState | null, ctx: Ctx): Section {
     : ext.view === 'catalog' ? extCatalogView(ext, ctx)
     : ext.view === 'resolve' ? extResolveView(ext, ctx)
     : ext.view === 'gap' ? extGapView(ext, ctx)
+    : ext.view === 'artifacts' ? extArtifactsView(ext, ctx)
     : busySection(EXT_BUSY, ext.view, ext, ctx);
   if (!ctx.twoCol) r.left.push(...r.right);
   return r;
@@ -879,6 +883,12 @@ function extList(ctx: Ctx): Section {
   });
   if (pkgs.length > 0) left.push(c(ANSI.dim, ctx.useColor) + '─'.repeat(ctx.L.leftWidth - 2) + c(ANSI.reset, ctx.useColor));
   const buttons: Array<[string, string]> = [['↑', t(ctx.lang, 'btn.update-all')], ['＋', t(ctx.lang, 'btn.install')]];
+  // Строка «Общий состав артефактов» — только когда в общем каталоге есть предметы (иначе
+  // строка обещала бы работу без работы). Стоит между кнопками установки и строками чистки:
+  // управление составом — не разрушительная операция, чистки остаются внизу.
+  const comp = ctx.state.artifactComp ?? [];
+  const compShown = comp.length > 0;
+  if (compShown) buttons.push(['✓', t(ctx.lang, 'btn.artifact-comp', { n: comp.length })]);
   // Строка чистки — только когда чистить есть что: иначе кнопка обещала бы работу без работы.
   if (orphans.size > 0) buttons.push(['⚠', t(ctx.lang, 'btn.purge-orphans', { n: orphans.size })]);
   if (snapSrc.length > 0) buttons.push(['⚠', t(ctx.lang, 'btn.purge-snapshots', { n: snapSrc.length })]);
@@ -892,11 +902,13 @@ function extList(ctx: Ctx): Section {
   });
   // Имя пакета по объявлению реестра: чистить пользователь должен понимать за что.
   const nameOfSource = (src: string): string => nameOfSourceIn(pkgs, src);
-  // Индексы строк чистки считаются от НАЛИЧНЫХ строк: без осиротевших пакетов строка
-  // снимков встаёт на место строки пакетов (кнопки пушатся только когда есть что чистить —
+  // Индексы строк управления и чистки считаются от НАЛИЧНЫХ строк: без осиротевших пакетов
+  // строка снимков встаёт на место строки пакетов, без предметов общего каталога строки
+  // чистки встают на место строки состава (кнопки пушатся только когда есть что показывать —
   // та же условность, что у `listLength('extensions')` и `enterExtensions`).
-  const purgeRow = orphans.size > 0 ? pkgs.length + 2 : -1;
-  const snapRow = orphans.size > 0 ? pkgs.length + 3 : pkgs.length + 2;
+  const compRow = compShown ? pkgs.length + 2 : -1;
+  const purgeRow = orphans.size > 0 ? pkgs.length + 2 + (compShown ? 1 : 0) : -1;
+  const snapRow = (orphans.size > 0 ? pkgs.length + 3 : pkgs.length + 2) + (compShown ? 1 : 0);
   const p = pkgs[ctx.state.selected];
   if (p !== undefined) {
     if (p.missing === true || p.unreadable === true) {
@@ -910,6 +922,12 @@ function extList(ctx: Ctx): Section {
     right.push(t(ctx.lang, 'btn.update-all'));
     right.push('pi update --extensions');
     right.push(t(ctx.lang, 'pkgs.hint.run'));
+  } else if (compShown && ctx.state.selected === compRow) {
+    // Строка состава: что показывает и чем открывается (суб-экран живёт на снимке
+    // `AppState.artifactComp`, принцип осиротевших: один снимок на все слои).
+    right.push(c(ANSI.bold, ctx.useColor) + t(ctx.lang, 'ext.comp.title') + c(ANSI.reset, ctx.useColor));
+    pushInfoLine(right, ctx, t(ctx.lang, 'ext.comp.info'));
+    pushInfoLine(right, ctx, t(ctx.lang, 'ext.comp.items', { n: comp.length }));
   } else if (ctx.state.selected === purgeRow) {
     // Разрушительная операция обязана показать жертву до подтверждения: список того, что
     // уйдёт из реестра `<store>/settings.json` (очередь `pi remove` идёт ровно по нему).
@@ -987,9 +1005,10 @@ function extList(ctx: Ctx): Section {
       ? (selectedPkg.unreadable === true
         ? 'ext.store.unreadable.hint'
         : selectedPkg.missing === true ? 'ext.store.nofiles.hint' : 'ext.hint.enter')
-      : (ctx.state.selected === purgeRow ? 'ext.purge.hint.row'
-        : ctx.state.selected === snapRow && snapSrc.length > 0 ? 'ext.purge-snapshots.hint.row'
-          : 'ext.hint.enter');
+      : (compShown && ctx.state.selected === compRow ? 'ext.comp.row.hint'
+        : ctx.state.selected === purgeRow ? 'ext.purge.hint.row'
+          : ctx.state.selected === snapRow && snapSrc.length > 0 ? 'ext.purge-snapshots.hint.row'
+            : 'ext.hint.enter');
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, enterKey) + c(ANSI.reset, ctx.useColor));
     // Подсказка X — только там, где X удаляет: на кнопках «Обновить все», «Установить» и
     // «Убрать осиротевшие пакеты» она обещала бы поштучное удаление, которого нет
@@ -1191,6 +1210,60 @@ function extGapView(ext: ExtState, ctx: Ctx): Section {
   return { left, right, cursorRow: gaps.length === 0 ? -1 : 1 + Math.min(ext.cursor, gaps.length - 1) };
 }
 
+/**
+ * Суб-экран «Общий состав артефактов» (подрез 2b′): предметы общего каталога и то, кто их
+ * видит и кто снял. Данные — снимок `AppState.artifactComp` (один на все слои: своё
+ * вычисление здесь дало бы второй список, расходящийся со счётчиком строки вкладки).
+ * Предметы `agents/` в списке есть (они общие), но без отметки: pi не читает `settings.agents`.
+ */
+function extArtifactsView(ext: ExtState, ctx: Ctx): Section {
+  const left: string[] = [];
+  const right: string[] = [];
+  const dim = (s: string): string => c(ANSI.dim, ctx.useColor) + s + c(ANSI.reset, ctx.useColor);
+  const items = ctx.state.artifactComp;
+  left.push(c(ANSI.bold, ctx.useColor) + t(ctx.lang, 'ext.comp.title') + c(ANSI.reset, ctx.useColor));
+  if (items.length === 0) left.push(dim(t(ctx.lang, 'empty')));
+  items.forEach((it, i) => {
+    // Суффикс считается первым: бюджет имени — то, что остаётся от колонки после него
+    const usage = '  ' + (it.disabled.length > 0 ? '⚠ ' : '✓ ') + t(ctx.lang, 'ext.comp.row-usage', { n: it.visible.length });
+    const dis = it.disabled.length > 0 ? '  ⚠ ' + t(ctx.lang, 'ext.comp.row-disabled', { n: it.disabled.length }) : '';
+    const suffix = usage + dis;
+    const nameMax = Math.max(8, ctx.L.leftWidth - 2 - visibleWidth(suffix));
+    left.push(listRow(i, ext.cursor, truncateName(it.root + '/' + it.item, nameMax) + suffix, ctx.L.leftWidth, ctx.useColor));
+  });
+  const it = items[ext.cursor];
+  if (it !== undefined) {
+    right.push(c(ANSI.bold, ctx.useColor) + it.root + '/' + it.item + c(ANSI.reset, ctx.useColor));
+    // Кто видит предмет: тот же предел, что у детализации окружения («+N ещё»).
+    right.push(t(ctx.lang, 'ext.comp.visible', { n: it.visible.length }));
+    for (const env of it.visible.slice(0, MAX_DETAIL_ITEMS)) pushIndentedLine(right, ctx, env);
+    if (it.visible.length > MAX_DETAIL_ITEMS) right.push('  ' + t(ctx.lang, 'detail.more', { n: it.visible.length - MAX_DETAIL_ITEMS }));
+    if (it.disabled.length > 0) {
+      right.push(t(ctx.lang, 'ext.comp.disabled', { n: it.disabled.length }));
+      for (const d of it.disabled.slice(0, MAX_DETAIL_ITEMS)) {
+        const via = d.via.map((v) => t(ctx.lang, v === 'glob' ? 'ext.comp.via.glob' : 'ext.comp.via.entry')).join(', ');
+        pushIndentedLine(right, ctx, d.env + ': ' + via);
+      }
+      if (it.disabled.length > MAX_DETAIL_ITEMS) right.push('  ' + t(ctx.lang, 'detail.more', { n: it.disabled.length - MAX_DETAIL_ITEMS }));
+    }
+    // Object-форма `settings.<root>`: pi мигрирует её сам, состав туда не пишется —
+    // окружение в списке жертв глобальной отметки не появится, и это надо сказать.
+    // Текст длинный: перенос по ширине панели (сырая печать резала бы хвост объяснения).
+    if (it.objectForm.length > 0) {
+      pushInfoLine(right, ctx, '⚠ ' + t(ctx.lang, 'ext.comp.object-form', { root: it.root }),
+        (s) => c(ANSI.bold, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
+      // Какие именно окружения в object-форме: тот же предел, что у списков выше
+      for (const env of it.objectForm.slice(0, MAX_DETAIL_ITEMS)) pushIndentedLine(right, ctx, env);
+      if (it.objectForm.length > MAX_DETAIL_ITEMS) right.push('  ' + t(ctx.lang, 'detail.more', { n: it.objectForm.length - MAX_DETAIL_ITEMS }));
+    }
+    if (!it.manageable) right.push(dim(t(ctx.lang, 'envs.artifacts.agents')));
+  }
+  // Подсказка Enter — только на управляемом предмете: на `agents/` Enter молчит (состава нет).
+  if (it !== undefined && it.manageable) right.push(dim(t(ctx.lang, 'ext.comp.hint.enter')));
+  right.push(dim(t(ctx.lang, 'hint.back')));
+  return { left, right, cursorRow: items.length === 0 ? -1 : 1 + Math.min(ext.cursor, items.length - 1) };
+}
+
 const EXT_BUSY: Record<string, { text: (ext: ExtState, lang: string) => string; bold?: boolean; hints: StrKey[]; extra?: (ext: ExtState, ctx: Ctx) => string[] }> = {
   'installing': { text: (ext, lang) => t(lang, 'busy.installing', { name: ext.installing ?? '' }), hints: ['hint.kill'] },
   'updating': { text: (ext, lang) => ext.updating === null ? t(lang, 'busy.updating') : t(lang, 'busy.updating.named', { name: ext.updating }), hints: ['hint.kill'] },
@@ -1239,6 +1312,45 @@ const EXT_BUSY: Record<string, { text: (ext: ExtState, lang: string) => string; 
       return [c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'ext.store.orphan-unused') + c(ANSI.reset, ctx.useColor)];
     },
   },
+  // Глобальная отметка состава: подтверждение перечисляет окружения, чьи записи изменятся
+  // (запись уходит во все сразу — разрушительный путь по конвенции двухшаговый, как у
+  // `resolve`/`gap`), ↑↓ переключает цель вместе со списком жертв.
+  'artifact-confirm': {
+    text: (ext, lang) => {
+      const cp = ext.compose;
+      if (cp === null) return t(lang, 'ext.comp.confirm');
+      return (cp.on ? t(lang, 'ext.comp.target-on') : t(lang, 'ext.comp.target-off')) + ': ' + cp.root + '/' + cp.item;
+    },
+    bold: true,
+    hints: ['ext.comp.target.hint', 'hint.cancel'],
+    extra: (ext, ctx) => {
+      const cp = ext.compose;
+      if (cp === null) return [];
+      const item = findCompItem(ctx.state.artifactComp, cp);
+      if (item === undefined) return [];
+      const victims = compVictims(item, cp.on);
+      const nameMax = Math.max(8, ctx.L.leftWidth - 4);
+      // Сырая печать резала бы длинное объяснение object-формы на границе колонки: перенос
+      // по видимым клеткам на ширину левой колонки (в одноколоночной — всю внутреннюю).
+      const width = ctx.twoCol ? ctx.L.leftWidth : ctx.inner;
+      const lines: string[] = [];
+      const push = (s: string): void => {
+        for (const piece of wrapVisible(s, width)) lines.push(piece);
+      };
+      push(victims.length === 0
+        ? t(ctx.lang, 'ext.comp.no-change')
+        : t(ctx.lang, 'ext.comp.will-change', { n: victims.length }));
+      for (const env of victims) push('  ' + truncateName(env, nameMax));
+      if (item.objectForm.length > 0) {
+        push(t(ctx.lang, 'ext.comp.object-form', { root: cp.root }));
+        for (const env of item.objectForm) push('  ' + truncateName(env, nameMax));
+      }
+      return lines;
+    },
+  },
+  // Запись состава — синхронная файловая операция (конвенция store-op): подсказки
+  // «прервать» нет, экран не успевает отрисоваться (операция синхронна до первого репока).
+  'composing': { text: (_ext, lang) => t(lang, 'busy.composing'), hints: [] },
 };
 
 /**

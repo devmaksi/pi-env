@@ -210,6 +210,25 @@ export function itemDisabled(entries: readonly string[], root: ArtifactRoot, ite
   return !itemEnabled(entries, root, item, agentDir);
 }
 
+/** Механизм, которым окружение сняло предмет: `!glob`-маска или `-`-запись. */
+export type DisableMechanism = 'glob' | 'entry';
+
+/**
+ * Чем предмет снят у окружения (пусто — виден). Механизмы не взаимоисключены: `-`-запись
+ * и `!glob` могут сосуществовать, но `-` решающий — порядок pi фиксирован (`!` → `+` → `-`).
+ * `+`-запись, гасящая маску, не даёт `glob` в ответ: снятие тогда только от `-`-записи.
+ */
+export function itemDisabledBy(entries: readonly string[], root: ArtifactRoot, item: string, agentDir: string): DisableMechanism[] {
+  if (itemEnabled(entries, root, item, agentDir)) return [];
+  const filePath = artifactFilePath(agentDir, root, item);
+  const overrides = overrideEntries(entries);
+  const via: DisableMechanism[] = [];
+  const forced = overrides.some((e) => e.kind === 'enable' && matchesExact(e.target, filePath, agentDir));
+  if (!forced && overrides.some((e) => e.kind === 'exclude' && matchesGlob(e.target, filePath, agentDir))) via.push('glob');
+  if (overrides.some((e) => e.kind === 'disable' && matchesExact(e.target, filePath, agentDir))) via.push('entry');
+  return via;
+}
+
 /**
  * Список записей после отметки предмета: `on` — снять `-`-запись (общий предмет и так
  * включён автообходом); `off` — поставить `-<root>/<имя>`. Обычные записи не добавляются:
@@ -220,6 +239,57 @@ export function setItemMark(entries: readonly string[], root: ArtifactRoot, item
   const kept = entries.filter((e) => e !== off);
   if (on) return kept;
   return kept.includes(off) ? kept.slice() : [...kept, off];
+}
+
+/**
+ * Направлена ли запись override на предмет (точное совпадение с путями предмета — порт
+ * `matchesAnyExactPattern`: для скилла запись может указывать и на каталог скилла, и на
+ * его `SKILL.md`). Глобальная отметка обязана снимать ЛЮБОЮ `-`-запись предмета, а не
+ * только дословно свою: иначе «включить всем» молча оставляло бы чужую форму снятия.
+ */
+function entryTargetsItem(e: ArtifactEntry, root: ArtifactRoot, item: string): boolean {
+  const normalized = toPosix(e.target.replace(/^\.\/?/, ''));
+  if (root === 'skills' && !item.endsWith('.md')) {
+    return normalized === `${root}/${item}/SKILL.md` || normalized === `${root}/${item}`;
+  }
+  return normalized === `${root}/${item}`;
+}
+
+/**
+ * Список записей после ГЛОБАЛЬНОЙ отметки предмета (суб-экран «Общий состав», подрез 2b′):
+ * `off` — гарантирует `-<root>/<имя>`; `on` — снимает `-` и, если предмет снят пользовательским
+ * `!glob` (или маской, которую pi-env не разбирает), добавляет `+<путь>`: pi применяет
+ * force-include после исключений, иначе отметка молча не действовала бы.
+ * Отличие от `setItemMark` (отметка формы): глобальная отметка обязана включать предмет даже
+ * тогда, когда его сняла маска самого пользователя — цель операции показать его всем.
+ * Граница «не дублировать»: предмет, уже снятый читаемой `!glob` БЕЗ перекрывающего `+`, `-`
+ * не получает (как `compositionOf` — дублировать нечем), но неразобранную extglob-маску она
+ * НЕ гасит: полагаться на её снятие нельзя, `-` пишется. `+`, перекрывающий маску, снятие
+ * НЕ гасит: предмет виден, и off обязан поставить `-` (он в порядке pi перебивает `+`).
+ */
+export function setItemGlobal(entries: readonly string[], root: ArtifactRoot, item: string, on: boolean): string[] {
+  const off = disableEntry(root, item);
+  const overrides = entries.map(parseEntry).filter((e) => e.kind !== 'include');
+  if (!on) {
+    // Уже снят читаемой маской без перекрывающего `+` или существующей `-`-записью предмета:
+    // цель достигнута, запись не дублируется.
+    const globbed = overrides.some((e) => e.kind === 'exclude' && matchesGlobItem(e.target, root, item));
+    const forced = overrides.some((e) => e.kind === 'enable' && entryTargetsItem(e, root, item));
+    const disabledEntry = overrides.some((e) => e.kind === 'disable' && entryTargetsItem(e, root, item));
+    if (globbed && !forced) return entries.slice();
+    if (disabledEntry) return entries.slice();
+    return entries.includes(off) ? entries.slice() : [...entries, off];
+  }
+  // on: снимаются ВСЕ `-`-записи предмета (любой формы), затем `+` при снятии маской.
+  const kept = entries.filter((e) => { const p = parseEntry(e); return !(p.kind === 'disable' && entryTargetsItem(p, root, item)); });
+  const hasPlus = kept.some((e) => { const p = parseEntry(e); return p.kind === 'enable' && entryTargetsItem(p, root, item); });
+  if (hasPlus) return kept;
+  const opaque = overrides.some((e) => e.kind === 'exclude' && !globSupported(e.target));
+  const globbed = overrides.some((e) => e.kind === 'exclude' && matchesGlobItem(e.target, root, item));
+  // Неразобранная extglob-маска: pi (minimatch) её РАЗБИРАЕТ и может снимать предмет, а
+  // pi-env — нет, поэтому `+` пишется вслепую (force-include безвреден, если маска не задевает).
+  const onPath = `+${artifactRel(root, item)}`;
+  return (opaque || globbed) ? [...kept, onPath] : kept;
 }
 
 /**

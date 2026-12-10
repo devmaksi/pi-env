@@ -4,7 +4,8 @@ import { clampToLen } from './state-form.js';
 import { isPrintable } from './state-mcp.js';
 import { backspaceBefore } from './text.js';
 import { pageJump, type AppState, type Action, type ReducerCtx } from './state.js';
-import type { OrphanSnapshot } from './store.js';
+import type { OrphanSnapshot, ArtifactRoot } from './store.js';
+import { compVictims, openComposeTarget, type ArtifactCompItem } from './composition.js';
 
 /** Предмет списка чистки снимков-сирот (`ExtState.snapshots`). */
 export interface SnapshotItem extends OrphanSnapshot {
@@ -20,7 +21,8 @@ export type ExtView =
   | 'catalog' | 'installing' | 'updating' | 'confirm-remove' | 'removing'
   | 'confirm-orphans' | 'removing-orphans'
   | 'confirm-snapshots' | 'removing-snapshots'
-  | 'resolve' | 'resolving' | 'gap';
+  | 'resolve' | 'resolving' | 'gap'
+  | 'artifacts' | 'artifact-confirm' | 'composing';
 
 export interface ExtState {
   view: ExtView;
@@ -53,6 +55,14 @@ export interface ExtState {
    * открытии суб-экрана (обход дерева снимков дорог, на каждое нажатие клавиши запрещён).
    */
   snapshots: SnapshotItem[] | null;
+  /**
+   * Предмет, которым оперирует глобальная отметка (view `artifact-confirm` → `composing`):
+   * корень, путь предмета и целевое состояние. Фиксируется на Enter из снимка
+   * `AppState.artifactComp` — тот же принцип, что у `purge`: операция обязана уйти по тому,
+   * что показано на подтверждении. `composing` — синхронная файловая операция (записи
+   * `settings.json`), результат приходит `compose-result` и закрывает экран.
+   */
+  compose: { root: ArtifactRoot; item: string; on: boolean } | null;
   catalog: CatalogPkg[];
   catalogStatus: 'loading' | 'ready' | 'error';
   query: string;
@@ -62,7 +72,7 @@ export interface ExtState {
 export function freshExt(partial: Partial<ExtState>): ExtState {
   return {
     view: 'catalog', cursor: 0, confirm: false, updating: null, installing: null, removing: null,
-    conflictName: null, resolving: null, purge: null, snapshots: null, catalog: [], catalogStatus: 'loading', query: '',
+    conflictName: null, resolving: null, purge: null, snapshots: null, compose: null, catalog: [], catalogStatus: 'loading', query: '',
     ...partial,
   };
 }
@@ -76,6 +86,8 @@ export function extMachine(state: AppState, action: Action, ctx: ReducerCtx): Ap
   if (ext.view === 'catalog') return extCatalog(state, ext, action);
   if (ext.view === 'resolve') return extResolve(state, ext, action, ctx);
   if (ext.view === 'gap') return extGap(state, ext, action, ctx);
+  if (ext.view === 'artifacts') return extArtifacts(state, ext, action);
+  if (ext.view === 'artifact-confirm') return extArtifactConfirm(state, ext, action);
   if (ext.view === 'confirm-remove') {
     if (action === 'esc') return { ...state, ext: null };
     if (action === 'enter') return { ...state, ext: { ...ext, view: 'removing' } };
@@ -99,10 +111,69 @@ export function extMachine(state: AppState, action: Action, ctx: ReducerCtx): Ap
     if (action === 'enter') return { ...state, ext: { ...ext, view: 'removing-snapshots' } };
     return null; // в общую машину
   }
-  // updating/installing/removing/resolving/removing-orphans/removing-snapshots — клавиши не
-  // отменяют: удаление снимков — синхронная файловая операция, а не дочерний процесс
-  // (конвенция store-op: экран не процессный, подсказка «Esc — прервать» на нём не печатается).
+  // updating/installing/removing/resolving/removing-orphans/removing-snapshots/composing — клавиши не
+  // отменяют: удаление снимков и запись состава — синхронные файловые операции, а не дочерний
+  // процесс (конвенция store-op: экран не процессный, подсказка «Esc — прервать» на нём не
+  // печатается; `composing` к тому же не успевает отрисоваться — операция синхронна).
   return state;
+}
+
+/**
+ * Суб-экран «Общий состав артефактов»: ↑↓ по предметам общего каталога (круг),
+ * PgUp/PgDn — страница, Enter — цель отметки с подтверждением, Esc — назад на вкладку.
+ * Предметы `agents/` в списке есть (они общие), но Enter по ним молчит: pi не читает
+ * `settings.agents`, снимать предмет там нечем.
+ */
+function extArtifacts(state: AppState, ext: ExtState, action: Action): AppState | null {
+  const items = state.artifactComp;
+  if (action === 'up' || action === 'down') {
+    if (items.length === 0) return state;
+    const delta = action === 'up' ? -1 : 1;
+    return { ...state, ext: { ...ext, cursor: (ext.cursor + delta + items.length) % items.length } };
+  }
+  if (action === 'pageup' || action === 'pagedown') {
+    const jump = pageJump(ext.cursor, items.length, action);
+    return jump === null ? state : { ...state, ext: { ...ext, cursor: jump } };
+  }
+  if (action === 'esc') return { ...state, ext: null };
+  if (action === 'enter') {
+    const item = items[ext.cursor];
+    if (item === undefined || !item.manageable) return state;
+    const opened = openComposeTarget(item);
+    // Нет жертв в обе стороны — состояние уже достигнуто: экран подтверждения был бы
+    // обещанием работы, которой нет.
+    if (opened === null) return state;
+    return { ...state, ext: { ...ext, view: 'artifact-confirm', compose: { root: item.root, item: item.item, on: opened } } };
+  }
+  return null;
+}
+
+/**
+ * Подтверждение глобальной отметки: ↑↓ переключает цель (список жертв меняется вместе с ней —
+ * подтверждение относится к конкретной цели), Enter — записать состав во всех связанных
+ * окружениях сразу, Esc — назад к списку. Глобальная отметка меняет `settings.json` всех
+ * связанных окружений одним нажатием, поэтому она двухшаговая, как `resolve`/`gap`.
+ */
+function extArtifactConfirm(state: AppState, ext: ExtState, action: Action): AppState | null {
+  const compose = ext.compose;
+  if (compose === null) return { ...state, ext: null };
+  if (action === 'up' || action === 'down') {
+    return { ...state, ext: { ...ext, compose: { ...compose, on: !compose.on } } };
+  }
+  if (action === 'esc') return { ...state, ext: { ...ext, view: 'artifacts' } };
+  if (action === 'enter') {
+    const item = findCompItem(state.artifactComp, compose);
+    // Снимок мог пересчтаться, пока экран открыт: если жертв не осталось, Enter молчит —
+    // запись ушла бы вхолостую, а статус рапортовал бы «записано» без изменения.
+    if (item !== undefined && compVictims(item, compose.on).length === 0) return state;
+    return { ...state, ext: { ...ext, view: 'composing' } };
+  }
+  return null;
+}
+
+/** Предмет снимка по корню и пути (суб-экран подтверждения). */
+export function findCompItem(items: ArtifactCompItem[], compose: { root: ArtifactRoot; item: string }): ArtifactCompItem | undefined {
+  return items.find((it) => it.root === compose.root && it.item === compose.item);
 }
 
 /**

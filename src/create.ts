@@ -4,7 +4,7 @@ import { uniqueName, type SkillItem, type ToolItem } from './catalog.js';
 import { t } from './i18n.js';
 import { writeMcpFile, type McpServer } from './mcp.js';
 import { artifactItems, compositionOf, coversItem, outsideEntries } from './artifacts.js';
-import { COMPOSED_ROOTS, enableStoreRoots, linkModels, renameStoreRootSnapshots, STORE_ROOTS, type StoreRoot } from './store.js';
+import { ARTIFACT_ROOTS, COMPOSED_ROOTS, enableStoreRoots, linkModels, renameStoreRootSnapshots, STORE_ROOTS, type ArtifactRoot, type StoreRoot } from './store.js';
 import { copyRecursive } from './fscopy.js';
 
 export interface CreateRequest {
@@ -412,6 +412,11 @@ function writeResourceList(
   envDir: string, root: 'extensions' | 'skills' | 'prompts' | 'themes', shared: boolean, storeDir: string | undefined,
   patch: Record<string, unknown>, unset: string[], selected: ReadonlySet<string>,
 ): void {
+  // Object-запись `settings.<root>` не перезаписывается составом: pi мигрирует её сам
+  // (deprecated skills-объект → settings.skills, см. core/settings-manager.js dist 1.8.0),
+  // а перезапись списком потеряла бы миграцию. Граница общая для обеих веток: object-форма
+  // возможна и в своём settings.json (unlink каталога при unset стёр бы её молча).
+  if (settingsRootForm(envDir, root) === 'object') return;
   if (shared && storeDir !== undefined) {
     const items = artifactItems(join(storeDir, root), root);
     const settings = settingsListOf(envDir, root);
@@ -467,6 +472,50 @@ export function settingsListOf(envDir: string, root: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** Форма записи `settings.<root>`: нет — `absent`, список строк — `array`, объект — `object`. */
+export type SettingsRootForm = 'absent' | 'array' | 'object';
+
+/**
+ * Форма записи `settings.<root>` одного каталога (правка терпима: битого файла → `absent`).
+ * Object-запись pi-env как состав не разбирает (для pi это миграция, см. readArtifactLists),
+ * поэтому слой операций различает формы, а не только «есть список или нет».
+ */
+export function settingsRootForm(envDir: string, root: string): SettingsRootForm {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(join(envDir, 'settings.json'), 'utf8'));
+    const value = (raw as Record<string, unknown> | null)?.[root];
+    if (value === undefined || value === null) return 'absent';
+    return Array.isArray(value) ? 'array' : 'object';
+  } catch {
+    return 'absent';
+  }
+}
+
+/**
+ * Формы и записи ВСЕХ артефактных корней одного settings.json одним чтением: состав общего
+ * каталога (подрез 2b′) ходит за всеми пятью корнями сразу, и по одному чтению на корень
+ * не должно заводить N×5 файловых операций на окружение.
+ * Object-запись даёт форму `object` и пустой список записей: pi мигрирует её сам при
+ * загрузке (deprecated skills-объект → settings.skills), переписывать состав туда нельзя.
+ */
+export function readArtifactLists(envDir: string): Record<ArtifactRoot, { form: SettingsRootForm; entries: string[] }> {
+  const out = {} as Record<ArtifactRoot, { form: SettingsRootForm; entries: string[] }>;
+  let raw: unknown = null;
+  try {
+    raw = JSON.parse(readFileSync(join(envDir, 'settings.json'), 'utf8'));
+  } catch {
+    raw = null;
+  }
+  const settings = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  for (const root of ARTIFACT_ROOTS) {
+    const value = settings[root];
+    if (value === undefined || value === null) out[root] = { form: 'absent', entries: [] };
+    else if (Array.isArray(value)) out[root] = { form: 'array', entries: value.filter((x): x is string => typeof x === 'string') };
+    else out[root] = { form: 'object', entries: [] };
+  }
+  return out;
 }
 
 /** Имя каталога скилла в окружении: имя из каталога main-агента, слэш → дефис. */

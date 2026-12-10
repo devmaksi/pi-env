@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import {
   initialState, reducer, freshExt, busyProcessView, makeCtx,
-  type AppState, type PackageConflict, type ReducerCtx,
+  type AppState, type PackageConflict, type ReducerCtx, type ArtifactCompItem,
 } from '../src/state.js';
 import type { PkgItem } from '../src/catalog.js';
 import { conflictSourcesOf } from '../src/state-ext.js';
@@ -584,4 +584,112 @@ test('суб-экран resolve: PgUp/PgDn ходят по источникам 
   assert.equal(s.ext!.confirm, false, 'подтверждение снято выбором другого источника');
   s = reducer(s, 'pagedown', rc());
   assert.equal(s.ext!.cursor, 1);
+});
+
+// --- Суб-экран «Общий состав артефактов» (подрез 2b′) ---
+
+const compItem = (over: Partial<ArtifactCompItem> = {}): ArtifactCompItem => ({
+  root: 'skills', item: 'gamma',
+  visible: ['dev-java'], disabled: [{ env: 'dev-supo', via: ['entry'] }],
+  objectForm: [], manageable: true, ...over,
+});
+
+const compTab = (items: ArtifactCompItem[]): AppState => ({
+  ...initialState(undefined, [pkg('pi-open-tui')], [], [], [], 'absent', null, null, [], items),
+  tab: 'extensions',
+});
+
+test('Enter по строке «Общий состав артефактов» — суб-экран списка предметов', () => {
+  // Строка стоит после пакетов и кнопок: 1 пакет + «Обновить все» + «Установить» = индекс 3
+  const s = reducer({ ...compTab([compItem()]), selected: 3 }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'artifacts');
+  assert.equal(s.ext!.cursor, 0);
+});
+
+test('Enter по строке состава, когда предметов нет, — строки нет вовсе', () => {
+  // Без предметов индекс 3 — это «Убрать осиротевшие пакеты» (если они есть) или ничего:
+  // курсор за нарисованными строками не открывает чужой суб-экран.
+  const s = reducer({ ...compTab([]), selected: 3 }, 'enter', rc([]));
+  assert.equal(s.ext, null);
+});
+
+test('суб-экран состава: ↑↓ ходят по предметам и циклуют, PgUp/PgDn — страница', () => {
+  const items = [compItem({ item: 'a' }), compItem({ item: 'b' }), compItem({ item: 'c' })];
+  let s: AppState = { ...compTab(items), ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+  s = reducer(s, 'down', rc([]));
+  assert.equal(s.ext!.cursor, 1);
+  s = reducer(s, 'up', rc([]));
+  s = reducer(s, 'up', rc([]));
+  assert.equal(s.ext!.cursor, 2, 'верх — круг в конец');
+  s = reducer(s, 'down', rc([]));
+  assert.equal(s.ext!.cursor, 0, 'низ — круг в начало');
+  s = reducer(s, 'pagedown', rc([]));
+  assert.equal(s.ext!.cursor, 2, 'список короче страницы — зажим конца, не круг');
+  // длинный список: страница шагает на PAGE_SIZE
+  const many = Array.from({ length: 25 }, (_, i) => compItem({ item: 'i' + i }));
+  let m: AppState = { ...compTab(many), ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+  m = reducer(m, 'pagedown', rc([]));
+  assert.equal(m.ext!.cursor, 10, 'шаг — PAGE_SIZE строк');
+  m = reducer(m, 'pageup', rc([]));
+  assert.equal(m.ext!.cursor, 0, 'верх границы — зажим');
+});
+
+test('суб-экран состава: Esc — назад на вкладку', () => {
+  const s = reducer({ ...compTab([compItem()]), ext: freshExt({ view: 'artifacts', cursor: 0 }) }, 'esc', rc([]));
+  assert.equal(s.ext, null);
+});
+
+test('суб-экран состава: Enter по предмету — подтверждение с целью-противоположностью', () => {
+  // Предмет снят где-то → цель on (включить во всех)
+  let s = reducer({ ...compTab([compItem()]), ext: freshExt({ view: 'artifacts', cursor: 0 }) }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'artifact-confirm');
+  assert.deepEqual(s.ext!.compose, { root: 'skills', item: 'gamma', on: true });
+  // Никто не снимал → цель off (скрыть во всех)
+  const visibleOnly = compItem({ visible: ['dev-java', 'dev-supo'], disabled: [] });
+  s = reducer({ ...compTab([visibleOnly]), ext: freshExt({ view: 'artifacts', cursor: 0 }) }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'artifact-confirm');
+  assert.equal(s.ext!.compose!.on, false);
+});
+
+test('суб-экран состава: Enter по agents/ и по предмету без жертв — молчит', () => {
+  // agents/: pi не читает settings.agents — снимать предмет там нечем
+  const agents = compItem({ root: 'agents', item: 'a1.md', visible: ['dev-java'], disabled: [], manageable: false });
+  let s = reducer({ ...compTab([agents]), ext: freshExt({ view: 'artifacts', cursor: 0 }) }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'artifacts', 'Enter по agents/ не открывает подтверждение');
+  // Нет жертв в обе стороны (все видящие — object-форма): экран был бы обещанием без работы
+  const objForm = compItem({ visible: ['dev-java'], disabled: [], objectForm: ['dev-java'] });
+  s = reducer({ ...compTab([objForm]), ext: freshExt({ view: 'artifacts', cursor: 0 }) }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'artifacts');
+});
+
+test('подтверждение состава: ↑↓ переключает цель, Esc — назад к списку', () => {
+  let s: AppState = { ...compTab([compItem()]), ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'gamma', on: true } }) };
+  s = reducer(s, 'down', rc([]));
+  assert.equal(s.ext!.compose!.on, false, '↓ переключает цель — список жертв меняется вместе с ней');
+  s = reducer(s, 'up', rc([]));
+  assert.equal(s.ext!.compose!.on, true);
+  s = reducer(s, 'esc', rc([]));
+  assert.equal(s.ext!.view, 'artifacts', 'Esc — назад к списку, а не закрыть суб-экран');
+});
+
+test('подтверждение состава: Enter — composing; предмет без жертв в свежем снимке — Enter молчит', () => {
+  let s: AppState = { ...compTab([compItem()]), ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'gamma', on: true } }) };
+  s = reducer(s, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'composing');
+  // Снимок мог пересчтаться: жертва (dev-supo) больше не снимает — запись ушла бы вхолостую
+  const noVictims = compItem({ visible: ['dev-java', 'dev-supo'], disabled: [] });
+  let m: AppState = { ...compTab([noVictims]), ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'gamma', on: true } }) };
+  m = reducer(m, 'enter', rc([]));
+  assert.equal(m.ext!.view, 'artifact-confirm', 'Enter по предмету без жертв молчит');
+});
+
+test('composing — не процесс (синхронная файловая операция), compose-result закрывает экран', () => {
+  assert.equal(busyProcessView({ ...compTab([compItem()]), ext: freshExt({ view: 'composing', compose: { root: 'skills', item: 'gamma', on: true } }) }), false);
+  let s: AppState = { ...compTab([compItem()]), ext: freshExt({ view: 'composing', compose: { root: 'skills', item: 'gamma', on: true } }) };
+  s = reducer(s, { type: 'compose-result', ok: true, message: 'ok' }, rc([]));
+  assert.equal(s.ext, null, 'результат закрывает экран процесса');
+  // чужой экран результата не закрывает
+  let m: AppState = { ...compTab([compItem()]), ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+  m = reducer(m, { type: 'compose-result', ok: true, message: 'ok' }, rc([]));
+  assert.equal(m.ext!.view, 'artifacts');
 });

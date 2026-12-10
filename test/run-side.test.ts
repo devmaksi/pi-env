@@ -46,6 +46,7 @@ function makeLoop(initial: AppState, root = '/root', agentDir = '/agent', envs: 
     storeInstallSources: (srcs) => { log.push('storeInstallSources:' + srcs.join(',')); },
     doRemoveOrphans: (srcs) => { log.push('doRemoveOrphans:' + srcs.join(',')); },
     doRemoveSnapshots: (names) => { log.push('doRemoveSnapshots:' + names.join(',')); },
+    doComposeArtifacts: (root, item, on) => { log.push(`doComposeArtifacts:${root}:${item}:${on}`); },
     doMcpAdd: (d, f, s) => { log.push(`doMcpAdd:${d}:${f.name}:${s}`); },
     doMcpCheck: (d, s) => { log.push(`doMcpCheck:${d}:${s}`); },
     cancelBusy: () => { log.push('cancelBusy'); },
