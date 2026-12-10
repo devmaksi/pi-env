@@ -4,7 +4,9 @@
  * временный файл в tmpdir, --run — короткие команды вида `node -e "process.exit(1)"`.
  * Покрываются: ошибки аргументов (выход 2, файл не тронут), восстановление из копии байт
  * в байт после успешного и упавшего --run, проброс кода выхода, --expect pass, однократность
- * замены и неинтерпретация `$` в --new, сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run (код 130,
+ * замены и неинтерпретация `$` в --new, пересборка dist после восстановления (dist был —
+ * `npm run build` вызван; dist не было — ноль вызовов npm; провал сборки — предупреждение
+ * в stderr, код выхода --run проброшен), сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run (код 130,
  * restore вне finally, ребёнок снят; без exec — снимается ГРУППА: внук не переживает сигнал)
  * и ошибка запуска — заведомо несуществующая команда.
  * Ядра хелперов pidAlive/fileHasContent (разбор /proc-строки, непустота pid-файла) вынесены
@@ -23,7 +25,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,8 +39,8 @@ interface MutateResult {
   stderr: string;
 }
 
-function runMutate(args: string[]): MutateResult {
-  const r = spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8' });
+function runMutate(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): MutateResult {
+  const r = spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8', cwd: opts.cwd, env: opts.env });
   return { code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
@@ -335,6 +337,81 @@ test('mutate: замена ровно один раз, $ в --new не инте�
   assert.equal(r.code, 0);
   assert.match(r.stdout, /\$&Y/); // литерал, не подстановка
   assert.doesNotMatch(r.stdout, /const X = 1;/); // оригинал в файле заменён
+  assert.equal(read(fx.file), fx.original);
+});
+
+// --- Пересборка dist после восстановления: dist существует/нет/сборка падает -------------
+// Фикстура — мини-проект: package.json со скриптом build, файл мутации в src/ и подставной
+// `npm` на PATH (пишет вызовы в лог; на `run build` кладёт маркер «clean» — симуляция
+// пересборки из восстановленного src). Временный каталог фикстуры не содержит package.json
+// репозитория выше по дереву, поэтому findProjectRoot находит именно его.
+
+function projectFixture(
+  t: { after: (fn: () => void) => void },
+  opts: { withDist: boolean; buildExit?: number },
+): { dir: string; file: string; original: string; logFile: string; distMarker: string; env: NodeJS.ProcessEnv } {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-env-mutate-proj-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  const file = join(dir, 'src', 'x.ts');
+  const original = 'const X = 1;\n';
+  writeFileSync(file, original, 'utf8');
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'p', scripts: { build: 'true' } }), 'utf8');
+  if (opts.withDist) mkdirSync(join(dir, 'dist'), { recursive: true });
+  const binDir = join(dir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const logFile = join(dir, 'npm.log');
+  const distMarker = join(dir, 'dist', 'marker');
+  const buildExit = opts.buildExit ?? 0;
+  writeFileSync(
+    join(binDir, 'npm'),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\n` +
+      `if [ "$1" = "run" ] && [ "$2" = "build" ]; then\n` +
+      `  mkdir -p "$(dirname "${distMarker}")"\n` +
+      `  printf 'clean\\n' > "${distMarker}"\n` +
+      `fi\nexit ${buildExit}\n`,
+    { mode: 0o755 },
+  );
+  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` } as NodeJS.ProcessEnv;
+  return { dir, file, original, logFile, distMarker, env };
+}
+
+test('mutate: dist существовал — после восстановления вызван npm run build (маркер «clean» на диске)', (t) => {
+  const fx = projectFixture(t, { withDist: true });
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: fx.env },
+  );
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /пересборка dist/);
+  assert.match(r.stdout, /восстановлен из копии/);
+  assert.ok(existsSync(fx.logFile), 'npm вызывался');
+  assert.equal(read(fx.logFile).trim(), 'run build', 'ровно один вызов — пересборка');
+  assert.equal(read(fx.distMarker), 'clean\n', 'пересборка состоялась после восстановления');
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: dist не существовал — ни одного вызова npm (пересборка не нужна)', (t) => {
+  const fx = projectFixture(t, { withDist: false });
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: fx.env },
+  );
+  assert.equal(r.code, 0);
+  assert.doesNotMatch(r.stdout, /пересборка dist/);
+  assert.ok(!existsSync(fx.logFile), 'npm не вызывался: dist не было до мутации');
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: провал пересборки — предупреждение в stderr, код выхода --run проброшен', (t) => {
+  const fx = projectFixture(t, { withDist: true, buildExit: 1 });
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'false'],
+    { cwd: fx.dir, env: fx.env },
+  );
+  assert.equal(r.code, 1, 'код --run проброшен, а не подменён пересборкой');
+  assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
+  assert.match(r.stdout, /ожидание подтверждено/);
   assert.equal(read(fx.file), fx.original);
 });
 

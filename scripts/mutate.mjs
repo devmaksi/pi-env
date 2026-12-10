@@ -15,11 +15,20 @@
  * --expect pass: обратный случай — мутация безвредна, тест должен пройти.
  * Код выхода скрипта = код команды --run (проброс); 2 — ошибка самого скрипта
  * (аргументы, --old найден не ровно один раз, файл не читается).
+ *
+ * После восстановления src dist пересобирается (`npm run build` в корне проекта):
+ * если --run включает сборку (например `npm run build && python3 -m demo.ptycheck`),
+ * она компилирует МУТИРОВАННЫЙ src в dist, и без пересборки dist остаётся от мутации —
+ * следующий обычный PTY-прогон по устаревшему бинарю падает ЛОЖНО (дефект не виден
+ * в git и в js-тестах: они ходят по src через tsx). Пересборка условна: только если
+ * проект мутируемого файла (ближайший package.json со скриптом build вверх по дереву)
+ * имеет dist — существовавший до мутации; фикстуры во временных каталогах её не получают.
+ * Провал пересборки код выхода не меняет — предупреждение в stderr.
  */
-import { spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const USAGE = 'использование: node scripts/mutate.mjs --file <файл> --old "<блок>" --new "<мутация>" --run "<команда>" [--expect fail|pass]';
 
@@ -87,6 +96,36 @@ try {
   fail(`не читается файл ${file}`);
 }
 
+/** Ближайший вверх package.json со скриптом build — корень проекта мутации. */
+function findProjectRoot(startDir) {
+  let dir = startDir;
+  for (;;) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      if (pkg && pkg.scripts && typeof pkg.scripts.build === 'string') return dir;
+    } catch {
+      // нет файла или он не разбирается — поднимаемся выше
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// dist пересобирается, только если проект существует и dist был до мутации
+// (каталог, созданный самим --run на чистом дереве, не пересобираем — это не наш dist).
+const projectRoot = findProjectRoot(dirname(filePath));
+const hadDist = projectRoot !== null && existsSync(join(projectRoot, 'dist'));
+
+function rebuildDist() {
+  if (!hadDist) return;
+  console.log('mutate: пересборка dist из восстановленного src...');
+  const r = spawnSync('npm run build', { shell: true, stdio: 'inherit', cwd: projectRoot });
+  if (r.status !== 0) {
+    console.error(`mutate: ВНИМАНИЕ: пересборка dist не удалась (код ${r.status ?? r.signal}) — dist может содержать мутированную сборку`);
+  }
+}
+
 const hits = countOccurrences(content, oldText);
 if (hits !== 1) fail(`--old найден ${hits} раз(а), нужен ровно один — замена не применена, файл не тронут`);
 
@@ -138,6 +177,7 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     killRunGroup(signal);
     restore();
+    rebuildDist();
     console.error(`\nmutate: получен ${signal}, файл восстановлен из копии`);
     process.exit(130);
   });
@@ -156,5 +196,6 @@ try {
   process.exitCode = result.code ?? (result.signal ? 1 : 0);
 } finally {
   restore();
+  rebuildDist();
   console.log(`mutate: ${file} восстановлен из копии ${backup}`);
 }
