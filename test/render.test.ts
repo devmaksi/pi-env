@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert';
-import { render, frameCtx, scrollTop, catalogPickerLines, visibleWidth, truncateVisible, padRight, wideCount } from '../src/render.js';
+import { render, frameCtx, scrollTop, catalogPickerLines, visibleWidth, truncateVisible, padRight, wideCount, charWidth, truncateName } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
-import { initialState, freshExt, freshCreate, type AppState } from '../src/state.js';
+import { initialState, freshExt, freshCreate, freshMcpForm, type AppState } from '../src/state.js';
 import type { Catalog } from '../src/catalog.js';
 import { Environment } from '../src/environments.js';
 import { t } from '../src/i18n.js';
@@ -383,6 +383,32 @@ test('ширина: «неопределённые» символы считае
   assert.equal(visibleWidth('↑ a→'), 4); // символ = символ (резерв учитывает рамка)
 });
 
+test('ширина: широкие символы пользователя (EAW W/F) дают резерв, вне-BMP — нет', () => {
+  // CJK и fullwidth (BMP): модель считает клетку, терминал рисует две — нужен резерв
+  assert.equal(wideCount('环'), 1);
+  assert.equal(wideCount('ＡＢ'), 2);
+  assert.equal(wideCount('a环↑'), 2); // широкий пользовательский + глиф приложения
+  // символы вне BMP (эмодзи, CJK extension B): блоков UTF-16 уже две = клеткам терминала,
+  // резерв не нужен — модель считает их точно
+  assert.equal(wideCount('😀'), 0);
+  assert.equal(wideCount('\u{20000}'), 0);
+  // EAW A/N — не широкие: кириллица (A), стрелка (A), © (N), box-drawing (A)
+  assert.equal(wideCount('аб©─'), 0);
+});
+
+test('charWidth: клетка символа — CJK и эмодзи две, суррогат-половина одна', () => {
+  assert.equal(charWidth('a'), 1);
+  assert.equal(charWidth('↑'), 2);   // глиф приложения
+  assert.equal(charWidth('环'), 2);  // CJK (BMP)
+  assert.equal(charWidth('Ａ'), 2);  // fullwidth
+  assert.equal(charWidth('😀'), 2);  // символ целиком (пара)
+  // обход кадра зовёт charWidth по кодовым блокам: половина пары — не широкий символ,
+  // сумма двух половин даёт те же две клетки
+  assert.equal(charWidth('😀'[0]), 1);
+  assert.equal(charWidth('😀'[1]), 1);
+  assert.equal(charWidth('а'), 1);   // кириллица (EAW A)
+});
+
 test('padRight: padding по числу символов', () => {
   const padded = padRight('↑ a→', 8); // 4 символа + 4 пробела
   assert.equal(padded, '↑ a→    ');
@@ -393,6 +419,30 @@ test('truncateVisible: обрезка по видимым символам', () 
   assert.equal(truncateVisible('abc', 2), 'ab');
   assert.equal(truncateVisible('a', 5), 'a');
   assert.equal(truncateVisible('аб—', 2), 'аб');
+});
+
+test('truncateVisible: обрезка не режет суррогатную пару', () => {
+  // пара — одно целое: не влезает целиком — обрез берётся до неё, влезает — берётся целиком
+  assert.equal(truncateVisible('аб😀вг', 3), 'аб');
+  assert.equal(truncateVisible('аб😀вг', 4), 'аб😀');
+  assert.equal(truncateVisible('😀вг', 2), '😀');
+  // результат любого реза — корректная строка (ни одного одиночного суррогата)
+  for (let w = 0; w <= 8; w++) {
+    assert.ok(truncateVisible('аб😀вг😀де', w).isWellFormed(), `w=${w}`);
+    assert.ok(truncateVisible('a\u{20000}б', w).isWellFormed(), `w=${w}`);
+  }
+  // широкий символ (BMP) считается за одну клетку модели: резерв клеток — за рамкой
+  assert.equal(truncateVisible('环环环', 2), '环环');
+});
+
+test('truncateName: обрезка по кодтовым точкам — пара суррогатов не режется', () => {
+  assert.equal(truncateName('abcdef', 4), 'abc…');
+  assert.equal(truncateName('abcdef', 6), 'abcdef');
+  // эмодзи — один символ, но два блока UTF-16: старый slice(0, max-1) резал бы пару
+  assert.equal(truncateName('😀😀😀', 2), '😀…');
+  assert.equal(truncateName('😀😀😀', 3), '😀😀😀'); // ровно лимит — без многоточия
+  assert.ok(truncateName('a'.repeat(30) + '😀', 30).isWellFormed());
+  assert.equal(truncateName('a'.repeat(30) + '😀', 30), 'a'.repeat(29) + '…');
 });
 
 test('рамка: правая граница в колонке width и на 1-клеточном, и на 2-клеточном терминале', () => {
@@ -429,6 +479,42 @@ test('средняя граница: в колонке leftWidth+2 и на 1-к�
       const line = lines[2 + i];
       assert.equal(borderCols(line, () => 1, width)[1], mid, `1-клеточный w=${width} r=${i}: ${JSON.stringify(line)}`);
       assert.equal(borderCols(line, wide, width)[1], mid, `2-клеточный w=${width} r=${i}: ${JSON.stringify(line)}`);
+    }
+  }
+});
+
+// Кадр с широкими символами пользователя (карточка «Кадр не знает ширину пользовательских
+// символов»): поле принимает CJK и эмодзи (isPrintable), поэтому рамка обязана держаться
+// и на таком содержимом — резерв клетки + CUP-граница, как у глифов приложения.
+test('рамка: CJK и эмодзи в поле поиска каталога — обе модели клеток', () => {
+  const items = [{ name: 'pi-a', types: ['extension'], downloads: 100, description: 'Описание A', author: 'author-x' }];
+  for (const query of ['环', 'поиск-环😀', '环'.repeat(40)]) { // короткий, смешанный и длинный (обрезка колонки)
+    for (const width of [40, 62, 100]) {
+      const st = { ...initialState(), tab: 'extensions' as const, ext: freshExt({ catalogStatus: 'ready', catalog: items, query }) };
+      const lines = render({ state: st, envs, width, height: 14, ...base }).split('\n');
+      assert.equal(lines.length, 14, `query=${query.length} w=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный query=${query.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный query=${query.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
+        assert.ok(visibleWidth(line) <= width, `шире ${width}: ${JSON.stringify(line)}`);
+      }
+    }
+  }
+});
+
+test('рамка: CJK и эмодзи в поле args формы MCP — обе модели клеток', () => {
+  // args — поле без валидации символов (карточка называет его напрямую): курсор на строке args
+  for (const args of ['аргс环', 'аргс环😀--flag', '环😀'.repeat(20)]) {
+    for (const width of [40, 62, 100]) {
+      const form = { ...freshMcpForm(), args, cursor: 3, caret: 0 };
+      const st = { ...initialState(), tab: 'mcp' as const, mcp: { view: 'add' as const, form, removing: null } };
+      const lines = render({ state: st, envs, width, height: 16, ...base }).split('\n');
+      assert.equal(lines.length, 16, `args=${args.slice(0, 8)}… w=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный args=${args.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный args=${args.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
+        assert.ok(visibleWidth(line) <= width, `шире ${width}: ${JSON.stringify(line)}`);
+      }
     }
   }
 });

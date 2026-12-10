@@ -7,6 +7,8 @@ import type { McpLiveStatus, McpServer } from './mcp.js';
 import type { TrashEntry } from './trash.js';
 import { t, type StrKey } from './i18n.js';
 import { installedVersion } from './selfupdate.js';
+import { isEastAsianWideChar } from './width.js';
+import { charCount } from './text.js';
 
 export const ANSI = {
   bright: '\x1b[96m',
@@ -26,13 +28,21 @@ export function c(code: string, on: boolean): string {
 // терминалах это одна клетка. Для строк с такими символами перед правой
 // границей оставляем резерв n клеток, а саму границу дорисовываем по CUP —
 // рамка цела и на 1-клеточном, и на 2-клеточном терминале.
+// Пользовательские широкие символы (CJK, пиктограммы — Восточноазиатская
+// ширина W/F, src/width.ts) проходят тем же резервом через wideCount.
 const WIDE_CHARS = new Set(['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋', '⏳']);
 
-/** Число «неопределённых» символов в строке (ANSI-коды не учитываются). */
+/** Число «неопределённых» символов в строке (ANSI-коды не учитываются):
+ * глифы приложения плюс широкие символы пользователя (EAW W/F). Символы вне BMP
+ * в резерв не входят: у них число блоков UTF-16 (2) уже равно числу клеток,
+ * которые терминал рисует, — модель считает их точно и без резерва. */
 export function wideCount(s: string): number {
   const plain = s.replace(/\x1b\[[0-9;]*m/g, '');
   let n = 0;
-  for (const ch of plain) if (WIDE_CHARS.has(ch)) n++;
+  for (const ch of plain) {
+    if (WIDE_CHARS.has(ch)) n++;
+    else if (ch.length === 1 && isEastAsianWideChar(ch)) n++;
+  }
   return n;
 }
 
@@ -47,20 +57,26 @@ export function visibleWidth(s: string): number {
 }
 
 // Обрезка по видимым символам: точка разреза не делит ANSI-последовательность
+// и не делит суррогатную пару — символ, который не влез (в том числе широкий,
+// занимающий две клетки), в обрез не берётся. Шаг — кодовая точка: пара — одно
+// целое, даже если по клеткам она занимает две.
 export function truncateVisible(s: string, w: number): string {
   let visible = 0;
-  for (let i = 0; i < s.length; i++) {
+  let i = 0;
+  while (i < s.length) {
     if (s[i] === '\x1b') {
       const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(s.slice(i));
       if (m) {
-        i += m[0].length - 1;
+        i += m[0].length;
         continue;
       }
     }
-    visible++;
-    if (visible === w) return s.slice(0, i + 1);
+    const units = (s.codePointAt(i) as number) > 0xFFFF ? 2 : 1;
+    if (visible + units > w) break;
+    visible += units;
+    i += units;
   }
-  return s;
+  return s.slice(0, i);
 }
 
 export function padRight(s: string, w: number): string {
@@ -82,12 +98,15 @@ function center(s: string, w: number): string {
   return ' '.repeat(left) + s + ' '.repeat(w - v - left);
 }
 
-/** Клетки символа: «неопределённые» символы считаем за две (консервативно).
+/** Клетки символа: «неопределённые» глифы приложения и широкие символы
+ * пользователя (EAW W/F — CJK, пиктограммы) считаем за две (консервативно).
  * Экспортируется: модель клеток нужна замеру кадра (`bench/paint-bench.ts`) для инварианта
  * «правая граница на колонке width» в 1- и 2-клеточном терминале — список широких символов
- * (`WIDE_CHARS`) обязан жить в одном месте — копия разойдётся с ним. */
+ * (`WIDE_CHARS`) и таблица ширины (`src/width.ts`) обязаны жить в одном месте — копия разойдётся с ним.
+ * Вызывается по кодовым блокам (обход кадра) и по 코드овым точкам (перенос): хвостовой
+ * суррогат одиночкой — не широкий символ, поэтому сумма пары даёт те же две клетки. */
 export function charWidth(ch: string): number {
-  return WIDE_CHARS.has(ch) ? 2 : 1;
+  return WIDE_CHARS.has(ch) || isEastAsianWideChar(ch) ? 2 : 1;
 }
 
 function wordWidth(word: string): number {
@@ -333,9 +352,9 @@ function renderFooter(a: RenderArgs, inner: number, row1: number, row2: number):
   return [line(legend1, f1, row1), line(f2text, f2, row2)];
 }
 
-/** Имя с многоточием при превышении длины. */
+/** Имя с многоточием при превышении длины (обрез по кодowym точкам: пара суррогатов не режется). */
 export function truncateName(name: string, max: number): string {
-  return name.length > max ? name.slice(0, max - 1) + '…' : name;
+  return charCount(name) > max ? [...name].slice(0, max - 1).join('') + '…' : name;
 }
 
 /** Строка списка: «> » у курсорной, «  » у остальных; курсорная строка инвертируется. */
