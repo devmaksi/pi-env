@@ -7,6 +7,11 @@
  * дерево pi-env общее для параллельных сессий карточек, и `git checkout --`
  * стёр бы чужие незакоммиченные правки (урок памяти d7be1e8a/30779e2b).
  *
+ * Перед восстановлением хеш файла сверяется с тем, что записала мутация (sha256): за время
+ * --run параллельная сессия могла править тот же файл, и вслепую восстановиться нельзя —
+ * файл остаётся как есть, предупреждение с путём копии уходит в stderr, копия сохраняется
+ * на диске (код выхода — вердикт --run, как прежде; см. restore()).
+ *
  * Вызов:
  *   npm run mutate -- --file src/store.ts --old "<точный блок>" \
  *     --new "<блок-мутация>" --run "npm test -- test/store.test.ts"
@@ -45,6 +50,7 @@
  * сиротская допись dist, неполный dist без предупреждения, неправда про --run).
  */
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -381,17 +387,54 @@ const backup = join(backupDir, 'file.orig');
 copyFileSync(filePath, backup);
 
 let child;
-let restoreDone = false;
+/** sha256 (hex) того, что записала мутация: restore() сверяет с ним файл перед перезаписью; null — мутация ещё не применена. */
+/** @type {string | null} */
+let mutatedHash = null;
+/** Результат вызова restore() (кэш: handler и finally вызывают его по разу, оба получают одно и то же). */
+/** @type {'restored' | 'conflict' | null} */
+let restoreResult = null;
 /** Сигнал во время прогона: { signal } — выход отложен до конца пересборки. */
 let interrupted = null;
 let forceExit = null;
 /** --run в полёте (см. runCommand): признак «группа ребёнка ещё есть и её что-то ждёт». */
 let runPending = false;
+/**
+ * Восстановить файл из копии. 'restored' — восстановлен; 'conflict' — файл изменился во
+ * время прогона, НЕ тронут, копия сохранена на диске (путь — в предупреждении).
+ *
+ * Перед перезаписью хеш текущего файла сверяется с хешем того, что записала мутация:
+ * дерево pi-env общее для параллельных сессий (потому здесь НИКОГДА git checkout --), и
+ * прогон по одному файлу не имеет права молча затирать чужую правку этого же файла,
+ * сделанную за время --run — восстановилась бы копия на момент старта (наблюдалось вживую:
+ * во время ревью 70529f6 параллельная сессия правила этот же scripts/mutate.mjs).
+ * Расхождение (или файл не читается: удалён/недоступен — доказать, что файл наш, нельзя)
+ * — вслепую восстановиться нельзя: файл оставлен как есть (в нём может остаться мутация),
+ * предупреждение с путём копии — в stderr, копия НЕ удаляется. Код выхода не меняется
+ * (вердикт --run), предупреждение — не молчание.
+ */
 function restore() {
-  if (restoreDone) return;
-  restoreDone = true;
+  if (restoreResult !== null) return restoreResult;
+  if (mutatedHash === null) {
+    // Мутация ещё не применена (сигнал до записи): файл — оригинал, восстанавливать нечего.
+    rmSync(backupDir, { recursive: true, force: true });
+    restoreResult = 'restored';
+    return restoreResult;
+  }
+  let current = null;
+  try {
+    current = readFileSync(filePath);
+  } catch {
+    current = null;
+  }
+  if (current === null || createHash('sha256').update(current).digest('hex') !== mutatedHash) {
+    console.error(`mutate: ВНИМАНИЕ: файл ${file} не совпадает с записанной мутацией (изменён или пропал во время прогона) — вслепую восстановиться нельзя; копия оригинала сохранена: ${backup}`);
+    restoreResult = 'conflict';
+    return restoreResult;
+  }
   copyFileSync(backup, filePath);
   rmSync(backupDir, { recursive: true, force: true });
+  restoreResult = 'restored';
+  return restoreResult;
 }
 
 /**
@@ -435,8 +478,13 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
     if (interrupted !== null) return;
     interrupted = { signal };
     killRunGroup(signal);
-    restore();
-    console.error(`\nmutate: получен ${signal}, файл восстановлен из копии`);
+    const restored = restore();
+    console.error(
+      `\nmutate: получен ${signal}` +
+      (restored === 'restored'
+        ? ', файл восстановлен из копии'
+        : ' — файл не восстановлен, см. предупреждение выше'),
+    );
     // Страховка от --run, который не снят SIGTERM'ом: без неё ожидание его выхода
     // висело бы вечность. Ведётся ТОЛЬКО пока --run в полёте: сигнал, пришедший во время
     // ПЕРЕСБОРКИ, не имеет права её оборвать — finally снимает таймер до await
@@ -457,7 +505,11 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
 let exitCode;
 try {
   // Replacement-функция: `$` в --new не интерпретируется как паттерн замены.
-  writeFileSync(filePath, content.replace(oldText, () => newText), 'utf8');
+  const mutated = content.replace(oldText, () => newText);
+  // Хеш того, что записали: restore() сверяет с ним файл перед перезаписью (общее дерево —
+  // чужую правку за время --run молча затирать нельзя).
+  mutatedHash = createHash('sha256').update(mutated, 'utf8').digest('hex');
+  writeFileSync(filePath, mutated, 'utf8');
   console.log(`mutate: мутация применена к ${file} (замена на ${newText.length} симв.)`);
   const result = await runCommand(run);
   if (interrupted === null) {
@@ -473,9 +525,11 @@ try {
     clearTimeout(forceExit);
     forceExit = null;
   }
-  restore();
+  const restored = restore();
   await rebuildDist();
-  console.log(`mutate: ${file} восстановлен из копии ${backup}`);
+  if (restored === 'restored') {
+    console.log(`mutate: ${file} восстановлен из копии ${backup}`);
+  }
 }
 // Сигнал важнее кода теста: и во время прогона, и во время пересборки выход — 130.
 process.exitCode = interrupted !== null ? 130 : (exitCode ?? 0);

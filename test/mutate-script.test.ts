@@ -36,6 +36,15 @@
  * окно пустого pid-файла — гонка), и мутации «зомби считается живым» и «fileHasContent
  * всегда true» на инлайн-коде выживали.
  *
+ * Одновременная правка файла во время --run (общее дерево): restore() сверяет хеш файла
+ * с хешем записанной мутации — при расхождении файл НЕ перезаписывается, предупреждение
+ * с путём копии уходит в stderr, копия остаётся на диске; покрыт обычный путь (подставная
+ * сессия правит файл в --run), сигнальный путь (правда не «восстановлен») и удаление файла
+ * (доказать, что файл наш, нельзя — вслепую не восстанавливаем). Контроль обратного
+ * направления (хеш совпал — восстановление прежнее) держат все существующие тесты
+ * «восстановлен байт в байт»: мутация «всегда конфликт» роняет их, мутация «без проверки»
+ * — новые.
+ *
  * Граница ветки child.on('error') в runCommand: при shell:true она практически недостижима на POSIX —
  * несуществующая команда даёт exit 127 от самого shell (проверено экспериментом), а NUL-байт
  * в команде spawn отбраковывает синхронно (ERR_INVALID_ARG_VALUE), даже до события 'error'.
@@ -218,6 +227,94 @@ test('mutate: --expect pass, но --run упал — «ожидание НЕ п�
   assert.match(r.stdout, /убита/);
   assert.match(r.stdout, /ожидание НЕ подтверждено/);
   assert.equal(read(fx.file), fx.original);
+});
+
+// --- Одновременная правка файла во время --run: хеш-сверка перед восстановлением ----------
+// Дерево pi-env общее для параллельных сессий: прогон по одному файлу не имеет права молча
+// затирать чужую правку этого же файла, сделанную за время --run (восстановилась бы копия
+// на момент старта — вживую наблюдалось во время ревью 70529f6). restore() сверяет хеш
+// файла на диске с хешем того, что записала мутация: при расхождении файл не перезаписывается,
+// предупреждение с путём копии — в stderr, копия не удаляется. Код выхода — вердикт --run.
+
+/** Путь копии из предупреждения restore (каталог случайный — из stderr он только знаю). */
+function backupPathFrom(stderr: string): string {
+  const m = stderr.match(/копия оригинала сохранена: (\S+)/);
+  assert.ok(m, `в предупреждении нет пути копии: ${stderr}`);
+  return m[1];
+}
+
+test('mutate: одновременная правка файла во время --run — файл не перезаписан, предупреждение с путём копии, чужая правка выжила', (t) => {
+  const fx = fixture(t);
+  const external = 'внешняя правка параллельной сессии';
+  const r = runMutate([
+    '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+    // Подставная сессия: пишет в тот же файл во время прогона (--run завершается ДО восстановления).
+    '--run', `${process.execPath} -e "require('fs').writeFileSync('${fx.file}', '${external}')"`,
+  ]);
+  assert.equal(r.code, 0, 'код --run проброшен');
+  assert.match(r.stdout, /выжила/, 'вердикт мутации не потерян');
+  assert.match(r.stderr, /не совпадает с записанной мутацией/);
+  const backup = backupPathFrom(r.stderr);
+  t.after(() => rmSync(backup, { force: true }));
+  assert.ok(existsSync(backup), 'копия сохранена на диске — человек разберётся вручную');
+  assert.equal(read(fx.file), external, 'чужая правка выжила: молчаливой перезаписи не было');
+  assert.doesNotMatch(r.stdout, /восстановлен из копии/, 'восстановления не было — неправды в логе нет');
+});
+
+test('mutate: файл удалён во время --run — вслепую не восстановлен, копия сохранена', (t) => {
+  const fx = fixture(t);
+  const r = runMutate([
+    '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+    '--run', `rm -f '${fx.file}'`,
+  ]);
+  assert.equal(r.code, 0);
+  assert.match(r.stderr, /не совпадает с записанной мутацией/);
+  assert.equal(existsSync(fx.file), false, 'удалённый файл не пересоздан: удаление тоже не наше решение');
+  const backup = backupPathFrom(r.stderr);
+  t.after(() => rmSync(backup, { force: true }));
+  assert.ok(existsSync(backup));
+  assert.doesNotMatch(r.stdout, /восстановлен из копии/);
+});
+
+test('mutate: сигнал во время --run при одновременной правке — неправды про восстановление нет, чужая правка выжила, код 130', async (t) => {
+  // Сигнальный handler вызывает тот же restore(): при расхождении хешей он не имеет
+  // права утверждать «файл восстановлен из копии».
+  const fx = fixture(t);
+  const child: ChildProcess = spawn(
+    process.execPath,
+    [
+      scriptPath,
+      '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+      '--run', `exec ${process.execPath} -e "setTimeout(() => {}, 5000)"`,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.on('data', (d) => { stdout += d; });
+  child.stderr!.on('data', (d) => { stderr += d; });
+  const exited = new Promise<{ code: number | null }>((res) => {
+    child.on('exit', (code) => res({ code }));
+  });
+  await waitFor(() => stdout.includes('мутация применена'), 5000, 'mutate запустил --run');
+  // Подставная сессия правит тот же файл во время прогона — до сигнала.
+  const external = 'внешняя правка во время прогона';
+  writeFileSync(fx.file, external, 'utf8');
+  child.kill('SIGTERM');
+  const { code } = await exited;
+  assert.equal(code, 130, 'сигнал важнее кода теста');
+  assert.match(stderr, /получен SIGTERM/);
+  assert.match(stderr, /не совпадает с записанной мутацией/);
+  assert.match(stderr, /файл не восстановлен/);
+  assert.doesNotMatch(stderr, /файл восстановлен из копии/, 'handler не утверждает восстановление');
+  assert.doesNotMatch(stdout, /восстановлен из копии/, 'finally не логирует восстановление');
+  assert.equal(read(fx.file), external, 'чужая правка выжила и на сигнальном пути');
+  const backup = backupPathFrom(stderr);
+  t.after(() => rmSync(backup, { force: true }));
+  assert.ok(existsSync(backup), 'копия сохранена на диске');
 });
 
 // --- Сигнал во время долгого --run: restore вне finally, код 130, ребёнок снят ----------
