@@ -1324,7 +1324,7 @@ test('storeRegistryDanglingLink/storeRegistryBrokenInfo: петля ссылок
   assert.equal(info.installRepairs, false);
 });
 
-test('repairStoreRegistry: петля ссылок — ссылка снята, обычный файл с объявлениями из sources', () => {
+test('repairStoreRegistry: петля ссылок — ссылка снята вместе с хвостом, обычный файл с объявлениями из sources', () => {
   const store = tmpDir();
   symlinkSync('loop-b', storeSettingsFile(store), 'file');
   symlinkSync('settings.json', join(store, 'loop-b'), 'file');
@@ -1333,6 +1333,22 @@ test('repairStoreRegistry: петля ссылок — ссылка снята, 
   assert.equal(lstatSync(storeSettingsFile(store)).isSymbolicLink(), false, 'петля снята');
   const value = JSON.parse(readFileSync(storeSettingsFile(store), 'utf8')) as { packages?: string[] };
   assert.deepEqual(value.packages, ['npm:pi-zentui']);
+  // хвост двухузловой петли не остаётся в каталоге хранилища: без снятия хвоста loop-b
+  // висел бы симлинком на уже восстановленный обычный файл (безвредный мусор)
+  assert.equal(existsSync(join(store, 'loop-b')), false, 'хвост петли снят вместе с реестром');
+});
+
+test('repairStoreRegistry: самоссылка a→a — файл восстановлен, лишний раз ничего не снято', () => {
+  const store = tmpDir();
+  writeFileSync(join(store, 'keep.json'), JSON.stringify({ packages: [] }));
+  symlinkSync('settings.json', storeSettingsFile(store), 'file');
+  const r = repairStoreRegistry(store, ['npm:pi-zentui'], 'ru');
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
+  assert.equal(lstatSync(storeSettingsFile(store)).isSymbolicLink(), false, 'петля снята');
+  const value = JSON.parse(readFileSync(storeSettingsFile(store), 'utf8')) as { packages?: string[] };
+  assert.deepEqual(value.packages, ['npm:pi-zentui']);
+  // у a→a хвоста нет: цель петли — сам реестр, снимать нечего
+  assert.ok(existsSync(join(store, 'keep.json')), 'чужие файлы каталога хранилища не тронуты');
 });
 
 // Отказ в доступе — не доказательство отсутствия: файл без прав, симлинк на нечитаемую цель

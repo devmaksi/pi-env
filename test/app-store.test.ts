@@ -208,6 +208,9 @@ test('сквозной: «R» чинит петлю ссылок реестра 
   // объявление связанного e0 донесено в восстановленный реестр
   assert.deepEqual(value.packages, ['npm:e2e-loop-pkg'], frames.slice(-1500));
   assert.ok(painted.some((f) => f.includes(t('ru', 'status.registry-restored'))), frames.slice(-2500));
+  // хвост двухузловой петли снят вместе с реестром: без этого loop-b висел бы
+  // симлинком на восстановленный обычный файл
+  assert.equal(existsSync(join(store, 'loop-b')), false, 'хвост петли не остаётся в хранилище');
 });
 
 // `R` на здоровом реестре молчит: файл не тронут и рапорта «восстановлен» нет —

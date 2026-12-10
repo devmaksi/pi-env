@@ -871,23 +871,68 @@ export function storeRegistryDanglingLink(storeDir: string): boolean {
 }
 
 /**
+ * Хвост двухузловой петли ссылок на пути `file`: `<каталог>/file` → `b` и `b` → `<каталог>/file`,
+ * где `b` — второй симлинк-узел ТОГО ЖЕ каталога. Возвращает путь `b` либо `null`, когда хвоста
+ * нет: петля a→a (цель — сам файл, снимать нечего), висячая ссылка (цель — не симлинк в этом
+ * каталоге), длинная петля или цель вне каталога (доказанно узел петли только возврат на сам
+ * файл — остальное вне рамок этой правки), либо что-то не читается (страхуемся: хвост не снимаем).
+ * Читается ДО unlink-а самого файла: после него «возврат на файл» уже не докажешь.
+ */
+function loopTailInDir(file: string): string | null {
+  const dir = dirname(file);
+  let target: string;
+  try {
+    target = readlinkSync(file);
+  } catch {
+    return null;
+  }
+  const tail = resolve(dir, target);
+  if (tail === file || dirname(tail) !== dir) return null;
+  try {
+    if (!lstatSync(tail).isSymbolicLink()) return null;
+    return resolve(dirname(tail), readlinkSync(tail)) === file ? tail : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Починка реестра (клавиша `R`): снять висячую ссылку, создать обычный `<store>/settings.json`
  * и донести в него объявления из `sources` через `mergeStoreRegistry` — тот же путь, что при
  * первом включении хранилища. Чинится ТОЛЬКО висячая ссылка (`storeRegistryDanglingLink`);
  * остальное — no-op: файл не тронут и рапорта «восстановлен» нет (права и каталог на пути
  * пересозданием симлинка не чинятся, а симлинк на существующую цель и так работает).
  *
+ * Двухузловая петля (a→b→a) снимается ВМЕСТЕ с хвостом: unlink убирает только сам реестр, а
+ * `loop-b` остаётся в каталоге хранилища симлинком на уже восстановленный обычный файл —
+ * безвредный мусор. Хвост доказуемо узел петли (его цель — сам реестр, `loopTailInDir`),
+ * симлинк содержимого не имеет, поэтому снятие ничего не теряет; провал его unlink-а не отменяет
+ * починку и не рапортует ошибкой (реестр уже восстановлен). Длинные петли и хвосты вне каталога
+ * хранилища — вне этой правки: доказанно узел петли только возврат на сам файл.
+ *
  * Снимок перед разрушительной правкой следует конвенции хранилища (как `enableStoreRoots`)
- * и хранит манифест пакета; сама ссылка содержимого не имеет — цель доказано отсутствует,
- * а `mergeStoreRegistry` пишет новый файл, так что потерять старое содержимое нечем.
+ * и хранит манифест пакета; сама ссылка содержимого не имеет — цель доказано отсутствует
+ * (для петли — цепочка доказано не замыкается), а `mergeStoreRegistry` пишет новый файл,
+ * так что потерять старое содержимое нечем.
  */
 export function repairStoreRegistry(storeDir: string, sources: readonly string[], lang: string, now = Date.now()): StoreResult {
   if (!storeRegistryDanglingLink(storeDir)) return { ok: true };
   snapshotStoreManifest(storeDir, now);
+  const file = storeSettingsFile(storeDir);
+  // Хвост петли читаем ДО снятия реестра: после unlink-а «возврат на реестр» уже не доказать
+  const tail = loopTailInDir(file);
   try {
-    unlinkSync(storeSettingsFile(storeDir));
+    unlinkSync(file);
   } catch {
     return { ok: false, error: t(lang, 'err.store-registry-unlink') };
+  }
+  if (tail !== null) {
+    try {
+      unlinkSync(tail);
+    } catch {
+      // Хвост — безвредный мусор (симлинк на восстановленный реестр): провал его снятия
+      // починку реестра не отменяет и ошибкой не рапортует
+    }
   }
   return mergeStoreRegistry(storeDir, sources, lang);
 }
