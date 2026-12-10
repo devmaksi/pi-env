@@ -24,6 +24,13 @@
   привязка живёт в `listViewReducer` (`src/state-form.ts`), а не в `reducerMain` и не
   в машине суб-экрана, и мутация этой ветки фазами «пагинация»/«pgsub» не ловится —
   позитивная сторона, `form_page_checks` (фаза `pgform`, свой корень и каталог агента);
+* CJK в текстовом поле на собранном бинаре (карточка «PTY-фаза: закрепить CJK в полях
+  на собранном бинаре»): 环×17 + 😀 (символ вне BMP) набираются в поле имени копии —
+  путь parseKeys → isPrintable → поле → кадр на настоящем PTY; имя не влезает в левую
+  колонку, и обрезка (`truncateVisible` по графемным кластерам) режет его на 48 клетках —
+  эмодзи и каретка не влезают; границы кадра стоят на своих колонках в обеих моделях
+  клеток (резерв CUP для широких символьных последовательностей) — `cjk_checks`
+  (фаза `cjk`);
 * текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
   строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
@@ -123,6 +130,7 @@ import signal
 import stat
 import sys
 import time
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -334,6 +342,26 @@ M_LEFT_MID = f"{COPY_BASE}ab{CARET}c"   # ← поставил каретку м
 # набранный затем «z» даёт этот непрерывный участок. Мутации дают другие строки: привязка
 # Delete снята — «…copyabcz» («z» встаёт за «c» конца «…abc»), Delete==Backspace — «…copyacz».
 M_DELETE_Z = f"{COPY_BASE}abz"
+
+# Фаза «cjk» (карточка «PTY-фаза: закрепить CJK в полях на собранном бинаре»): в поле
+# имени копии печатаются CJK (环, U+73AF, East Asian Width W — две клетки в 2-клеточной
+# модели) и символ вне BMP (😀, U+1F600 — в JS пара суррогатов). Имя доводится до границы
+# обрезки кадра: строка имени «> Имя: » + «e0-copy» + 环×17 + 😀 + каретка `▌`, левая
+# колонка = (100-2)//2 = 49 клеток; префикс 14 клеток + 34 клетки 环×17 = 48 = leftWidth-1 —
+# ни эмодзи (2 клетки), ни каретка (широкий глиф) не влезают, и обрезка по графемным
+# кластерам (`truncateVisible`) режет строку на 48 клетках: маркер — видимое начало
+# непрерывного участка. Мутация «вернуть обрезку по кодовым блокам» (старый
+# `truncateVisible` до карточки b34f827, счёт в единицах UTF-16: 14+17+2+1 = 34 < 49)
+# строку НЕ режет — за непрерывным участком становятся видимы эмодзи/каретка, и это
+# отрицательные маркеры. Мутация «EAW-ветка wideCount → WIDE_CHARS-only» теряет CUP-резерв
+# на строке, где широкие только пользовательские символы (каранет отрезан) — граница
+# «│» печатается без CUP и уходит со своей колонки (`stray_border_columns`).
+CJK_CHAR = '环'
+CJK_N = 17
+CJK_EMOJI = '\U0001F600'  # символ вне BMP: в JS UTF-16 это пара суррогатов
+M_CJK_TRUNCATED = f"{COPY_BASE}{CJK_CHAR * CJK_N}"       # видимый после обрезки непрерывный участок
+M_CJK_OVERFLOW_EMOJI = f"{CJK_CHAR * CJK_N}{CJK_EMOJI}"  # эмодзи за участком: строка НЕ обрезана
+M_CJK_OVERFLOW_CARET = f"{CJK_CHAR * CJK_N}{CARET}"      # каретка за участком: обрезка не отрезала её
 
 # Фаза «пагинация»: свой песочный корень (`page/`) со списком «Окружения» длиннее
 # кадра: основной + p01..p27 + сепаратор + «Создать» + «Корзина» = 31 строка против 28 строк
@@ -1538,6 +1566,38 @@ def steps_pgform() -> list[Step]:
     ]
 
 
+def steps_cjk() -> list[Step]:
+    """Фаза «cjk»: CJK и символ вне BMP в поле имени копии на настоящем PTY.
+
+    ↓+C → суб-экран «Клонирование» (имя по умолчанию `e0-copy`) → 环×17+😀: печатный
+    не-ASCII обязан дойти до поля (`parseKeys` → `isPrintable`) и попасть в кадр;
+    имя не влезает в левую колонку — обрезка режет его на 48 клетках (эмодзи и каретка
+    не влезают), Enter объясняет отказ (`err.name-invalid`) и копию не создаёт.
+    Гейт шага читается ДО его клавиш: набор уходит из кадра суб-экрана с дефолтным
+    именем, маркерный шаг — из кадра с обрезанным участком; первый Esc закрывает
+    суб-экран (гейт — кадр с отказом валидации), второй выходит из pi-env (гейт —
+    список, перерисованный после закрытия); EXIT_MARK печатается оболочкой уже после
+    выхода и его ждёт финальный шаг.
+    """
+
+    clamp = (UP,) * UP_CLAMP
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        # Навигация без гейта: между ожиданием первого кадра и клавишами нового вывода
+        # нет (приложение молчит), а маркер шага читается из вывода ПРЕДЫДУЩИХ шагов.
+        Step(keys=clamp + (DOWN, "C"), wait_for=None, per_key=0.08, after=0.6),
+        Step(keys=(CJK_CHAR,) * CJK_N + (CJK_EMOJI,), wait_for=M_CLONE, per_key=0.08, after=0.5),
+        Step(keys=(), wait_for=M_CJK_TRUNCATED, per_key=0.0, after=0.4),
+        # Enter без маркера: отказ валидации рисуется в кадре, его ждёт следующий шаг.
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.6),
+        # Esc закрывает суб-экран (гейт — кадр с отказом), список перерисовывается;
+        # второй Esc выходит из pi-env (гейт — перерисованный список).
+        Step(keys=(ESC,), wait_for=M_NAME_INVALID, per_key=0.0, after=0.6),
+        Step(keys=(ESC,), wait_for=M_LIST, per_key=0.0, after=0.8),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.4),
+    ]
+
+
 # ---------------------------------------------------------------- проверки
 
 def expect(checks: list[tuple[bool, str]], ok: bool, label: str) -> None:
@@ -1617,6 +1677,119 @@ def caret_checks(checks: list[tuple[bool, str]], text: str) -> None:
     expect(checks, M_DELETE_Z in text,
            "Delete стирает символ после каретки: после «abc»+←+Delete имя продолжается «z» "
            "(не «copyabcz» — привязка снята, и не «copyacz» — это Backspace)")
+
+
+# Глифы приложения из `WIDE_CHARS` (`src/render.ts`): в 2-клеточной модели приложения
+# они рисуются в две клетки. Список дублируется здесь намеренно (прогон не читает TS):
+# согласие со значением `WIDE_CHARS` держит `test_app_glyphs_match_render_wide_chars`.
+APP_GLYPHS = frozenset('↑↓←→—…✓⚠▌＋⏳')
+
+# Токены потока кадра: CUP с параметрами, CUP в начало, OSC, прочие CSI/ESC-последовательности,
+# переводы строки и одиночные символы. Все управляющие последовательности трекер пропускает
+# без движения колонки (кроме CUP/\r/\n — они позицию задают).
+STREAM_TOKEN_RE = re.compile(
+    r'\x1b\[(\d+);(\d+)[Hf]'                        # CUP: строка;колонка
+    r'|\x1b\[H'                                     # CUP в начало
+    r'|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?'         # OSC (копирование OSC 52 и т.п.)
+    r'|\x1b\[[0-9;?]*[ -/]*[@-~]'                   # прочие CSI (SGR, erase, режимы)
+    r'|\x1b[@-Z\\-_]'                              # прочие ESC-последовательности
+    r'|[\r\n]'
+    r'|.',
+    re.S)
+
+
+def cell_width(ch: str, two_cell_model: bool) -> int:
+    """Ширина символа в клетках модели кадра.
+
+    `two_cell_model=False` — терминал рисует всё в одну клетку (1-клеточная фикция);
+    иначе — модель приложения (`src/width.ts`): глифы приложения и EAW W/F — две
+    клетки, комбинированные знаки (Mn/Me/Cf) — ноль, остальное — одна (узкие символы
+    вне BMP — ровно одна клетка, счёт точен и без резерва).
+    """
+
+    if not two_cell_model:
+        return 1
+    if ch in APP_GLYPHS:
+        return 2
+    if unicodedata.category(ch) in ('Mn', 'Me', 'Cf'):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
+
+
+def stray_border_columns(text: str, cols: int, two_cell_model: bool) -> list[tuple[int, int]]:
+    """Позиции (строка, колонка), где граница `│` нарисована не на своей колонке.
+
+    Обход потока трекером: CUP (`\x1b[r;cH/f`, `\x1b[H`) ставит позицию, `\r` — начало
+    строки, `\n` — перевод строки, прочие последовательности — мимо, печатный символ
+    двигает колонку на свою ширину в модели клеток (`cell_width`). Ожидаемые колонки
+    границ двухколоночной раскладки: 1, leftWidth+2 и cols (leftWidth = (cols-2)//2).
+    Строка кадра при широких символах дорисовывает границы CUP-ом (`cupBorder` в
+    `src/render.ts`), поэтому блуждающая `│` — признак того, что резерв потерялся
+    (мутация «EAW-ветка wideCount → WIDE_CHARS-only» печатает границу inline после
+    пользовательских широких символов). Чистая функция.
+    """
+
+    expected = {1, (cols - 2) // 2 + 2, cols}
+    row = col = 1
+    strays: list[tuple[int, int]] = []
+    for match in STREAM_TOKEN_RE.finditer(text):
+        token = match.group(0)
+        if match.group(1) is not None:
+            row, col = int(match.group(1)), int(match.group(2))
+        elif token == '\x1b[H':
+            row, col = 1, 1
+        elif token == '\r':
+            col = 1
+        elif token == '\n':
+            row += 1
+            col = 1
+        elif token and not token.startswith('\x1b'):
+            for ch in token:
+                if ch == '│' and col not in expected:
+                    strays.append((row, col))
+                col += cell_width(ch, two_cell_model)
+    return strays
+
+
+def cjk_checks(checks: list[tuple[bool, str]], text: str, fx: dict[str, Path], cols: int) -> None:
+    """CJK в поле имени копии (фаза «cjk»): парные проверки кадра и диска.
+
+    Позитив: 环×17 дошли до поля имени и кадр показывает обрезанный непрерывный участок
+    (эмодзи и каретка не влезают перед границей колонки — `truncateVisible` режет по
+    графемным кластерам). Негативы: мутация «вернуть обрезку по кодовым блокам» (счёт
+    единиц UTF-16 как клеток) строку НЕ режет — эмодзи/каретка за непрерывным участком
+    стали бы видимыми; одинокий суррогат в потоке (U+FFFD) — обрезка разрезала бы пару;
+    «EAW-ветка wideCount → WIDE_CHARS-only» теряет CUP-резерв — границы уходят со своих
+    колонок в обеих моделях клеток. Диск: Enter с невалидным именем копию не создаёт.
+    """
+
+    expect(checks, M_CJK_TRUNCATED in text,
+           "环×17 (EAW W, две клетки) дошли до поля имени копии: кадр показывает "
+           "обрезанный непрерывный участок")
+    expect(checks, M_CJK_OVERFLOW_EMOJI not in text,
+           "обрезка не оставила строку целой: эмодзи (символ вне BMP) не виден за "
+           "непрерывным участком 环×17"
+           + ("" if M_CJK_OVERFLOW_EMOJI not in text
+              else f": в потоке виден «{M_CJK_OVERFLOW_EMOJI}» — обрезка по кодовым блокам"))
+    expect(checks, M_CJK_OVERFLOW_CARET not in text,
+           "обрезка отрезала каретку `▌` (она не влезает перед границей колонки): за "
+           "участком 环×17 каретки нет"
+           + ("" if M_CJK_OVERFLOW_CARET not in text
+              else f": в потоке виден «{M_CJK_OVERFLOW_CARET}» — обрезка не отрезала каретку"))
+    expect(checks, '\ufffd' not in text,
+           "в потоке нет одинокого суррогата (U+FFFD): обрезка не режет пару суррогатов")
+    left_width = (cols - 2) // 2
+    for model in (False, True):
+        strays = stray_border_columns(text, cols, model)
+        model_name = "2-клеточная модель" if model else "1-клеточная модель"
+        expect(checks, not strays,
+               f"границы кадра стоят на своих колонках ({model_name}): `│` только на "
+               f"1/{left_width + 2}/{cols} (резерв CUP для широких символьных последовательностей)"
+               + ("" if not strays else f": блуждающие на {strays[:5]}"))
+    copies = sorted(p.name for p in fx["root"].iterdir() if p.name.startswith(COPY_BASE))
+    expect(checks, not copies,
+           "Enter с невалидным именем (环 и 😀 — не латиница) не создал копию окружения"
+           + ("" if not copies else f": на диске {copies}"))
 
 
 def page_checks(checks: list[tuple[bool, str]], text: str) -> None:
@@ -2718,6 +2891,7 @@ PHASES = (
     ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
     ("pgsub", "pageJump суб-экрана", (M_T01,)),
     ("pgform", "pageJump пикера формы", (M_FT01,)),
+    ("cjk", "CJK в поле имени копии", (M_CLONE, M_CJK_TRUNCATED, M_NAME_INVALID)),
     (HANGUP_DIR, "закрытие терминала (SIGHUP)", (HANGUP_MARKER,)),
     (SIGINT_DIR, "Ctrl+C (SIGINT)", (SIGINT_MARKER,)),
 )
@@ -2829,6 +3003,8 @@ def steps_of(name: str, fx: dict[str, Path] | None = None) -> list[Step]:
         return steps_pgsub()
     if name == "pgform":
         return steps_pgform()
+    if name == "cjk":
+        return steps_cjk()
     if name == "store-unreadable":
         return steps_store_unreadable()
     if name == "store-unreadable-ext":
@@ -3050,6 +3226,10 @@ def main(argv: Sequence[str]) -> int:
             sub_page_checks(checks, text)
         elif name == "pgform":
             form_page_checks(checks, text)
+        elif name == "cjk":
+            # Хук фазы: кадр (обрезанный участок, отрицательные переполнения, границы
+            # в обеих моделях клеток) и диск (Enter с невалидным именем не создал копию).
+            cjk_checks(checks, text, fx, cols)
         elif name == "store-unreadable":
             store_unreadable_checks(checks, text, fx)
         elif name == "store-unreadable-ext":

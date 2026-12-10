@@ -45,15 +45,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
 from demo.ptycast import ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB, HangupRun
-from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_END, CSI_HOME,
+from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJK_N,
+                           CSI_DELETE, CSI_DELETE_TAIL, CSI_END, CSI_HOME,
                            CSI_LEFT, CSI_PAGE_DOWN, CSI_PAGE_UP, CSI_SHIFT_RIGHT, GAP_NEW,
                            GAP_OLD, HANGUP_FIXTURE_TEXT, HANGUP_MARKER, HangupPhaseRun,
                            SIGINT_FIXTURE_TEXT, SIGINT_MARKER,
-                           M_ABOUT, M_CLONE, M_CLONE_NAME, M_CONFLICT_BUSY,
+                           M_ABOUT, M_CLONE, M_CLONE_NAME, M_CJK_OVERFLOW_CARET, M_CJK_OVERFLOW_EMOJI, M_CJK_TRUNCATED, M_CONFLICT_BUSY,
                            M_CONFLICT_CONFIRM, M_CONFLICT_DONE, M_CONFLICT_IN_STORE,
                            M_CONFLICT_TITLE, M_CONFLICT_UNPARSED, M_CONFLICT_UNRESOLVED,
                            M_CONFLICT_WILL_INSTALL,
@@ -81,7 +83,8 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            conflict_checks,
                            conflict_setup, conflict_unparsable_checks, conflict_unparsable_setup,
                            conflict_unreadable_checks, conflict_unreadable_setup,
-                           csi_checks, debug_log_check, enable_unparsable_checks,
+                           cjk_checks, cell_width, csi_checks, debug_log_check,
+                           enable_unparsable_checks,
                            enable_unparsable_setup, enable_unreadable_checks,
                            enable_unreadable_setup, expect, fingerprint,
                            form_page_checks, gap_checks, gap_setup, hangup_checks, lock_path_for,
@@ -93,7 +96,7 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            registry_loop_checks, registry_loop_setup,
                            registry_path_marker, registry_repair_checks, registry_repair_setup,
                            repair_checks, restore_registry_mode,
-                           steps_conflict, steps_conflict_unparsable, steps_conflict_unreadable,
+                           steps_cjk, steps_conflict, steps_conflict_unparsable, steps_conflict_unreadable,
                            steps_enable_unparsable, steps_enable_unreadable,
                            steps_gap, steps_narrow, steps_of, steps_on, steps_page, steps_pgform,
                            steps_pgsub,
@@ -116,6 +119,7 @@ STREAM_CHECKS = 11  # stream_checks: 9 фиксированных + 2 иглы t
 TAB_CHECKS = 2      # tab_checks: порядок первой встречи вкладок + замыкание цикла
 CSI_CHECKS = 1      # csi_checks: одна отрицательная проверка мусора в имени
 CARET_CHECKS = 3    # caret_checks: Home, End, Delete
+CJK_CHECKS = 7     # cjk_checks: обрезанный участок, 2 отрицания переполнения, одинокий суррогат, границы ×2 моделей, диск
 LINKED_CHECKS = 30  # store_linked_checks: 7 корней × 3 связи + состав + модели + корзина + снимки + реестр
 OFF_CHECKS = 21     # store_off_checks: 7 корней + 4 содержимых + деревья пакетов + models.json + артефакты
 # registry_frame_checks: число проверок на состояние реестра (пара «позитив + отрицание»)
@@ -411,6 +415,185 @@ class CaretChecksTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn(f"'{CARET}'", sections,
                       "глиф каретки маркеров не совпадает с тем, что рисует `sections.ts`")
+
+
+def cjk_name_row() -> str:
+    """Строка имени healthy-кадра фазы «cjk»: префикс курсора, подпись формы из словаря,
+    дефолтное имя и 环×17 — 48 клеток левой колонки (эмодзи и каретка не влезают перед
+    границей: 48+2 > leftWidth = 49)."""
+
+    ru = json.loads(RU.read_text(encoding="utf-8"))
+    return "> " + ru["form.name"] + COPY_BASE + CJK_CHAR * CJK_N
+
+
+def cjk_frames() -> str:
+    """Кадр healthy-прогона фазы «cjk»: обрезанный участок имени, границы на своих
+    колонках, отказ валидации, выход.
+
+    Границы нарисованы CUP-ом (так приложение печатает строку с широкими пользовательскими
+    символами — резерв `cupBorder`), поэтому трекер блуждающих границ обязан их принять.
+    Без CUP-резерва (мутация «EAW-ветка wideCount → WIDE_CHARS-only») средняя граница
+    строки имени ушла бы со своей колонки — их ловит `test_stray_border_mutation_fails`.
+    В потоке нет эмодзи/каретки за участком (обрезка их отрезала) и нет U+FFFD.
+    """
+
+    ru = json.loads(RU.read_text(encoding="utf-8"))
+    rows = [
+        (3, "Окружения  Расширения  MCP  Настройки  О программе"),
+        (4, M_CLONE),
+        (5, "Из: " + ENV_NAME),
+        (6, cjk_name_row()),
+        (7, "⚠ " + M_NAME_INVALID),
+        (8, ""),
+        (9, M_LIST),
+        (10, ""),
+    ]
+    parts = [ALT_SCREEN_ON, "\x1b[2J", "\x1b[H"]
+    for row_no, content in rows:
+        parts.append(f"\x1b[{row_no};1H│{content}\x1b[{row_no};51H│Модель: p1/m1"
+                     f"\x1b[{row_no};100H│")
+    parts.append(ALT_SCREEN_OFF)
+    parts.append(EXIT_MARK)
+    return "".join(parts)
+
+
+class CjkChecksTest(unittest.TestCase):
+    """Не-вакуумность фазы «cjk»: каждая мутация — свой вердикт кадра или диска.
+
+    Мутации — из карточки «Кадр не знает ширину пользовательских символов» и её
+    follow-up: «вернуть обрезку по кодовым блокам» (строка не режется — за участком
+    видны эмодзи/каретка), «EAW-ветка wideCount → WIDE_CHARS-only» (потерян CUP-резерв —
+    граница уходит со своей колонки в обеих моделях клеток), «обрезка режет пару
+    суррогатов» (U+FFFD в потоке), «Enter/copирование не проверило имя» (копия на диске).
+    """
+
+    def _fx_root(self, tmp: Path) -> dict[str, Path]:
+        root = tmp / "root"
+        root.mkdir(parents=True, exist_ok=True)
+        return {"root": root}
+
+    def test_healthy_stream_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            cjk_checks(checks, cjk_frames(), self._fx_root(Path(d)), COLS)
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), CJK_CHECKS)
+
+    def test_truncated_marker_missing_fails(self):
+        # ввод не дошёл до поля (или обрезки нет вовсе): непрерывного участка в потоке нет
+        text = cjk_frames().replace(cjk_name_row(), cjk_name_row().replace(CJK_CHAR * CJK_N, ""))
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            cjk_checks(checks, text, self._fx_root(Path(d)), COLS)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("дошли до поля имени копии", failures(checks)[0])
+
+    def test_emoji_overflow_mutation_fails(self):
+        # мутация «вернуть обрезку по кодовым блокам» (34 единицы < 49 — строка не режется):
+        # эмодзи становится видимым за непрерывным участком
+        text = cjk_frames().replace(cjk_name_row(), cjk_name_row() + CJK_EMOJI)
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            cjk_checks(checks, text, self._fx_root(Path(d)), COLS)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("эмодзи (символ вне BMP) не виден", failures(checks)[0])
+
+    def test_caret_overflow_mutation_fails(self):
+        # мутация «каретка не отрезана» (charWidth недомеряет широкий глиф перед границей):
+        # каретка становится видимой за непрерывным участком
+        text = cjk_frames().replace(cjk_name_row(), cjk_name_row() + CARET)
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            cjk_checks(checks, text, self._fx_root(Path(d)), COLS)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("обрезка отрезала каретку", failures(checks)[0])
+
+    def test_lone_surrogate_fails(self):
+        # мутация «обрезка режет пару суррогатов»: в потоке появляется U+FFFD
+        text = cjk_frames().replace(cjk_name_row(), cjk_name_row() + "\ufffd")
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            cjk_checks(checks, text, self._fx_root(Path(d)), COLS)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("одинокого суррогата", failures(checks)[0])
+
+    def test_stray_border_mutation_fails(self):
+        # мутация «EAW-ветка wideCount → WIDE_CHARS-only»: на строке имени широкие только
+        # пользовательские символы (каранет отрезан) — резерв теряется, средняя граница
+        # печатается inline и уходит со своей колонки: 48 клеток → колонка 50 в 2-клеточной
+        # модели, 31 символ → колонка 33 в 1-клеточной. Падут обе проверки границ.
+        text = cjk_frames().replace("\x1b[6;51H", "")
+        with tempfile.TemporaryDirectory() as d:
+            checks: list[tuple[bool, str]] = []
+            cjk_checks(checks, text, self._fx_root(Path(d)), COLS)
+            failed = failures(checks)
+            self.assertEqual(len(failed), 2)
+            self.assertTrue(all("границы кадра стоят" in f for f in failed))
+
+    def test_copy_created_fails(self):
+        # Enter с невалидным именем создал копию (мутация валидации/клонирования)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self._fx_root(Path(d))
+            (Path(d) / "root" / (COPY_BASE + CJK_CHAR)).mkdir()
+            checks: list[tuple[bool, str]] = []
+            cjk_checks(checks, cjk_frames(), fx, COLS)
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertTrue(failures(checks)[0].startswith("Enter с невалидным именем"))
+
+    def test_steps_send_cjk_keys(self):
+        # без шагов с этими клавишами проверка была бы вакуумной: 环×17 и 😀 обязаны
+        #печататься в PTY, а выходной шаг обязан ждать EXIT_MARK без своих клавиш
+        steps = steps_cjk()
+        keys = [k for step in steps for k in step.keys]
+        self.assertEqual(sum(1 for k in keys if k == CJK_CHAR), CJK_N)
+        self.assertIn(CJK_EMOJI, keys)
+        self.assertIn("C", keys)
+        self.assertIn(ENTER, keys)
+        self.assertEqual(sum(1 for k in keys if k == ESC), 2)
+        typing = next(s for s in steps if CJK_CHAR in s.keys)
+        self.assertEqual(typing.wait_for, M_CLONE, "набор обязан уходить из кадра суб-экрана")
+        self.assertEqual(steps[-1].keys, ())
+        self.assertEqual(steps[-1].wait_for, EXIT_MARK)
+        for step in steps:
+            if step.wait_for == EXIT_MARK:
+                self.assertEqual(step.keys, (), "шаг ожидания выхода не имеет права печатать")
+
+    def test_truncation_geometry(self):
+        # Геометрия сценария закреплена: правка CJK_N, размеров кадра, словаря или
+        # `MAX_NAME` обязана быть правкой и этого теста — иначе фаза ищет участок,
+        # которого в кадре нет, или мутация его не режет
+        ru = json.loads(RU.read_text(encoding="utf-8"))
+        left_width = (COLS - 2) // 2
+        prefix = "> " + ru["form.name"] + COPY_BASE
+        # все символы префикса узкие в обеих моделях (иначе арифметика клеток не сходится)
+        self.assertEqual(sum(cell_width(ch, True) for ch in prefix), len(prefix))
+        self.assertEqual(len(prefix) + 2 * CJK_N, left_width - 1)   # 48 = 49 - 1: участок виден
+        self.assertGreater(len(prefix) + 2 * CJK_N + 2, left_width)  # эмодзи не влезает
+        self.assertLess(len(prefix) + CJK_N + 2 + 1, left_width)     # мутация не режет: 34 < 49
+        self.assertEqual(unicodedata.east_asian_width(CJK_CHAR), "W")
+        self.assertGreater(ord(CJK_EMOJI), 0xFFFF)
+        form_src = (REPO / "src" / "state-form.ts").read_text(encoding="utf-8")
+        max_name = int(re.search(r"MAX_NAME = (\d+)", form_src).group(1))
+        self.assertLessEqual(len(COPY_BASE) + CJK_N + 1, max_name)  # 25 ≤ 40: лимит не мешает
+
+    def test_app_glyphs_match_render_wide_chars(self):
+        # APP_GLYPHS — дубль `WIDE_CHARS` из `src/render.ts` (прогон не читает TS):
+        # новый глиф приложения обязан попасть в обе стороны, иначе трекер меряет его
+        # клетку неверно и границы «блуждают» ложно (или молча проходят)
+        render_src = (REPO / "src" / "render.ts").read_text(encoding="utf-8")
+        m = re.search(r"WIDE_CHARS = new Set\(\[(.*?)\]\)", render_src, re.S)
+        self.assertIsNotNone(m, "WIDE_CHARS не найден в src/render.ts")
+        glyphs = set(re.findall(r"'(.)'", m.group(1)))
+        self.assertEqual(glyphs, set(APP_GLYPHS))
+
+    def test_phase_registered(self):
+        # фаза в PHASES с иглами и шаг через steps_of: иначе проверка живёт только в тестах
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("cjk", names)
+        needles = {name: ns for name, _, ns in PHASES}
+        for marker in (M_CLONE, M_CJK_TRUNCATED, M_NAME_INVALID):
+            self.assertIn(marker, needles["cjk"])
+        self.assertEqual(steps_of("cjk"), steps_cjk())
 
 
 class PageChecksTest(unittest.TestCase):
@@ -2862,7 +3045,7 @@ class RegistryChecksTest(unittest.TestCase):
         import demo.ptycheck as pc
 
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
-                   "page_checks", "sub_page_checks", "form_page_checks",
+                   "page_checks", "sub_page_checks", "form_page_checks", "cjk_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
                    "narrow_layout_checks", "debug_log_check")
@@ -2952,7 +3135,8 @@ class RegistryChecksTest(unittest.TestCase):
         names = [name for name, _, _ in PHASES]
         order = ("on", "repair", "conflict", "gap", "conflict-unreadable", "registry-empty",
                  "registry-dir", "registry-unreadable", "registry-corrupt", "registry-repair", "store-unreadable",
-                 "store-unreadable-ext", "enable-unreadable", "off", "page", "narrow")
+                 "store-unreadable-ext", "enable-unreadable", "off", "page", "narrow", "pgsub",
+                 "pgform", "cjk")
         for a, b in zip(order, order[1:]):
             self.assertLess(names.index(a), names.index(b), f"{a} обязана идти раньше {b}")
         needles = {name: ns for name, _, ns in PHASES}
@@ -2978,6 +3162,9 @@ class RegistryChecksTest(unittest.TestCase):
         for marker in (M_REGISTRY_RESTORED, M_EXT, M_PKG_ROW):
             self.assertIn(marker, needles["registry-repair"])
         self.assertIn(M_STORE_UNREADABLE, needles["store-unreadable"])
+        # фаза «cjk»: иглы — суб-экран клонирования, обрезанный участок имени и отказ валидации
+        for marker in (M_CLONE, M_CJK_TRUNCATED, M_NAME_INVALID):
+            self.assertIn(marker, needles["cjk"])
 
     def test_phase_setup_dispatch(self):
         # apply_phase_setup обязан ставить файловое состояние каждой новой фазы:
@@ -3141,6 +3328,15 @@ class MarkerLocaleTest(unittest.TestCase):
         for marker in (M_HOME_SPLIT, M_END_CONTIG, M_TYPE_ABC, M_LEFT_MID, M_DELETE_Z):
             self.assertIn(base, marker)
 
+    def test_cjk_markers_use_locale_default_name(self):
+        # маркеры фазы «cjk» живут на том же имени из словаря: правка `clone.name-default`
+        # обязана быть видна и им; 环×N и эмодзи — фикстура набора, а не словарь
+        ru = self.ru
+        base = ru["clone.name-default"].replace("{name}", ENV_NAME)
+        self.assertEqual(M_CJK_TRUNCATED, base + CJK_CHAR * CJK_N)
+        self.assertEqual(M_CJK_OVERFLOW_EMOJI, CJK_CHAR * CJK_N + CJK_EMOJI)
+        self.assertEqual(M_CJK_OVERFLOW_CARET, CJK_CHAR * CJK_N + CARET)
+
     def test_page_markers_use_locale_and_fixture(self):
         # «> Корзина (0)» построен из словаря: правка `envs.trash` обязана править и маркер;
         # имена p01..p27 и префикс «> » — фикстура и раскладка списка, не словарь
@@ -3173,7 +3369,8 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_BUSY, M_GAP_DONE,
                    M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT,
                    M_NARROW_FOOT, M_NO_INFO_PATH, M_NO_SPACE_HINT,
-                   M_T01, M_SP1, M_SP2, M_SP3, M_SPUP, HANGUP_MARKER)
+                   M_T01, M_SP1, M_SP2, M_SP3, M_SPUP, M_CJK_TRUNCATED, M_CJK_OVERFLOW_EMOJI,
+                   M_CJK_OVERFLOW_CARET, HANGUP_MARKER)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
 
@@ -3219,7 +3416,7 @@ class ThresholdTest(unittest.TestCase):
         import demo.ptycheck as pc
 
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
-                   "page_checks", "sub_page_checks", "form_page_checks",
+                   "page_checks", "sub_page_checks", "form_page_checks", "cjk_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "registry_repair_checks",
                    "registry_loop_checks", "store_unreadable_checks",
@@ -3369,6 +3566,11 @@ class ThresholdTest(unittest.TestCase):
             # ни машина суб-экрана)
             stream_checks(checks, text, COLS, ROWS, needles["pgform"])
             form_page_checks(checks, text)
+            # фаза «cjk»: CJK в поле имени копии — синтетический healthy-кадр (обрезанный
+            # участок, границы на своих колонках) и чистый диск (копий нет)
+            cjk_text = cjk_frames()
+            stream_checks(checks, cjk_text, COLS, ROWS, needles["cjk"])
+            cjk_checks(checks, cjk_text, fx, COLS)
             # фаза «узкий кадр»: свои размеры (40×10), свои маркеры одноколоночной раскладки
             narrow_text = fake_stream(markers=(M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT,
                                                M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS,
@@ -3482,7 +3684,7 @@ class SelectPhasesTest(unittest.TestCase):
         import demo.ptycheck as pc
 
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
-                   "page_checks", "sub_page_checks", "form_page_checks",
+                   "page_checks", "sub_page_checks", "form_page_checks", "cjk_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
                    "narrow_layout_checks", "debug_log_check")
@@ -3653,7 +3855,7 @@ class RunCastPathTest(unittest.TestCase):
 
         captured: list[str] = []
         stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
-                   "page_checks", "sub_page_checks", "form_page_checks",
+                   "page_checks", "sub_page_checks", "form_page_checks", "cjk_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
                    "narrow_layout_checks", "debug_log_check")
