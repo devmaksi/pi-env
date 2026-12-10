@@ -97,6 +97,30 @@ test('artifactComposition: неразобранная !-запись корня 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('artifactComposition: `+`-запись предмета исключает opaque-окружение из on-жертв (находка 1 ревью c446cdf)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'picomp-'));
+  try {
+    const store = sandbox(dir);
+    // e0: extglob-маска + `+`-запись gamma — состояние после on-операции экрана состава
+    // (он сам дописывает `+` opaque-окружению) или после отметки формы (compositionOf пишет
+    // `+` отмеченному при маске). setItemGlobal при hasPlus записи не меняет — очередь
+    // пропускает такое окружение, и обещать его жертвой on значило бы обещать больше записи.
+    const e0 = linkedEnv(dir, 'e0', ['skills'], { skills: ['!skills/@(ga|mma)', '+skills/gamma'] });
+    const e1 = linkedEnv(dir, 'e1', ['skills'], { skills: ['-skills/gamma'] });
+    const comp = artifactComposition([e0, e1], store);
+    const gamma = comp.find((c) => c.root === 'skills' && c.item === 'gamma')!;
+    assert.deepEqual(gamma.visible, ['e0'], 'маска не разбирается, `+` включает — предмет видим');
+    assert.deepEqual(gamma.opaque, [], '`+`-запись предмета: дописывать `+` вслепую нечего — очередь бы пропустила');
+    assert.deepEqual(compVictims(gamma, true), ['e1'], 'on-жертвы — только снявший');
+    // off-жертва остаётся: очередь дописывает `-` даже при forced-`+` (запись изменится)
+    assert.deepEqual(compVictims(gamma, false), ['e0']);
+    // Фильтр per-item: та же маска для предмета БЕЗ `+`-записи — жертва (маска могла задевать)
+    const top = comp.find((c) => c.root === 'skills' && c.item === 'top.md')!;
+    assert.deepEqual(top.opaque, ['e0'], 'для предмета без `+`-записи маска остаётся жертвой');
+    assert.deepEqual(compVictims(top, true), ['e0']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('artifactComposition: !glob — механизм снятия `glob` (a4)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'picomp-'));
   try {

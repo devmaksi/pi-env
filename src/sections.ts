@@ -437,7 +437,13 @@ function busySection<S>(
   ctx: Ctx,
 ): Section {
   const b = busy[view];
-  const left = [c(b.bold ? ANSI.bold : ANSI.dim, ctx.useColor) + b.text(s, ctx.lang) + elapsedSuffix(ctx) + c(ANSI.reset, ctx.useColor)];
+  // Заголовок переносится по ширине колонки, а не режется: текст несёт имя предмета/пакета,
+  // которое может быть длинным, а это первая строка, которую читает пользователь перед
+  // подтверждением (находка 2 ревью c446cdf — тот же класс, что инфо-панель). busySection
+  // общая для всех busy-видов: у коротких текстов перенос даёт один кусок, кадр не меняется.
+  const width = ctx.twoCol ? ctx.L.leftWidth : ctx.inner;
+  const style = (piece: string): string => c(b.bold ? ANSI.bold : ANSI.dim, ctx.useColor) + piece + c(ANSI.reset, ctx.useColor);
+  const left = wrapVisible(b.text(s, ctx.lang) + elapsedSuffix(ctx), width).map(style);
   left.push(...(b.extra?.(s, ctx) ?? []));
   const right = b.hints.map((h) => c(ANSI.dim, ctx.useColor) + t(ctx.lang, h) + c(ANSI.reset, ctx.useColor));
   return { left, right, cursorRow: -1 };

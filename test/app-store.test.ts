@@ -2265,3 +2265,26 @@ test('сквозной: extglob-маска — подтверждение обе
   assert.deepEqual(e1, {}, JSON.stringify(e1));
   assert.deepEqual(launches, [], 'состав не запускает pi-команды');
 });
+
+test('сквозной: opaque с `+`-записью предмета — подтверждение обещает одного, очередь пишет одного (находка 1 ревью c446cdf)', async () => {
+  const { rt, agent } = rootWithLinkedSkills();
+  // e0: extglob-маска + `+`-запись e2e — состояние после on-операции экрана состава (он сам
+  // дописывает `+` opaque-окружению) или после отметки формы (compositionOf пишет `+`
+  // отмеченному при маске). setItemGlobal при hasPlus записи не меняет — очередь пропускает
+  // такое окружение; прежний снимок обещал обоих (e0 в opaque): n=2 при записи n=1.
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ skills: ['!skills/@(e2e|x)', '+skills/e2e'] }));
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['-skills/e2e'] }));
+  const { painted, launches } = await driveAt(rt, ['tab', 'down', 'down', 'enter', 'enter', 'enter', 'ctrlc'], agent);
+  const all = painted.join('\n');
+  // Цель on (снятый e1 есть); жертва ОДНА — e0 отфильтрован (hasPlus), n=2 исключено
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.target-on')), all.slice(-1400));
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.will-change', { n: 1 })), all.slice(-1400));
+  assert.ok(!paintedHas(painted, t('ru', 'ext.comp.will-change', { n: 2 })), all.slice(-1400));
+  assert.ok(paintedHas(painted, t('ru', 'status.comp-applied', { n: 1 })), all.slice(-700));
+  // Диск: e0 НЕ тронут (маска и `+` на месте, второй `+` не дописан), e1 — `-`-запись снята
+  const e0 = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  assert.deepEqual(e0.skills, ['!skills/@(e2e|x)', '+skills/e2e'], JSON.stringify(e0));
+  const e1 = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
+  assert.deepEqual(e1, {}, JSON.stringify(e1));
+  assert.deepEqual(launches, [], 'состав не запускает pi-команды');
+});

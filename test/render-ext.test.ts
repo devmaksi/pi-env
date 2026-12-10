@@ -2085,6 +2085,33 @@ test('суб-экран состава: длинное имя предмета �
   }
 });
 
+test('подтверждение состава: заголовок с длинным именем предмета переносится, а не режется (находка 2 ревью c446cdf)', () => {
+  // Заголовок подтверждения — первая строка, которую читает пользователь перед
+  // разрушительным подтверждением: длинное имя предмета раньше резалось по leftWidth.
+  const item = 'deep/'.repeat(8) + 'very-long-skill-name';
+  const items = [compItem({ item, visible: ['dev-supo'], disabled: [] })];
+  const state: AppState = {
+    ...compState(0, items),
+    ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item, on: true } }),
+  };
+  const envs = purgeEnv();
+  const title = t('ru', 'ext.comp.target-on') + ': skills/' + item;
+  for (const width of [90, 72, 50, 40]) {
+    const s = render({ state, envs, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}`);
+    }
+    const ctx = sectionCtx(state, width, 24, envs);
+    const limit = ctx.twoCol ? ctx.L.leftWidth : ctx.inner;
+    for (const piece of wrapVisible(title, limit)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» заголовка не виден в кадре`);
+    }
+  }
+});
+
 test('composing: синхронная запись — без «прервать», без счётчика', () => {
   const state: AppState = {
     ...compState(0),

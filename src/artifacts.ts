@@ -247,7 +247,13 @@ export function setItemMark(entries: readonly string[], root: ArtifactRoot, item
  * его `SKILL.md`). Глобальная отметка обязана снимать ЛЮБОЮ `-`-запись предмета, а не
  * только дословно свою: иначе «включить всем» молча оставляло бы чужую форму снятия.
  */
-function entryTargetsItem(e: ArtifactEntry, root: ArtifactRoot, item: string): boolean {
+/**
+ * Матчит ли override-запись предмет: для скилла — каталог или его `SKILL.md` (обе формы
+ * сравнивает pi), для остальных корней — точный путь. Экспортируется: снимок состава
+ * (`composition.ts`) фильтрует по ней opaque-окружения, чтобы обещать ТОЧНО набор записи
+ * очереди (находка 1 ревью c446cdf — предикат один, два слоя не расходятся).
+ */
+export function entryTargetsItem(e: ArtifactEntry, root: ArtifactRoot, item: string): boolean {
   const normalized = toPosix(e.target.replace(/^\.\/?/, ''));
   if (root === 'skills' && !item.endsWith('.md')) {
     return normalized === `${root}/${item}/SKILL.md` || normalized === `${root}/${item}`;

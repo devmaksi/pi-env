@@ -16,7 +16,7 @@
 import { join } from 'node:path';
 import type { Environment } from './environments.js';
 import { readArtifactLists } from './create.js';
-import { artifactItems, globSupported, itemDisabledBy, itemEnabled, parseEntry, type DisableMechanism } from './artifacts.js';
+import { artifactItems, entryTargetsItem, globSupported, itemDisabledBy, itemEnabled, parseEntry, type DisableMechanism } from './artifacts.js';
 import { ARTIFACT_ROOTS, isComposedRoot, type ArtifactRoot } from './store.js';
 
 /** Предмет общего каталога в снимке состава: видимость и снятия по окружениям. */
@@ -31,11 +31,14 @@ export interface ArtifactCompItem {
   /** Связанные окружения с object-формой `settings.<root>`: состав туда не пишется. */
   objectForm: string[];
   /**
-   * Связанные окружения с неразобранной (`!extglob`) записью в списке корня: глобальная отметка
-   * пишет им `+<путь>` вслепую — маска МОГЛА бы задевать предмет, а pi-env её не разбирает и
-   * доказать обратное не может (см. `setItemGlobal`, opaque-ветка). Поэтому запись у них
-   * изменяется, и в on-жертвы они входят: подтверждение обязано перечислить ровно тех, кого
-   * очередь тронет. Object-форма и снятые сюда не попадают (у object-формы записей нет).
+   * Связанные окружения с неразобранной (`!extglob`) записью в списке корня, для которых
+   * вслепую дописанный `+<путь>` реально изменяет записи: маска МОГЛА бы задевать предмет, а
+   * pi-env её не разбирает и доказать обратное не может (см. `setItemGlobal`, opaque-ветка).
+   * Окружение с `+`-записью этого предмета сюда НЕ входит: `setItemGlobal` при `hasPlus`
+   * возвращает записи без изменений, очередь такие окружения пропускает, и обещать его жертвой
+   * значило бы обещать больше записи (находка 1 ревью c446cdf). Поэтому поле per-item:
+   * маска — признак корня на окружение, `+`-запись — предмета. Object-форма и снятые сюда не
+   * попадают (у object-формы записей нет; снявший — в `disabled`).
    */
   opaque: string[];
   /** Управляем ли предмет записями: `agents/` — нет (pi не читает его состав). */
@@ -68,6 +71,18 @@ export function artifactComposition(envs: Environment[], storeDir: string): Arti
       })
       : [];
     const opaqueEnvs = lists.filter((l) => l.opaqueMask).map((l) => l.name);
+    // Opaque-окружение с `+`-записью предмета — НЕ жертва: `setItemGlobal` при `hasPlus`
+    // возвращает записи без изменений, очередь (doComposeArtifacts) такие окружения пропускает,
+    // и обещать его жертвой значило бы обещать больше, чем запишет очередь (находка 1 ревью
+    // c446cdf). Фильтр по полным записям эквивалентен `hasPlus` очереди по `kept`: kept убирает
+    // только `-`-записи, `+`-запись до него доходит всегда.
+    const opaqueIsVictim = (name: string, item: string): boolean => {
+      const l = lists.find((x) => x.name === name);
+      return l !== undefined && !l.entries.some((x) => {
+        const p = parseEntry(x);
+        return p.kind === 'enable' && entryTargetsItem(p, root, item);
+      });
+    };
     for (const item of items) {
       const visible: string[] = [];
       const disabled: Array<{ env: string; via: DisableMechanism[] }> = [];
@@ -85,7 +100,7 @@ export function artifactComposition(envs: Environment[], storeDir: string): Arti
           else disabled.push({ env: name, via: itemDisabledBy(entries, root, item, path) });
         }
       }
-      out.push({ root, item, visible, disabled, objectForm, opaque: [...opaqueEnvs], manageable });
+      out.push({ root, item, visible, disabled, objectForm, opaque: opaqueEnvs.filter((name) => opaqueIsVictim(name, item)), manageable });
     }
   }
   return out;
@@ -96,10 +111,11 @@ export function artifactComposition(envs: Environment[], storeDir: string): Arti
  * `doComposeArtifacts` (подтверждение обязано обещать его, а не его часть).
  * `off`: видящие без object-формы — `-` пишется каждому («видимый» означает «решающего `-`
  * нет», поэтому добавление `-` обязательно изменит записи). `on`: снявшие (снимает `-`,
- * при маске добавляет `+`) плюс окружения с неразобранной `!`-записью корня — им `setItemGlobal`
- * дописывает `+<путь>` вслепую (маска могла задевать предмет; доказать обратное pi-env не может),
- * то есть их записи тоже изменяются. Object-форма в жертвы ни одной стороны не входит: очередь
- * её пропускает, а у object-формы записей нет — ни снять, ни opaque-запись поставить нечего.
+ * при маске добавляет `+`) плюс `opaque` — окружения, которым `setItemGlobal` дописывает
+ * `+<путь>` вслепую и чьи записи реально изменяются (поле снимка уже отфильтровано по
+ * `hasPlus`: окружение с `+`-записью предмета очередь пропускает — находка 1 ревью c446cdf).
+ * Object-форма в жертвы ни одной стороны не входит: очередь её пропускает, а у object-формы
+ * записей нет — ни снять, ни opaque-запись поставить нечего.
  */
 export function compVictims(item: ArtifactCompItem, on: boolean): string[] {
   if (!on) return item.visible.filter((env) => !item.objectForm.includes(env));
