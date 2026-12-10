@@ -39,6 +39,7 @@ import {
   PKG_NAME_MAX,
   mcpInfoLines,
   wrapVisible,
+  pushInfoLines,
 } from './render.js';
 import { updateCommands } from './selfupdate.js';
 import { t, nativeName, type StrKey } from './i18n.js';
@@ -119,7 +120,7 @@ function createForm(cr: CreateState, ctx: Ctx): Section {
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.enter') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.space') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.esc') + c(ANSI.reset, ctx.useColor));
-  if (cr.error) right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + cr.error + c(ANSI.reset, ctx.useColor));
+  if (cr.error) pushInfoLine(right, ctx, '⚠ ' + cr.error, (s): string => c(ANSI.bold, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
   if (cr.done !== null) right.push(c(ANSI.bold, ctx.useColor) + (cr.mode === 'edit' ? t(ctx.lang, 'form.updated', { v: cr.done }) : t(ctx.lang, 'form.created', { v: cr.done })) + c(ANSI.reset, ctx.useColor));
   // Артефактные корни связаны: отметки — это состав общего каталога, а не файлы окружения.
   if (cr.artifactsLinked) right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'form.hint.marks') + c(ANSI.reset, ctx.useColor));
@@ -159,7 +160,7 @@ function createPackages(cr: CreateState, ctx: Ctx): Section {
     right.push(...pkgInfoLines(cur, check, latest, ctx.L, ctx.useColor, ctx.lang));
     right.push(t(ctx.lang, 'pkgs.in-env', { m: cr.packages.includes(cur.source) ? '✓' : '—' }));
   } else if (curSrc !== undefined) {
-    right.push(c(ANSI.bold, ctx.useColor) + curSrc.replace(/^npm:/, '') + c(ANSI.reset, ctx.useColor));
+    pushInfoLine(right, ctx, curSrc.replace(/^npm:/, ''), (s): string => c(ANSI.bold, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
     right.push(t(ctx.lang, 'pkgs.env-only'));
     right.push(t(ctx.lang, 'pkgs.in-env', { m: '✓' }));
   } else if (cr.cursor === sources.length) {
@@ -171,7 +172,7 @@ function createPackages(cr: CreateState, ctx: Ctx): Section {
     right.push(t(ctx.lang, 'install.catalog'));
     right.push(t(ctx.lang, 'install.hint.open'));
   }
-  if (cr.error) right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + cr.error + c(ANSI.reset, ctx.useColor));
+  if (cr.error) pushInfoLine(right, ctx, '⚠ ' + cr.error, (s): string => c(ANSI.bold, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.select') + c(ANSI.reset, ctx.useColor));
   // Подсказка X — только на строке пакета каталога: `viewPackages` требует
   // `cursor < sources.length` И найденный в каталоге пакет, поэтому на кнопках
@@ -198,7 +199,7 @@ function createInstall(cr: CreateState, ctx: Ctx): Section {
   const picker = catalogPickerLines(pkgs, cr.query, cr.installStatus, cr.cursor, ctx.L, ctx.useColor, ctx.state.catalogProgress, ctx.lang);
   left.push(...picker.left);
   right.push(...picker.right);
-  if (cr.error) right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + cr.error + c(ANSI.reset, ctx.useColor));
+  if (cr.error) pushInfoLine(right, ctx, '⚠ ' + cr.error, (s): string => c(ANSI.bold, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'hint.back') + c(ANSI.reset, ctx.useColor));
   // Список каталога начинается после заголовка окружения и строки поиска (ряд 2); курсор за
   // списком каталога — страховка: последняя нарисованная строка.
@@ -315,7 +316,7 @@ export function renderMcpForm(f: McpFormAdd, ctx: Ctx, title: string): Section {
     }
     left.push(listRow(i, f.cursor, label + value, ctx.L.leftWidth, ctx.useColor));
   });
-  if (f.error) right.push(c(ANSI.bold, ctx.useColor) + '⚠ ' + f.error + c(ANSI.reset, ctx.useColor));
+  if (f.error) pushInfoLine(right, ctx, '⚠ ' + f.error, (s): string => c(ANSI.bold, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
   if (enumValues(rows[f.cursor]) !== null) {
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.hint.value') + c(ANSI.reset, ctx.useColor));
   }
@@ -700,7 +701,7 @@ function mcpList(ctx: Ctx): Section {
   if (state.mcpCheck === 'checking') right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.live.checking') + elapsedSuffix(ctx) + c(ANSI.reset, ctx.useColor));
   if (state.mcpCheck === 'error') right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.live.error') + c(ANSI.reset, ctx.useColor));
   for (const err of state.mcpLive?.errors ?? []) {
-    right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'mcp.config.error', { v: err }) + c(ANSI.reset, ctx.useColor));
+    pushInfoLine(right, ctx, t(ctx.lang, 'mcp.config.error', { v: err }), (s): string => c(ANSI.dim, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
   }
   // Подсказка X — только на строке сервера из mcp.json: на кнопке «＋ Добавить» и на живой
   // строке вне конфига (`onX` требует `entry.config !== null`) удалять нечего.
@@ -890,7 +891,7 @@ function extList(ctx: Ctx): Section {
     if (p.missing === true || p.unreadable === true) {
       // версий, ресурсов и обновлений у такого пакета нет — только имя и объявление реестра
       right.push(c(ANSI.bold, ctx.useColor) + p.name + c(ANSI.reset, ctx.useColor));
-      right.push(t(ctx.lang, 'pkg.source', { v: p.source }));
+      pushInfoLine(right, ctx, t(ctx.lang, 'pkg.source', { v: p.source }));
     } else {
       right.push(...pkgInfoLines(p, ctx.state.pkgCheck, ctx.state.pkgLatest, ctx.L, ctx.useColor, ctx.lang));
     }
@@ -1053,13 +1054,7 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
  * у переноса по правой колонке).
  */
 function pushInfoLine(right: string[], ctx: Ctx, text: string, style?: (s: string) => string): void {
-  const styled = style === undefined ? (s: string): string => s : style;
-  const width = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
-  if (width <= 0) {
-    right.push(styled(text));
-    return;
-  }
-  for (const piece of wrapVisible(text, width)) right.push(styled(piece));
+  pushInfoLines(right, text, ctx.twoCol ? ctx.L.rightWidth : ctx.inner, style);
 }
 
 /**

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { render } from '../src/render.js';
+import { render, wrapVisible, visibleWidth } from '../src/render.js';
 import { initialState, freshMcpForm, freshCreate, freshEdit, type AppState } from '../src/state.js';
 import type { Catalog } from '../src/catalog.js';
 import { Environment } from '../src/environments.js';
@@ -284,4 +284,74 @@ test('Форма окружения: подсказка R и индикатор 
   assert.ok(render({ state: done, envs, width: 100, height: 16, ...base }).includes('R — обновить статус'));
   const checking = { ...initialState(catalog), sub: 'create' as const, create: { ...freshEdit('dev', {}, catalog, envMcp), view: 'mcp' as const, cursor: 0, mcpCheck: 'checking' as const } };
   assert.ok(render({ state: checking, envs, width: 100, height: 16, ...base }).includes('Проверка MCP'));
+});
+
+// ─── перенос длинных строк инфо-панели MCP ───────────────────────────
+
+// Тот же класс, что и у pkgInfoLines: команда/аргументы сервера и текст ошибки конфигурации
+// печатались без переноса, и padRight резал их в обеих раскладках — хвост терялся.
+
+// Ширина панели кадра: правая колонка в двухколоночной раскладке, внутренняя ширина
+// кадра в одноколоночной.
+function panelWidth(width: number): number {
+  const inner = width - 2;
+  return width >= 62 ? inner - Math.floor(inner / 2) - 1 : inner;
+}
+
+const LONG_CMD = 'npx --yes @some-org/very-long-mcp-server-package-name --config /some/very/long/path/to/a/config/file.json';
+const LONG_SERVER: McpServer = {
+  name: 'docs', type: 'stdio', command: 'npx',
+  args: ['--yes', '@some-org/very-long-mcp-server-package-name', '--config', '/some/very/long/path/to/a/config/file.json'],
+  env: {}, headers: {},
+};
+const LONG_CAT: Catalog = { providers: [], tools: [], packages: [], skills: [], mcp: [LONG_SERVER] };
+
+function mcpPanelState(over: Partial<AppState> = {}): AppState {
+  return { ...initialState(LONG_CAT), tab: 'mcp', selected: 0, ...over };
+}
+
+// Все куски перенесённой строки видны на панели и строки не шире её.
+function assertMcpPanelWrapped(state: AppState, width: number, texts: string[]): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  const sec = renderMcpTab(state.mcp, ctx);
+  const side = ctx.twoCol ? sec.right : sec.left;
+  const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, limit)) {
+      assert.ok(side.includes(piece), `w=${width}: кусок «${piece}» строки «${text}» не найден на панели`);
+    }
+  }
+  assert.ok(side.every((l) => visibleWidth(l) <= limit), `w=${width}: строка инфо-панели шире ${limit} клеток`);
+}
+
+test('вкладка «MCP»: длинная команда сервера переносится, а не обрезается', () => {
+  const cmdLine = t('ru', 'mcp.info.command', { v: LONG_CMD });
+  for (const width of [100, 72, 50, 40]) {
+    assertMcpPanelWrapped(mcpPanelState(), width, [cmdLine]);
+  }
+});
+
+test('вкладка «MCP»: длинная ошибка конфигурации переносится, а не обрезается', () => {
+  const longErr = 'bad entry: сервер «docs» описан некорректно — отсутствует обязательное поле command в записи конфигурации mcp.json';
+  const errLine = t('ru', 'mcp.config.error', { v: longErr });
+  for (const width of [100, 50]) {
+    assertMcpPanelWrapped(mcpPanelState({ mcpLive: { servers: [], errors: [longErr] } }), width, [errLine]);
+  }
+});
+
+// Кадр: ровно height строк фиксированной видимой ширины, и ВСЕ куски перенесённых строк
+// видны в кадре — под мутацией «без переноса» хвост терялся бы за границей колонки.
+test('кадр вкладки «MCP» с длинной командой: куски видны, рамка цела', () => {
+  const cmdLine = t('ru', 'mcp.info.command', { v: LONG_CMD });
+  for (const width of [100, 72, 50, 40]) {
+    const s = render({ state: mcpPanelState(), envs, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    for (const piece of wrapVisible(cmdLine, panelWidth(width))) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не виден в кадре`);
+    }
+  }
 });

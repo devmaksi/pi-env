@@ -174,6 +174,30 @@ export function wrapVisible(text: string, width: number): string[] {
   return lines.length > 0 ? lines : [''];
 }
 
+/** Ширина строки инфо-панели: в двухколоночной раскладке — правая колонка, в одноколоночной —
+ * вся внутренняя ширина кадра (правая колонка не рисуется, и диспетчеры секций дописывают
+ * эти строки в левую, где `padRight` режет их по внутренней ширине). */
+export function infoLineWidth(L: Layout): number {
+  return L.twoColumns ? L.rightWidth : L.leftWidth;
+}
+
+/**
+ * Дописывает в `lines` строку инфо-панели, перенесённую по ширине `width`: длинные значения
+ * (git:-источник пакета, команда/аргументы MCP-сервера, текст ошибки) переносятся на новые
+ * строки, а не обрезаются — оборванная строка теряет смысл там, где описано разрушительное
+ * действие. Перенос — по видимым клеткам (`wrapVisible`) и ДО стилей: в переносимом тексте
+ * нет ANSI, и каждый кусок получает тот же стиль, что и целая строка. `width <= 0`
+ * (патологическая раскладка) — дописывает как есть: хвост отрежет кадр.
+ */
+export function pushInfoLines(lines: string[], text: string, width: number, style?: (s: string) => string): void {
+  const styled = style === undefined ? (s: string): string => s : style;
+  if (width <= 0) {
+    lines.push(styled(text));
+    return;
+  }
+  for (const piece of wrapVisible(text, width)) lines.push(styled(piece));
+}
+
 export type TabBarPlan = { mode: 'full' | 'short' | 'minimal'; sep: number };
 
 const SEP_FULL = 4;
@@ -396,40 +420,46 @@ export function mcpInfoLines(
   lang: string = 'ru',
   live: McpLiveStatus | null = null,
 ): string[] {
+  // Строки переносятся по ширине панели (`pushInfoLines`), а не режутся: команда/аргументы
+  // сервера и ошибки могут быть длинными, и оборванный хвост теряет смысл.
+  const width = infoLineWidth(L);
   const lines = [c(ANSI.bold, useColor) + (s?.name ?? live?.name ?? '') + c(ANSI.reset, useColor)];
   if (s !== null) {
-    lines.push(t(lang, 'mcp.info.type', { v: s.type }));
+    pushInfoLines(lines, t(lang, 'mcp.info.type', { v: s.type }), width);
     if (s.type === 'stdio') {
       const cmd = [s.command ?? '', ...s.args].filter((x) => x !== '').join(' ');
-      if (cmd !== '') lines.push(t(lang, 'mcp.info.command', { v: cmd }));
-      for (const [k, v] of Object.entries(s.env)) lines.push(t(lang, 'mcp.info.env', { v: k + '=' + v }));
-      if (s.cwd !== undefined) lines.push(t(lang, 'mcp.info.cwd', { v: s.cwd }));
+      if (cmd !== '') pushInfoLines(lines, t(lang, 'mcp.info.command', { v: cmd }), width);
+      for (const [k, v] of Object.entries(s.env)) pushInfoLines(lines, t(lang, 'mcp.info.env', { v: k + '=' + v }), width);
+      if (s.cwd !== undefined) pushInfoLines(lines, t(lang, 'mcp.info.cwd', { v: s.cwd }), width);
     } else if (s.url !== undefined) {
-      lines.push(t(lang, 'mcp.info.url', { v: s.url }));
+      pushInfoLines(lines, t(lang, 'mcp.info.url', { v: s.url }), width);
     }
-    if (s.exposure !== undefined) lines.push(t(lang, 'mcp.info.exposure', { v: s.exposure }));
+    if (s.exposure !== undefined) pushInfoLines(lines, t(lang, 'mcp.info.exposure', { v: s.exposure }), width);
     if (s.enabled !== undefined) lines.push(t(lang, 'mcp.info.enabled', { m: s.enabled ? '✓' : '—' }));
-    if (s.description !== undefined) lines.push(truncateVisible(s.description, L.rightWidth - 1));
+    if (s.description !== undefined) pushInfoLines(lines, s.description, width);
   }
   if (live !== null) {
     const state = t(lang, ('mcp.state.' + live.state) as StrKey, { n: live.tools.length });
     lines.push(t(lang, 'mcp.info.state', { v: state }));
-    if (s === null && live.transport !== '') lines.push(t(lang, 'mcp.info.transport', { v: live.transport }));
-    if (live.error !== undefined) lines.push(t(lang, 'mcp.info.error', { v: live.error }));
-    if (live.override !== undefined) lines.push(t(lang, 'mcp.info.override', { v: live.override }));
+    if (s === null && live.transport !== '') pushInfoLines(lines, t(lang, 'mcp.info.transport', { v: live.transport }), width);
+    if (live.error !== undefined) pushInfoLines(lines, t(lang, 'mcp.info.error', { v: live.error }), width);
+    if (live.override !== undefined) pushInfoLines(lines, t(lang, 'mcp.info.override', { v: live.override }), width);
   }
   return lines;
 }
 
 export function pkgInfoLines(p: PkgItem, check: PkgCheck, latest: Record<string, string>, L: Layout, useColor: boolean, lang: string = 'ru'): string[] {
-  const lines = [
-    c(ANSI.bold, useColor) + p.name + c(ANSI.reset, useColor),
-    t(lang, 'pkg.source', { v: p.source }),
-    t(lang, 'pkg.version', { v: p.version ?? '—' }),
-    updateLine(p, check, latest, lang),
-    t(lang, 'pkg.extensions', { n: p.extensions.length }) + '  ' + t(lang, 'pkg.skills', { n: p.skills.length }),
-  ];
-  if (p.description) lines.push(truncateVisible(p.description, L.rightWidth - 1));
+  // Строки переносятся по ширине панели (`pushInfoLines`), а не режутся: длинный git:-источник
+  // резался padRight и в правой колонке, и в левой (одноколоночная раскладка), и хвост терялся.
+  const width = infoLineWidth(L);
+  const lines = [c(ANSI.bold, useColor) + p.name + c(ANSI.reset, useColor)];
+  pushInfoLines(lines, t(lang, 'pkg.source', { v: p.source }), width);
+  pushInfoLines(lines, t(lang, 'pkg.version', { v: p.version ?? '—' }), width);
+  pushInfoLines(lines, updateLine(p, check, latest, lang), width);
+  // Строка счётчиков не переносится: `wrapVisible` сворачивает двойной пробел-разделитель,
+  // а длина её ограничена числами.
+  lines.push(t(lang, 'pkg.extensions', { n: p.extensions.length }) + '  ' + t(lang, 'pkg.skills', { n: p.skills.length }));
+  if (p.description) pushInfoLines(lines, p.description, width);
   return lines;
 }
 

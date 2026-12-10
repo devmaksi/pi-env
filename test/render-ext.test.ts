@@ -1001,6 +1001,101 @@ test('кадр resolve/gap в одноколоночной раскладке: �
   }
 });
 
+// ─── перенос длинных строк инфо-панелей вне resolve/gap ─────────────
+
+// Тот же класс, что и у суб-экранов resolve/gap: `pkgInfoLines`/`mcpInfoLines` печатали
+// длинные значения (git:-источник, команда/аргументы сервера) без переноса, и `padRight`
+// резал их и в правой колонке (двухколоночная), и в левой (одноколоночная, строки
+// инфо-панели дописываются в левую): хвост терялся там, где описано действие.
+
+// Все куски перенесённой строки видны и ни одна строка не шире панели: в двухколоночной
+// раскладке — правая колонка, в одноколоночной — левая (перенос идёт по ctx.inner).
+function assertInfoPanelWrapped(
+  state: AppState,
+  envs: Environment[],
+  width: number,
+  renderTab: (s: AppState, c: ReturnType<typeof sectionCtx>) => { left: string[]; right: string[] },
+  texts: string[],
+): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  const sec = renderTab(state, ctx);
+  const width2 = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  const side = ctx.twoCol ? sec.right : sec.left;
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, width2)) {
+      assert.ok(side.includes(piece), `w=${width}: кусок «${piece}» строки «${text}» не найден на панели`);
+    }
+  }
+  const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  const list = ctx.twoCol ? sec.right : sec.left;
+  assert.ok(
+    list.every((l) => visibleWidth(l) <= limit),
+    `w=${width}: строка инфо-панели шире ${limit} клеток`,
+  );
+}
+
+test('вкладка «Расширения»: длинный git-источник пакета переносится, а не обрезается', () => {
+  const longSrc = 'git:github.com/devmaksi/pi-env-showcase-extensions-with-a-very-long-name';
+  const p: PkgItem = {
+    source: longSrc, name: 'showcase-ext',
+    path: '/store/git/github.com/devmaksi/pi-env-showcase-extensions-with-a-very-long-name',
+    version: null, description: null, extensions: [], skills: [],
+  };
+  const envsGit = [env('dev-supo', [longSrc])];
+  const state: AppState = { ...st, storePackages: [p], selected: 0 };
+  const srcLine = t('ru', 'pkg.source', { v: longSrc });
+  for (const width of [100, 72, 50, 40]) {
+    assertInfoPanelWrapped(state, envsGit, width, (s, c) => renderExtTab(s.ext, c), [srcLine]);
+  }
+});
+
+test('вкладка «Расширения»: «нет файлов» — длинный источник переносится (обе раскладки)', () => {
+  const longSrc = 'git:github.com/devmaksi/pi-env-showcase-extensions-with-a-very-long-name';
+  const p: PkgItem = {
+    source: longSrc, name: 'showcase-ext',
+    path: '/store/git/x', version: null, description: null, extensions: [], skills: [], missing: true,
+  };
+  const envsGit = [env('dev-supo', [longSrc])];
+  const state: AppState = { ...st, storePackages: [p], selected: 0 };
+  const srcLine = t('ru', 'pkg.source', { v: longSrc });
+  for (const width of [100, 50]) {
+    assertInfoPanelWrapped(state, envsGit, width, (s, c) => renderExtTab(s.ext, c), [srcLine]);
+  }
+});
+
+// Ширина панели кадра: правая колонка в двухколоночной раскладке, внутренняя ширина
+// кадра в одноколоночной (та же формула, что у computeLayout/pushInfoLine).
+function panelWidth(width: number): number {
+  const inner = width - 2;
+  return width >= 62 ? inner - Math.floor(inner / 2) - 1 : inner;
+}
+
+// Кадр: ровно height строк фиксированной видимой ширины, и ВСЕ куски перенесённых строк
+// видны в кадре — под мутацией «без переноса» хвост терялся бы за границей колонки.
+test('кадр вкладки «Расширения» с длинным git-источником: куски видны, рамка цела', () => {
+  const longSrc = 'git:github.com/devmaksi/pi-env-showcase-extensions-with-a-very-long-name';
+  const p: PkgItem = {
+    source: longSrc, name: 'showcase-ext',
+    path: '/store/git/x', version: null, description: null, extensions: [], skills: [],
+  };
+  const envsGit = [env('dev-supo', [longSrc])];
+  const state: AppState = { ...st, storePackages: [p], selected: 0 };
+  const srcLine = t('ru', 'pkg.source', { v: longSrc });
+  for (const width of [100, 72, 50, 40]) {
+    const s = render({ state, envs: envsGit, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+    for (const piece of wrapVisible(srcLine, panelWidth(width))) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не виден в кадре`);
+    }
+  }
+});
+
 // ─── объявление реестра без файлов пакета в <store>/npm ──────────────
 
 // Такое объявление переживает сбой `pi install`, ручную чистку дерева и переезд PI_ENV_STORE.

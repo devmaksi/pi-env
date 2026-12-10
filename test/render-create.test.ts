@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { render } from '../src/render.js';
+import { render, wrapVisible, visibleWidth } from '../src/render.js';
+// Симуляция терминала (lastCol/wide) — общий хелпер test/helpers-frame.ts.
+import { lastCol, wide } from './helpers-frame.js';
 import { initialState, freshCreate, freshEdit, type AppState, type CreateState } from '../src/state.js';
 import type { Catalog } from '../src/catalog.js';
 import { renderCreate } from '../src/sections.js';
@@ -444,4 +446,54 @@ test('форма: пикер инструментов без связи — ка
   const plain = render({ state: createState({ view: 'tools', cursor: 0 }), envs, width: 62, height: 12, root: '/root', useColor: false, status: null });
   assert.ok(plain.includes('searxng-search.ts'), plain);
   assert.ok(!plain.includes('pkg/foreign.ts'), plain);
+});
+
+// ─── длинная ошибка формы переносится, а не обрезается ───────────────
+
+// Тот же класс, что и у pkgInfoLines/mcpInfoLines: cr.error может нести длинный текст
+// сбоя команды (stderr), и он печатался без переноса — padRight резал его в обеих
+// раскладках, и хвост ошибки терялся.
+const LONG_FORM_ERROR = 'Команда «pi install npm:pkg» завершилась с кодом 1: EPACKAGENAMEINVALID — имя пакета не может содержать пробелы и заглавные буквы, переименуйте пакет и повторите попытку';
+
+function assertCreatePanelWrapped(state: AppState, width: number, text: string): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  const sec = renderCreate(state.create!, ctx);
+  const side = ctx.twoCol ? sec.right : sec.left;
+  const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  for (const piece of wrapVisible(text, limit)) {
+    assert.ok(side.includes(piece), `w=${width}: кусок «${piece}» не найден на панели формы`);
+  }
+  assert.ok(side.every((l) => visibleWidth(l) <= limit), `w=${width}: строка панели формы шире ${limit} клеток`);
+}
+
+test('форма создания: длинная ошибка переносится, а не обрезается (обе раскладки)', () => {
+  const errLine = '⚠ ' + LONG_FORM_ERROR;
+  for (const width of [90, 72, 50, 40]) {
+    assertCreatePanelWrapped(createState({ error: LONG_FORM_ERROR }), width, errLine);
+  }
+});
+
+test('список пакетов формы: длинная ошибка переносится (обе раскладки)', () => {
+  const errLine = '⚠ ' + LONG_FORM_ERROR;
+  for (const width of [90, 50]) {
+    assertCreatePanelWrapped(createState({ view: 'packages', cursor: 0, error: LONG_FORM_ERROR }), width, errLine);
+  }
+});
+
+// Кадр: ровно height строк фиксированной видимой ширины, и ВСЕ куски перенесённой
+// ошибки видны в кадре — под мутацией «без переноса» хвост терялся бы за границей.
+test('кадр формы с длинной ошибкой: куски видны, рамка цела', () => {
+  const errLine = '⚠ ' + LONG_FORM_ERROR;
+  for (const width of [50, 40]) {
+    const s = render({ state: createState({ error: LONG_FORM_ERROR }), envs, width, height: 24, root: '/root', useColor: false, status: null });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    for (const piece of wrapVisible(errLine, width - 2)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не виден в кадре`);
+    }
+  }
 });
