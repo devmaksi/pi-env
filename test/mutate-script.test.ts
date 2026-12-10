@@ -375,6 +375,28 @@ test('mutate: дифф обрезан — потолок строк (марке�
   t.after(() => rmSync(backup, { force: true }));
 });
 
+test('mutate: git недоступен — честное сообщение с командой ручного сравнения, конфликт не изменился', (t) => {
+  const fx = fixture(t);
+  const external = 'внешняя правка без git';
+  // Пустой PATH: spawnSync('git') получает ENOENT (error), а не код — фолбэк-ветка.
+  // Сам mutate и --run живут на абсолютных путях (process.execPath, /bin/sh для shell),
+  // поэтому пустой PATH ломает ТОЛЬКО поиск git.
+  const r = runMutate(
+    [
+      '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+      '--run', `${process.execPath} -e "require('fs').writeFileSync('${fx.file}', '${external}')"`,
+    ],
+    { env: { ...process.env, PATH: '/nonexistent-dir' } },
+  );
+  assert.equal(r.code, 0, 'вердикт конфликта не изменился');
+  assert.match(r.stderr, /не совпадает с записанной мутацией/, 'предупреждение на месте');
+  assert.match(r.stderr, /дифф получить не удалось — сравните вручную: git diff --no-index/, 'честная причина и команда ручного сравнения');
+  assert.doesNotMatch(r.stderr, /diff --git/, 'диффа нет — git не запускался');
+  assert.equal(read(fx.file), external, 'чужая правка выжила и на фолбэке');
+  const backup = backupPathFrom(r.stderr);
+  t.after(() => rmSync(backup, { force: true }));
+});
+
 // --- Сигнал во время долгого --run: restore вне finally, код 130, ребёнок снят ----------
 
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
