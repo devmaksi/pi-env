@@ -1042,20 +1042,24 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
 }
 
 /**
- * Строка инфо-панели: длинный текст переносится по ширине правой колонки, а не режется —
+ * Строка инфо-панели: длинный текст переносится по ширине колонки, а не режется —
  * оборванная подсказка теряет смысл там, где описано разрушительное действие
  * (`ext.gap.apply`, git:-источники в «В хранилище сейчас / Уйдёт из хранилища»). Перенос
  * — по видимым клеткам (`wrapVisible`) и ДО стилей: ANSI в тексте переноса нет, а каждый
  * кусок строки получает тот же стиль, что и целая. В одноколоночной раскладке правая
- * колонка не рисуется (`rightWidth` = 0) — строка идёт как есть.
+ * колонка не рисуется (`rightWidth` = 0), и `renderExtTab` дописывает эти строки в левую,
+ * где `padRight` режет их по внутренней ширине кадра — перенос идёт по `ctx.inner`:
+ * иначе длинная подсказка теряла бы хвост и в узком терминале (та же причина, что и
+ * у переноса по правой колонке).
  */
 function pushInfoLine(right: string[], ctx: Ctx, text: string, style?: (s: string) => string): void {
   const styled = style === undefined ? (s: string): string => s : style;
-  if (ctx.L.rightWidth <= 0) {
+  const width = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+  if (width <= 0) {
     right.push(styled(text));
     return;
   }
-  for (const piece of wrapVisible(text, ctx.L.rightWidth)) right.push(styled(piece));
+  for (const piece of wrapVisible(text, width)) right.push(styled(piece));
 }
 
 /**

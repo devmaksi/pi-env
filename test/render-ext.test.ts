@@ -908,6 +908,99 @@ test('кадр суб-экранов resolve/gap на ширинах 100 и 72: 
   }
 });
 
+// Одноколоночная раскладка (ширина < 62): правая колонка не рисуется, renderExtTab
+// дописывает строки инфо-панели в левую, где padRight режет их по внутренней ширине кадра.
+// Если ветка отдаёт строку как есть (прежний откат при rightWidth <= 0), длинная подсказка
+// (ext.gap.apply — 51 клетка) и git-источники теряют хвост: перенос обязан идти по ctx.inner.
+// Проверка — по кускам wrapVisible по ctx.inner: под мутацией «как есть» целая строка
+// не совпадает ни с одним куском переноса, и хвост теряется.
+function assertInfoLinesWrappedNarrow(state: AppState, envs: Environment[], width: number, texts: string[]): void {
+  const ctx = sectionCtx(state, width, 24, envs);
+  assert.equal(ctx.twoCol, false, `w=${width}: раскладка не одноколоночная`);
+  const sec = renderExtTab(state.ext, ctx);
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, ctx.inner)) {
+      assert.ok(sec.left.includes(piece), `w=${width}: кусок «${piece}» строки «${text}» не найден в левой колонке`);
+    }
+  }
+}
+
+test('одноколоночная раскладка: инфо-панель resolve/gap переносится по ctx.inner, а не обрезается', () => {
+  const gapEnvs = [env('dev-supo', [GIT_LONG])];
+  const gapState: AppState = {
+    ...st,
+    ext: freshExt({ view: 'gap', cursor: 0 }),
+    storeGaps: [{ identity: GIT_LONG, declared: GIT_LONG, registered: [] }],
+  };
+  const resolveEnvs = [env('dev-supo', [GIT_LONG]), env('dev-vtb', [GIT_REF])];
+  const resolveState: AppState = {
+    ...st,
+    storeRegistry: [GIT_REF],
+    ext: freshExt({ view: 'resolve', conflictName: GIT_LONG, cursor: 0 }),
+  };
+  for (const width of [50, 40]) {
+    assertInfoLinesWrappedNarrow(gapState, gapEnvs, width, [
+      t('ru', 'ext.gap.apply'),
+      t('ru', 'ext.gap.declared', { v: GIT_LONG }),
+      t('ru', 'ext.conflict.will-install', { v: GIT_LONG }),
+    ]);
+    assertInfoLinesWrappedNarrow(resolveState, resolveEnvs, width, [
+      GIT_LONG,
+      t('ru', 'ext.conflict.in-store', { v: GIT_REF }),
+      t('ru', 'ext.conflict.will-remove', { v: GIT_REF }),
+      t('ru', 'ext.conflict.will-install', { v: GIT_LONG }),
+    ]);
+  }
+});
+
+// Кадр одноколоночной раскладки: ровно height строк фиксированной видимой ширины, и
+// ВСЕ куски перенесённых строк видны в кадре — прежний откат «как есть» резал бы их
+// по внутренней ширине (padRight), и хвост подсказки/источника терялся бы.
+test('кадр resolve/gap в одноколоночной раскладке: перенос не ломает рамку, куски строк видны', () => {
+  const gapEnvs = [env('dev-supo', [GIT_LONG])];
+  const gapState: AppState = {
+    ...st,
+    ext: freshExt({ view: 'gap', cursor: 0 }),
+    storeGaps: [{ identity: GIT_LONG, declared: GIT_LONG, registered: [] }],
+  };
+  const resolveEnvs = [env('dev-supo', [GIT_LONG]), env('dev-vtb', [GIT_REF])];
+  const resolveState: AppState = {
+    ...st,
+    storeRegistry: [GIT_REF],
+    ext: freshExt({ view: 'resolve', conflictName: GIT_LONG, cursor: 0 }),
+  };
+  for (const [state, envs, texts] of [
+    [gapState, gapEnvs, [
+      t('ru', 'ext.gap.apply'),
+      t('ru', 'ext.gap.declared', { v: GIT_LONG }),
+      t('ru', 'ext.conflict.will-install', { v: GIT_LONG }),
+    ]],
+    [resolveState, resolveEnvs, [
+      GIT_LONG,
+      t('ru', 'ext.conflict.in-store', { v: GIT_REF }),
+      t('ru', 'ext.conflict.will-remove', { v: GIT_REF }),
+      t('ru', 'ext.conflict.will-install', { v: GIT_LONG }),
+    ]],
+  ] as const) {
+    for (const width of [50, 40]) {
+      const inner = width - 2;
+      const s = render({ state, envs, width, height: 24, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 24, `w=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+      }
+      for (const text of texts) {
+        for (const piece of wrapVisible(text, inner)) {
+          assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» строки «${text}» не виден в кадре`);
+        }
+      }
+    }
+  }
+});
+
 // ─── объявление реестра без файлов пакета в <store>/npm ──────────────
 
 // Такое объявление переживает сбой `pi install`, ручную чистку дерева и переезд PI_ENV_STORE.
