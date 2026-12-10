@@ -591,7 +591,7 @@ test('суб-экран resolve: PgUp/PgDn ходят по источникам 
 const compItem = (over: Partial<ArtifactCompItem> = {}): ArtifactCompItem => ({
   root: 'skills', item: 'gamma',
   visible: ['dev-java'], disabled: [{ env: 'dev-supo', via: ['entry'] }],
-  objectForm: [], manageable: true, ...over,
+  objectForm: [], opaque: [], manageable: true, ...over,
 });
 
 const compTab = (items: ArtifactCompItem[]): AppState => ({
@@ -681,6 +681,27 @@ test('подтверждение состава: Enter — composing; предм
   let m: AppState = { ...compTab([noVictims]), ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'gamma', on: true } }) };
   m = reducer(m, 'enter', rc([]));
   assert.equal(m.ext!.view, 'artifact-confirm', 'Enter по предмету без жертв молчит');
+});
+
+test('подтверждение состава: предмет исчез из снимка — Enter молчит', () => {
+  // Снимок мог пересчтаться, пока экран открыт: предмет удалён из общего каталога (внешне),
+  // а compose на него всё ещё указывает. Enter, прошедший по мёртвому предмету, запустил бы
+  // очередь, которая пишет `-`-записи несуществующего предмета во все связанные окружения,
+  // и статус рапортовал бы «состав записан» без изменения (находка 1 ревью f95b2f7).
+  const s: AppState = { ...compTab([compItem({ item: 'other' })]), ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'gamma', on: true } }) };
+  assert.equal(reducer(s, 'enter', rc([])).ext!.view, 'artifact-confirm', 'предмета нет в снимке — Enter молчит');
+  // пустой снимок — то же правило
+  const e: AppState = { ...compTab([]), ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'gamma', on: true } }) };
+  assert.equal(reducer(e, 'enter', rc([])).ext!.view, 'artifact-confirm');
+});
+
+test('подтверждение состава: opaque-окружения входят в on-жертвы', () => {
+  // Снявших нет, но окружение с неразобранной `!`-записью корня получает `+<путь>` вслепую —
+  // его запись изменяется, и подтверждение обязано считать его жертвой (находка 2 ревью f95b2f7).
+  // Цель on достижима ↑↓ на экране подтверждения (по умолчанию — off, когда `disabled` пусто).
+  const it = compItem({ visible: ['dev-java'], disabled: [], opaque: ['dev-x'] });
+  const s: AppState = { ...compTab([it]), ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'gamma', on: true } }) };
+  assert.equal(reducer(s, 'enter', rc([])).ext!.view, 'composing', 'очередь тронет opaque-окружение — Enter не молчит');
 });
 
 test('composing — не процесс (синхронная файловая операция), compose-result закрывает экран', () => {

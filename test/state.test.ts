@@ -66,7 +66,7 @@ test('listLength', () => {
   assert.equal(listLength('extensions', 0, 3, { ...initialState(), orphanSnapshots: [] }), 5);
   // Строка «Общий состав артефактов» — та же условность: только когда в общем каталоге есть
   // предметы, и её индекс зависит от того, стоит ли она ПЕРЕД строками чистки.
-  const compItem = { root: 'skills' as const, item: 'e2e', visible: ['e0'], disabled: [], objectForm: [], manageable: true };
+  const compItem = { root: 'skills' as const, item: 'e2e', visible: ['e0'], disabled: [], objectForm: [], opaque: [], manageable: true };
   assert.equal(listLength('extensions', 0, 3, { ...initialState(), artifactComp: [compItem] }), 6);
   assert.equal(listLength('extensions', 0, 3, {
     ...initialState(), artifactComp: [compItem], storeOrphans: ['npm:x'],

@@ -163,9 +163,11 @@ function extArtifactConfirm(state: AppState, ext: ExtState, action: Action): App
   if (action === 'esc') return { ...state, ext: { ...ext, view: 'artifacts' } };
   if (action === 'enter') {
     const item = findCompItem(state.artifactComp, compose);
-    // Снимок мог пересчтаться, пока экран открыт: если жертв не осталось, Enter молчит —
-    // запись ушла бы вхолостую, а статус рапортовал бы «записано» без изменения.
-    if (item !== undefined && compVictims(item, compose.on).length === 0) return state;
+    // Снимок мог пересчтаться, пока экран открыт: если предмет исчез из него (внешнее удаление
+    // из общего каталога) или жертв не осталось, Enter молчит — запись ушла бы вхолостую
+    // (мёртвому предмету достались бы `-`-записи во всех связанных), а статус рапортовал бы
+    // «записано» без изменения.
+    if (item === undefined || compVictims(item, compose.on).length === 0) return state;
     return { ...state, ext: { ...ext, view: 'composing' } };
   }
   return null;

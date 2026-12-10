@@ -76,6 +76,27 @@ test('artifactComposition: предметы всех корней, видимо�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('artifactComposition: неразобранная !-запись корня → окружение в opaque (on-жертва)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'picomp-'));
+  try {
+    const store = sandbox(dir);
+    // extglob-маску pi-env не разбирает: она могла бы снять ЛЮБОЙ предмет корня, поэтому
+    // окружение входит в opaque каждого предмета этого корня и остаётся видимым
+    const e0 = linkedEnv(dir, 'e0', ['skills'], { skills: ['!skills/@(ga|mma)'] });
+    const e1 = linkedEnv(dir, 'e1', ['skills'], { skills: ['-skills/gamma'] });
+    const comp = artifactComposition([e0, e1], store);
+    const gamma = comp.find((c) => c.root === 'skills' && c.item === 'gamma')!;
+    assert.deepEqual(gamma.visible, ['e0'], 'маска не разбирается — предмет считается видимым');
+    assert.deepEqual(gamma.disabled, [{ env: 'e1', via: ['entry'] }]);
+    assert.deepEqual(gamma.opaque, ['e0'], 'неразобранная маска — в on-жертвы');
+    // opaque — у всех предметов корня: маска могла задевать любой из них
+    for (const it of comp.filter((c) => c.root === 'skills')) assert.deepEqual(it.opaque, ['e0']);
+    // маска одного корня не касается предметов другого
+    const alpha = comp.find((c) => c.root === 'extensions')!;
+    assert.deepEqual(alpha.opaque, [], 'маска корня skills не входит в opaque предметов extensions');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('artifactComposition: !glob — механизм снятия `glob` (a4)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'picomp-'));
   try {
@@ -140,19 +161,23 @@ test('artifactComposition: несвязанный корень не получа
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('compVictims: on — снявшие, off — видящие минус object-форма', () => {
+test('compVictims: on — снявшие плюс opaque-маски, off — видящие минус object-форма', () => {
   const item: ArtifactCompItem = {
     root: 'skills', item: 'gamma',
     visible: ['e0', 'e1', 'e2'], disabled: [{ env: 'e3', via: ['entry'] }],
-    objectForm: ['e1'], manageable: true,
+    objectForm: ['e1'], opaque: ['e4', 'e3'], manageable: true,
   };
-  assert.deepEqual(compVictims(item, true), ['e3'], 'on: жертвы — снявшие');
+  // on: жертвы — снявшие (e3) и окружения с неразобранной маской (e4; e3 уже в списке — дубля нет):
+  // очередь дописывает `+` вслепую и тем, у кого маска могла не задевать предмет — записи меняются у обоих
+  assert.deepEqual(compVictims(item, true), ['e3', 'e4'], 'on: жертвы — снявшие + opaque без дублей');
   assert.deepEqual(compVictims(item, false), ['e0', 'e2'], 'off: жертвы — видящие без object-формы');
+  // object-форма не жертва ни в одну сторону (очередь её пропускает)
+  assert.ok(!compVictims(item, true).includes('e1') && !compVictims(item, false).includes('e1'));
 });
 
 test('openComposeTarget: цель — противоположность текущему состоянию', () => {
   const base = {
-    root: 'skills' as const, item: 'gamma', manageable: true, objectForm: [] as string[],
+    root: 'skills' as const, item: 'gamma', manageable: true, objectForm: [] as string[], opaque: [] as string[],
     visible: [] as string[], disabled: [] as Array<{ env: string; via: Array<'glob' | 'entry'> }>,
   };
   // Никто не снимал → цель off (скрыть во всех связанных)
@@ -163,7 +188,7 @@ test('openComposeTarget: цель — противоположность тек�
 
 test('openComposeTarget: нет жертв — null (Enter молчит)', () => {
   const base = {
-    root: 'skills' as const, item: 'gamma', manageable: true, objectForm: [] as string[],
+    root: 'skills' as const, item: 'gamma', manageable: true, objectForm: [] as string[], opaque: [] as string[],
     visible: [] as string[], disabled: [] as Array<{ env: string; via: Array<'glob' | 'entry'> }>,
   };
   // Пустой предмет (нет связанных окружений)

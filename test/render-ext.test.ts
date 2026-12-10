@@ -1930,7 +1930,7 @@ test('кадр вкладки «Расширения» с длинным scoped-
 const compItem = (over: Partial<ArtifactCompItem> = {}): ArtifactCompItem => ({
   root: 'skills', item: 'e2e',
   visible: ['dev-supo', 'admin'], disabled: [{ env: 'test-ai', via: ['entry'] }],
-  objectForm: [], manageable: true, ...over,
+  objectForm: [], opaque: [], manageable: true, ...over,
 });
 
 const compState = (selected: number, items: ArtifactCompItem[] = [compItem()]): AppState => ({
@@ -2047,6 +2047,42 @@ test('подтверждение состава: цель off перечисля
   assert.ok(lines.some((l) => l.includes('dev-supo')), s);
   // объяснение object-формы переносится: начало строки видно в кадре
   assert.ok(s.includes('settings.skills'), s);
+});
+
+test('подтверждение состава: opaque-окружения в списке жертв (находка 2 ревью f95b2f7)', () => {
+  const items = [compItem({ visible: ['dev-supo', 'admin'], disabled: [{ env: 'test-ai', via: ['entry'] }], opaque: ['dev-x'] })];
+  const state: AppState = {
+    ...compState(0, items),
+    ext: freshExt({ view: 'artifact-confirm', compose: { root: 'skills', item: 'e2e', on: true } }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  // Жертвы on — снявший (test-ai) и окружение с неразобранной маской (dev-x): очередь тронет обоих,
+  // подтверждение обязано перечислить обоих, а не только снявших
+  assert.ok(s.includes(t('ru', 'ext.comp.will-change', { n: 2 })), s);
+  assert.ok(s.includes('test-ai'), s);
+  assert.ok(s.includes('dev-x'), s);
+});
+
+test('суб-экран состава: длинное имя предмета переносится, а не режется (находка 3 ревью f95b2f7)', () => {
+  const item = 'deep/'.repeat(8) + 'very-long-skill-name';
+  const name = 'skills/' + item;
+  const items = [compItem({ item, visible: ['dev-supo'], disabled: [] })];
+  const state: AppState = { ...compState(0, items), ext: freshExt({ view: 'artifacts', cursor: 0 }) };
+  const envs = purgeEnv();
+  for (const width of [90, 72, 50, 40]) {
+    const s = render({ state, envs, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}`);
+    }
+    const ctx = sectionCtx(state, width, 24, envs);
+    const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    for (const piece of wrapVisible(name, limit)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» имени предмета не виден в кадре`);
+    }
+  }
 });
 
 test('composing: синхронная запись — без «прервать», без счётчика', () => {

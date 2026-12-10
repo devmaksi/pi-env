@@ -31,6 +31,14 @@
   эмодзи и каретка не влезают; границы кадра стоят на своих колонках в обеих моделях
   клеток (резерв CUP для широких символьных последовательностей) — `cjk_checks`
   (фаза `cjk`);
+* суб-экран «Общий состав артефактов» (карточка «PTY-фаза суб-экрана «Общий состав
+  артефактов»»): строка вкладки → Enter → суб-экран → Enter по предмету → подтверждение
+  → второй Enter → запись состава (`doComposeArtifacts` пишет `settings.json` всем
+  связанным окружениям): парные проверки кадра и диска, молчание `agents/` (Enter по
+  предмету без состава подтверждения не открывает), object-форма вне жертв и не
+  перезаписана, ноль pi-команд (синхронная операция) — `compose_checks` (фаза
+  `compose`, свой корень песочницы: связанные артефактные корни и предметы в общем
+  каталоге);
 * текстовое поле честно говорит причину отказа — Enter по имени с кириллицей даёт
   строку `err.name-invalid`, а не молчаливое копирование;
 * операция общего хранилища (строка «Хранилище» формы окружения) делает симлинки
@@ -328,6 +336,35 @@ M_CONFLICT_UNPARSED = (f"Конфликт «{PI_UNPINNED}» в хранилищ�
 # общий факт включения («Хранилище включено…») неважнее причины.
 M_ENABLE_UNPARSED = ("Реестр хранилища не разбирается — объявления пакетов не добавлены "
                      "в хранилище")
+# Фаза `compose` (общий состав артефактов): песочница со своим корнем — связанные
+# артефактные корни и предметы в общем каталоге (фикстура-образец —
+# `rootWithLinkedSkills()` в test/app-store.test.ts, расширенная вторым корнем):
+# c0 снял предмет `skills/e2e` `-`-записью, c1 держит object-форму `settings.skills`
+# (deprecated-запись pi мигрирует сам: виден, но вне жертв и помечен), предмет
+# `agents/doc` состава не имеет — Enter по нему молчит. Маркеры — живые строки
+# src/locales/ru.json; длинные (заметка agents/, object-форма) режутся колонкой,
+# поэтому маркер — видимое начало (тот же расчёт, что у M_STORE_UNREADABLE).
+COMP_ENVS = ("c0", "c1")
+COMP_SKILL_ITEM = "e2e"
+COMP_AGENTS_ITEM = "doc"
+COMP_DISABLED_ENTRY = "-skills/e2e"
+COMP_OBJECT_FORM = {"customDirectories": []}
+M_COMP_ROW = "Общий состав артефактов (2)"  # btn.artifact-comp {n: 2}: предмета два
+M_COMP_INFO = "Предметы общего каталога: кто их видит"  # начало ext.comp.info: строка переносится
+# по ширине панели (pushInfoLine), полный текст не появляется непрерывным — маркер — первый
+# фрагмент (тот же расчёт, что у M_STORE_UNREADABLE)
+M_COMP_SKILL_ROW = "> skills/e2e"  # суб-экран: выделенная строка предмета (префикс "> ")
+M_COMP_DISABLED_SUFFIX = "⚠ снято: 1"  # ext.comp.row-disabled {n: 1} (композиция: '  ⚠ ' + значение)
+M_COMP_VIA_ENTRY = "c0: -запись"  # ext.comp.via.entry: механизм снятия '-записью'
+M_COMP_OBJECT_FORM = "settings.skills в объектной форме"  # начало ext.comp.object-form {root: skills}
+M_COMP_HINT = "Enter — отметить состав для всех окружений"  # ext.comp.hint.enter
+M_AGENTS_ROW = "> agents/doc"  # суб-экран: курсор на предмете без состава
+M_AGENTS_NOTE = "agents/ — общий каталог"  # начало envs.artifacts.agents (строка длинная)
+M_COMP_TARGET = "Включить во всех окружениях: skills/e2e"  # ext.comp.target-on + ': ' + корень/предмет
+M_COMP_CONFIRM_HINT = "↑↓ — цель, Enter — применить"  # ext.comp.target.hint
+M_COMP_WILL = "Изменят записи 1 окружений:"  # ext.comp.will-change {n: 1}: object-форма вне жертв
+M_COMP_DONE = "Состав записан: 1 окружений"  # начало status.comp-applied {n: 1}
+M_COMP_SKIP = "Пропущено (object-форма settings): 1"  # status.comp-skipped {n: 1}
 # Реестры фаз unparsable: файл ЧИТАЕТСЯ терпимым парсером pi-env (trailing commas —
 # политика терпимости читателя pi-env), но строгий JSON.parse pi на нём падает:
 # `storeRegistryUnparsable` → true. Guard обязан отказать операции до pi-команд и сам
@@ -647,6 +684,43 @@ def make_enable_agent(path: Path) -> None:
     write_json(path / "models.json", {"providers": {"p1": {"models": [{"id": "m1"}]}}})
 
 
+def make_compose_root(path: Path) -> None:
+    """Корень фазы «compose»: связанные артефактные корни с предметами в общем каталоге.
+
+    Фикстура-образец — `rootWithLinkedSkills()` в test/app-store.test.ts, расширенная
+    вторым корнем: `skills/` с предметом `e2e` (c0 снял его `-`-записью) и `agents/`
+    с предметом `doc` (состава нет — Enter по нему молчит). c1 держит object-форму
+    `settings.skills`: она видима, но вне жертв глобальной отметки и помечена в кадре.
+    Свой корень — потому что артефактные корни общего агента фикстуры переезжают в
+    хранилище на фазе «включение», и состав фазы не имеет права видеть их состояние.
+    """
+
+    path.mkdir(parents=True, exist_ok=True)
+    write_json(path / ".pi-env.json", {"language": "ru"})
+    store = path / ".store"
+    (store / "skills" / COMP_SKILL_ITEM).mkdir(parents=True)
+    (store / "skills" / COMP_SKILL_ITEM / "SKILL.md").write_text("# e2e\n", encoding="utf-8")
+    (store / "agents").mkdir(parents=True)
+    (store / "agents" / f"{COMP_AGENTS_ITEM}.md").write_text("# doc\n", encoding="utf-8")
+    write_json(store / "settings.json", {"packages": []})
+    for name in COMP_ENVS:
+        env = path / name
+        env.mkdir(parents=True)
+        (env / "skills").symlink_to(store / "skills", target_is_directory=True)
+        (env / "agents").symlink_to(store / "agents", target_is_directory=True)
+    write_json(path / COMP_ENVS[0] / "settings.json", {"skills": [COMP_DISABLED_ENTRY]})
+    write_json(path / COMP_ENVS[1] / "settings.json", {"skills": COMP_OBJECT_FORM})
+
+
+def make_compose_agent(path: Path) -> None:
+    """Каталог агента фазы «compose»: свой, чистый (как у «pgform»/«enable»): артефактные
+    корни общего агента фикстуры переезжают в хранилище на фазе «включение», и состав
+    фазы не имеет права видеть их состояние. Предметов общего каталога фазы у агента нет —
+    состав строят только связанные окружения (`rootLinks[root] === 'linked'`)."""
+
+    write_json(path / "settings.json", {"packages": []})
+
+
 def make_fixture(sandbox: Path) -> dict[str, Path]:
     """Чистая песочница: корень окружений, каталог «основного агента», окружение `e0`,
     корень фазы «пагинация» `page/` (p01..p27 — список длиннее кадра).
@@ -708,10 +782,15 @@ def make_fixture(sandbox: Path) -> dict[str, Path]:
     make_enable_root(enable_root)
     enable_agent = sandbox / "enable-unreadable-agent"
     make_enable_agent(enable_agent)
+    compose_root = sandbox / "compose"
+    make_compose_root(compose_root)
+    compose_agent = sandbox / "compose-agent"
+    make_compose_agent(compose_agent)
     return {"root": root, "agent": agent, "env": env, "home": home,
             "store": root / ".store", "page_root": page_root, "pgsub_root": pgsub_root,
             "pgform_root": pgform_root, "pgform_agent": pgform_agent,
             "enable_root": enable_root, "enable_agent": enable_agent,
+            "compose_root": compose_root, "compose_agent": compose_agent,
             "hangup": sandbox / HANGUP_DIR, "sigint": sandbox / SIGINT_DIR}
 
 
@@ -1016,6 +1095,11 @@ def apply_phase_setup(fx: dict[str, Path], name: str) -> None:
         registry_loop_setup(fx)
     elif name in ("store-unreadable", "store-unreadable-ext"):
         store_dir_setup_unreadable(fx)
+    elif name == "compose":
+        # Журнал вызовов подставки `pi` общий с предыдущими фазами (conflict/gap), а фаза
+        # сама pi звать не обязана (состав — синхронная файловая операция): журнал обнуляется,
+        # и проверка читает только свои записи.
+        truncate_pi_log(fx)
     elif name in (HANGUP_DIR, SIGINT_DIR):
         mutate_setup(fx, name)
     else:
@@ -1621,6 +1705,48 @@ def steps_cjk() -> list[Step]:
     ]
 
 
+def steps_compose() -> list[Step]:
+    """Фаза «compose»: суб-экран «Общий состав артефактов» — от строки вкладки до записи.
+
+    Путь: TAB → «Расширения» → ↓↓ (строка состава; гейт — панель строки, которая
+    появляется только при курсоре на ней) → Enter (суб-экран, курсор на `skills/e2e`)
+    → Enter (подтверждение: цель «включить», жертва c0) → Enter (запись состава:
+    c0 — `-`-запись снята, c1 object-форма пропущена). Зеркало `agents/` проверяет
+    молчание: Enter по предмету без состава не открывает подтверждение (кадр не
+    перерисовывается — шаг без гейта), Esc возвращает на вкладку (гейт — строка
+    состава, появившаяся в НОВОМ выводе), второй Enter перерисовывает суб-экран
+    (гейт — строка предмета). Статус записи ждёт шаг после второго Enter: операция
+    синхронная, экран `composing` даже не успевает отрисоваться.
+    """
+
+    return [
+        Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
+        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_EXT, per_key=0.0, after=0.4),
+        # ↓↓ → строка «Общий состав артефактов (2)»: гейт — панель строки в правой
+        # колонке (при курсоре на других строках её строки нет вовсе).
+        Step(keys=(DOWN, DOWN), wait_for=None, per_key=0.1, after=0.3),
+        Step(keys=(), wait_for=M_COMP_INFO, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_COMP_SKILL_ROW, per_key=0.0, after=0.3),
+        # ↓ → `agents/doc`: Enter по нему молчит (состава нет) — шаг без гейта,
+        # заметку кадра ждёт следующий шаг.
+        Step(keys=(DOWN,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=M_AGENTS_ROW, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_COMP_ROW, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_COMP_SKILL_ROW, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(), wait_for=M_COMP_TARGET, per_key=0.0, after=0.3),
+        Step(keys=(ENTER,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=M_COMP_DONE, per_key=0.0, after=0.5),
+        Step(keys=(ESC,), wait_for=None, per_key=0.0, after=0.3),
+        Step(keys=(), wait_for=EXIT_MARK, per_key=0.0, after=0.3),
+    ]
+
+
 # ---------------------------------------------------------------- проверки
 
 def expect(checks: list[tuple[bool, str]], ok: bool, label: str) -> None:
@@ -1829,6 +1955,96 @@ def cjk_checks(checks: list[tuple[bool, str]], text: str, fx: dict[str, Path], c
     expect(checks, not copies,
            "Enter с невалидным именем (环 и 😀 — не латиница) не создал копию окружения"
            + ("" if not copies else f": на диске {copies}"))
+
+
+def compose_checks(checks: list[tuple[bool, str]], text: str, fx: dict[str, Path],
+                   pi_log: list[tuple[str, list[str]]]) -> None:
+    """Общий состав артефактов (фаза «compose»): парные проверки кадра и диска.
+
+    Позитив: строка вкладки обещает работу (счётчик предметов), суб-экран показывает
+    предмет, кто его видит, кто снял и чем; подтверждение перечисляет жертвы до
+    применения (object-форма вне жертв — иначе запись стёрла бы её молча); статус
+    рапортует запись и пропуск object-формы. Негативы: на `agents/` подсказки Enter
+    и подтверждения нет — Enter по предмету без состава молчит (иначе мутация,
+    открывающая подтверждение на agents/, прошла бы). Окно негативов: от заметки
+    agents/ (якорь) до возврата на вкладку; якорь не найден — проверка падает
+    громко, а не вакуумно. Диск: `-`-запись c0 снята (patchSettings снимает ключ,
+    когда список пуст), object-форма c1 не перезаписана, симлинки корней целы
+    (состав — не переезд), pi-команд нет (операция синхронная).
+    """
+
+    root = fx["compose_root"]
+    c0 = root / COMP_ENVS[0]
+    c1 = root / COMP_ENVS[1]
+    store = root / ".store"
+    # — Кадр: строка вкладки, суб-экран, подтверждение, статус —
+    expect(checks, M_COMP_ROW in text,
+           "строка вкладки «Общий состав артефактов (2)»: строка обещает работу,"
+           " пока в общем каталоге есть предметы")
+    expect(checks, M_COMP_SKILL_ROW in text,
+           "суб-экран: выделенная строка предмета skills/e2e")
+    expect(checks, M_COMP_DISABLED_SUFFIX in text,
+           "суффикс строки предмета: кто снял (⚠ снято: 1)")
+    expect(checks, M_COMP_VIA_ENTRY in text,
+           "механизм снятия: c0 снял предмет `-`-записью (ext.comp.via.entry)")
+    expect(checks, M_COMP_OBJECT_FORM in text,
+           "object-форма settings.skills помечена (pi мигрирует её сам, состав не пишется)")
+    expect(checks, M_COMP_HINT in text,
+           "подсказка Enter на управляемом предмете")
+    expect(checks, M_AGENTS_ROW in text,
+           "курсор дошёл до предмета agents/doc (состава нет)")
+    expect(checks, M_AGENTS_NOTE in text,
+           "заметка agents/: общий каталог целиком, pi не читает его состав")
+    expect(checks, M_COMP_TARGET in text,
+           "подтверждение: цель «включить во всех окружениях: skills/e2e»")
+    expect(checks, M_COMP_WILL in text,
+           "подтверждение: список жертв до применения (object-форма вне жертв)")
+    expect(checks, M_COMP_CONFIRM_HINT in text,
+           "подсказка подтверждения (↑↓ — цель, Enter — применить)")
+    expect(checks, M_COMP_DONE in text,
+           "статус: состав записан (1 окружений)")
+    expect(checks, M_COMP_SKIP in text,
+           "статус: object-форма пропущена (1)")
+    # — Негативное окно: от заметки agents/ (якорь) до возврата на вкладку —
+    anchor = text.find(M_AGENTS_NOTE)
+    expect(checks, anchor >= 0, "негативное окно: якорь — заметка agents/ найдена")
+    end = text.find(M_COMP_ROW, anchor) if anchor >= 0 else -1
+    expect(checks, end >= 0,
+           "негативное окно: возврат на вкладку после предмета agents/ найден"
+           " (строка «Общий состав артефактов (2)» в НОВОМ выводе)")
+    window = text[anchor:end] if end >= 0 else (text[anchor:] if anchor >= 0 else "")
+    expect(checks, M_COMP_HINT not in window,
+           "на agents/ подсказки Enter нет: Enter по предмету без состава молчит"
+           + ("" if M_COMP_HINT not in window
+              else f": в окне видна подсказка «{M_COMP_HINT}» — Enter открыл бы действия"))
+    expect(checks, M_COMP_CONFIRM_HINT not in window,
+           "Enter по agents/ не открыл подтверждение: подсказки подтверждения в окне нет"
+           + ("" if M_COMP_CONFIRM_HINT not in window
+              else f": в окне видна подсказка «{M_COMP_CONFIRM_HINT}»"))
+    # — Диск: состав записан, object-форма и симлинки целы, pi не вызван —
+    s0 = read_json(c0 / "settings.json")
+    entry_gone = COMP_DISABLED_ENTRY not in (s0.get("skills") or [])
+    expect(checks, entry_gone,
+           "c0: `-`-запись снята (patchSettings снимает ключ, когда список пуст)"
+           + ("" if entry_gone else
+              f": settings.json всё ещё содержит «{COMP_DISABLED_ENTRY}»: "
+              + json.dumps(s0, ensure_ascii=False)))
+    s1 = read_json(c1 / "settings.json")
+    form_ok = s1.get("skills") == COMP_OBJECT_FORM
+    expect(checks, form_ok,
+           "c1: object-форма settings.skills не перезаписана (comp-skipped)"
+           + ("" if form_ok else
+              ": settings.skills = " + json.dumps(s1.get("skills"), ensure_ascii=False)))
+    for env in (c0, c1):
+        intact = all((env / name).is_symlink()
+                     and (env / name).resolve() == (store / name).resolve()
+                     for name in ("skills", "agents"))
+        expect(checks, intact,
+               f"{env.name}: симлинки skills/agents на общий корень целы"
+               " (состав — запись, а не переезд корней)")
+    expect(checks, not pi_log,
+           "состав — синхронная файловая операция: ноль pi-команд"
+           + ("" if not pi_log else f": журнал: {pi_log[:3]}"))
 
 
 def page_checks(checks: list[tuple[bool, str]], text: str) -> None:
@@ -2849,7 +3065,8 @@ def mutate_cleanup(phase: HangupPhaseRun) -> None:
 
 
 def debug_log_check(checks: list[tuple[bool, str]], fx: dict[str, Path]) -> None:
-    for key in ("root", "page_root", "pgsub_root", "pgform_root", "enable_root"):
+    for key in ("root", "page_root", "pgsub_root", "pgform_root", "enable_root",
+                "compose_root"):
         root = fx.get(key)
         if root is None:
             continue
@@ -3064,6 +3281,10 @@ PHASES = (
     ("pgsub", "pageJump суб-экрана", (M_T01,)),
     ("pgform", "pageJump пикера формы", (M_FT01,)),
     ("cjk", "CJK в поле имени копии", (M_CLONE, M_CJK_TRUNCATED, M_NAME_INVALID)),
+    ("compose", "общий состав артефактов",
+     (M_EXT, M_COMP_ROW, M_COMP_INFO, M_COMP_SKILL_ROW, M_COMP_DISABLED_SUFFIX,
+      M_COMP_VIA_ENTRY, M_COMP_OBJECT_FORM, M_COMP_HINT, M_AGENTS_ROW, M_AGENTS_NOTE,
+      M_COMP_TARGET, M_COMP_CONFIRM_HINT, M_COMP_WILL, M_COMP_DONE, M_COMP_SKIP)),
     (HANGUP_DIR, "закрытие терминала (SIGHUP)", (HANGUP_MARKER,)),
     (SIGINT_DIR, "Ctrl+C (SIGINT)", (SIGINT_MARKER,)),
 )
@@ -3099,7 +3320,8 @@ REGISTRY_MARKERS = {
 # конфликта/разрыва и состояние «путь не читается» вакуумны или падают на далёкой проверке;
 # «off» гасит то, что включил «on»; «page» сверяет состояние ПОСЛЕ «off»
 # (окружение со своими копиями, основной агент в хранилище). Фазы с собственными корнями
-# (page_root/pgsub_root/pgform_root/enable_root) и раскладочная «narrow» ни от чего не зависят.
+# (page_root/pgsub_root/pgform_root/enable_root/compose_root) и раскладочная «narrow»
+# ни от чего не зависят.
 PHASE_DEPS: dict[str, tuple[str, ...]] = {
     "repair": ("on",),
     "conflict": ("on",),
@@ -3177,6 +3399,8 @@ def steps_of(name: str, fx: dict[str, Path] | None = None) -> list[Step]:
         return steps_pgform()
     if name == "cjk":
         return steps_cjk()
+    if name == "compose":
+        return steps_compose()
     if name == "store-unreadable":
         return steps_store_unreadable()
     if name == "store-unreadable-ext":
@@ -3211,6 +3435,8 @@ def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespa
     # На корне фикстуры списки короткие (основной + e0, пустая корзина), scrollTop
     # всегда 0 — проверки прокрутки были бы вакуумными. «pgform» несёт и свой каталог
     # агента: extensions/ общего агента переехало в хранилище на фазе «включение».
+    # «compose» живёт на своём корне: состав строят связанные артефактные корни фазы,
+    # а артефактные корни общего агента переезжают в хранилище на фазе «включение».
     if name == "page":
         root = fx["page_root"]
     elif name == "pgsub":
@@ -3219,6 +3445,8 @@ def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespa
         root = fx["pgform_root"]
     elif name in ("enable-unreadable", "enable-unparsable"):
         root = fx["enable_root"]
+    elif name == "compose":
+        root = fx["compose_root"]
     else:
         root = fx["root"]
     if name == "pgform":
@@ -3227,6 +3455,10 @@ def run_phase(name: str, fx: dict[str, Path], dist: Path, args: argparse.Namespa
         # Свой каталог агента, как у «pgform»: общий агент фикстуры остаётся в хранилище
         # после фазы «включение» — диалог включения фазы не имеет права видеть его состояние.
         agent = fx["enable_agent"]
+    elif name == "compose":
+        # Свой каталог агента, как у «pgform»: состав фазы не имеет права видеть
+        # состояние артефактных корней общего агента (они переехали в хранилище).
+        agent = fx["compose_agent"]
     else:
         agent = fx["agent"]
     cols, rows = phase_dims(name, args)
@@ -3286,6 +3518,8 @@ def main(argv: Sequence[str]) -> int:
               "pgform_agent": sandbox / "pgform-agent",
               "enable_root": sandbox / "enable-unreadable",
               "enable_agent": sandbox / "enable-unreadable-agent",
+              "compose_root": sandbox / "compose",
+              "compose_agent": sandbox / "compose-agent",
               "hangup": sandbox / HANGUP_DIR, "sigint": sandbox / SIGINT_DIR}
         make_sandbox_bin(fx)
         make_page_root(sandbox / "page")
@@ -3294,6 +3528,8 @@ def main(argv: Sequence[str]) -> int:
         make_pgform_agent(sandbox / "pgform-agent")
         make_enable_root(sandbox / "enable-unreadable")
         make_enable_agent(sandbox / "enable-unreadable-agent")
+        make_compose_root(sandbox / "compose")
+        make_compose_agent(sandbox / "compose-agent")
     else:
         fx = make_fixture(sandbox)
 
@@ -3411,6 +3647,11 @@ def main(argv: Sequence[str]) -> int:
                 # Хук фазы: кадр (обрезанный участок, отрицательные переполнения, границы
                 # в обеих моделях клеток) и диск (Enter с невалидным именем не создал копию).
                 cjk_checks(checks, text, fx, cols)
+            elif name == "compose":
+                # Хук фазы: кадр (строка, суб-экран, подтверждение, статус; негативное окно
+                # agents/) и диск (`-`-запись снята, object-форма цела, симлинки целы,
+                # pi-команд нет — журнал обнулён setup'ом фазы).
+                compose_checks(checks, text, fx, read_pi_log(fx))
             elif name == "store-unreadable":
                 store_unreadable_checks(checks, text, fx)
             elif name == "store-unreadable-ext":

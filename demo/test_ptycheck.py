@@ -32,7 +32,10 @@ Delete==Backspace), позитивной стороне пагинации (`pag
 `scripts/mutate.mjs`, каждая мутация пути hangup роняет ровно свой check, обвязка фаз
 и setup-фикстура) и фазы «sigint» (тот же стенд, другой путь доставки: Ctrl+C → ISIG →
 SIGINT в fg-группу; маркер привязан к списку сигналов handler'а, каждая мутация пути
-роняет ровно свой check, фаза в PHASES и её setup пересоздаёт каталог) и пересборку dist
+роняет ровно свой check, фаза в PHASES и её setup пересоздаёт каталог), непустоту фазы
+«compose» (общий состав артефактов: `-`-запись снята, object-форма не перезаписана,
+на agents/ Enter молчит, связи целы, pi-команд нет — каждая мутация роняет свою
+проверку) и пересборку dist
 после сигнала в обеих фазах (предупреждение «пересборка dist не удалась» в stderr и
 свежесть mtime — каждая мутация роняет ровно свою проверку).
 """
@@ -58,11 +61,14 @@ from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJ
                            CSI_LEFT, CSI_PAGE_DOWN, CSI_PAGE_UP, CSI_SHIFT_RIGHT, GAP_NEW,
                            GAP_OLD, HANGUP_FIXTURE_TEXT, HANGUP_MARKER, HangupPhaseRun,
                            SIGINT_FIXTURE_TEXT, SIGINT_MARKER,
-                           M_ABOUT, M_CLONE, M_CLONE_NAME, M_CJK_OVERFLOW_CARET, M_CJK_OVERFLOW_EMOJI, M_CJK_TRUNCATED, M_CONFLICT_BUSY,
+                           M_ABOUT, M_AGENTS_NOTE, M_AGENTS_ROW, M_CLONE, M_CLONE_NAME, M_CJK_OVERFLOW_CARET, M_CJK_OVERFLOW_EMOJI, M_CJK_TRUNCATED, M_CONFLICT_BUSY,
                            M_CONFLICT_CONFIRM, M_CONFLICT_DONE, M_CONFLICT_IN_STORE,
                            M_CONFLICT_ROW, M_CONFLICT_TITLE, M_CONFLICT_UNPARSED,
                            M_CONFLICT_UNRESOLVED, M_CONFLICT_WILL_INSTALL,
                            M_CONFLICT_WILL_REMOVE, M_GAP_ROW,
+                           M_COMP_CONFIRM_HINT, M_COMP_DISABLED_SUFFIX, M_COMP_DONE, M_COMP_HINT,
+                           M_COMP_INFO, M_COMP_OBJECT_FORM, M_COMP_ROW, M_COMP_SKIP,
+                           M_COMP_SKILL_ROW, M_COMP_TARGET, M_COMP_VIA_ENTRY, M_COMP_WILL,
                            M_CORZINA, M_CORRUPT_REASON, M_DELETE_Z, M_ENABLE_UNPARSED, M_ENABLE_UNREADABLE, M_END_CONTIG, M_EXT, M_FORM_ROW,
                            M_FT01, M_FT11, M_FT21, M_FT30, M_FTUP, M_GAP_BUSY,
                            M_GAP_CONFIRM, M_GAP_DECLARED, M_GAP_DONE, M_GAP_TITLE,
@@ -79,6 +85,8 @@ from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJ
                            NARROW_ROWS, PAGE_ENVS, PGSUB_ENVS, PGSUB_TRASH, PHASES, PHASE_DEPS,
                            PHASE_SETUPS, PI_LOG_NAME, PI_UNPINNED, REPO, REGISTRY_MARKERS,
                            TYPED, ENV_NAME, ENV_PKG, ENABLE_PKG, ENABLE_PKG_NAME,
+                           COMP_AGENTS_ITEM, COMP_DISABLED_ENTRY, COMP_ENVS, COMP_OBJECT_FORM,
+                           COMP_SKILL_ITEM,
                            PGFORM_TOOLS, ROOT_SENSITIVE_PHASES, UNPARSED_REGISTRY_CONFLICT,
                            UNPARSED_REGISTRY_ENABLE, select_phases,
                            ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_phase_setup,
@@ -86,12 +94,13 @@ from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJ
                            conflict_checks,
                            conflict_setup, conflict_unparsable_checks, conflict_unparsable_setup,
                            conflict_unreadable_checks, conflict_unreadable_setup,
-                           cjk_checks, cell_width, csi_checks, debug_log_check,
+                           cjk_checks, cell_width, compose_checks, csi_checks, debug_log_check,
                            enable_unparsable_checks,
                            enable_unparsable_setup, enable_unreadable_checks,
                            enable_unreadable_setup, expect, fingerprint,
                            form_page_checks, gap_checks, gap_setup, hangup_checks, lock_path_for,
-                           live_dirs, make_fixture, make_live_fixture,
+                           live_dirs, make_compose_agent, make_compose_root,
+                           make_fixture, make_live_fixture,
                            narrow_layout_checks, page_checks, pinned_live_dirs, sigint_checks,
                            phase_dims, phase_skip_reason, proc_dead, proc_state,
                            proc_stat_state, read_json, read_pi_log,
@@ -99,7 +108,7 @@ from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJ
                            registry_loop_checks, registry_loop_setup,
                            registry_path_marker, registry_repair_checks, registry_repair_setup,
                            repair_checks, restore_registry_mode,
-                           steps_cjk, steps_conflict, steps_conflict_unparsable, steps_conflict_unreadable,
+                           steps_cjk, steps_compose, steps_conflict, steps_conflict_unparsable, steps_conflict_unreadable,
                            steps_enable_unparsable, steps_enable_unreadable,
                            steps_gap, steps_narrow, steps_of, steps_on, steps_page, steps_pgform,
                            steps_pgsub,
@@ -140,6 +149,7 @@ CONFLICT_UNREADABLE_CHECKS = 7  # conflict_unreadable_checks: 2 пары кад�
 ENABLE_UNREADABLE_CHECKS = 6   # enable_unreadable_checks: 2 пары кадра + связь включения + pi-команды + реестр + режим cleanup
 CONFLICT_UNPARSED_CHECKS = 6  # conflict_unparsable_checks: 2 пары кадра + объявления env/агента + реестр + pi-команды (cleanup-режима нет: setup прав не снимал)
 ENABLE_UNPARSED_CHECKS = 5    # enable_unparsable_checks: 2 пары кадра + связь включения + pi-команды + реестр (cleanup-режима нет: setup прав не снимал)
+COMP_CHECKS = 22              # compose_checks: 13 проверок кадра (строка/суб-экран/подтверждение/статус) + 2 окна (якорь+возврат) + 2 негатива окна + c0 + c1 + 2 симлинка + pi-команды
 NARROW_CHECKS = 7   # narrow_layout_checks: 4 коротких имени + футер + 2 отрицания правой колонки
 SUB_PAGE_CHECKS = 5  # sub_page_checks: суб-экран открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
 FORM_PAGE_CHECKS = 5  # form_page_checks: пикер открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
@@ -170,6 +180,26 @@ def failures(checks: list[tuple[bool, str]]) -> list[str]:
 # дают кадры без своей метки / с чужой — каждый обязан ронять свою проверку фазы.
 CONFLICT_FRAME = "main-pkg  1 окр. " + M_CONFLICT_ROW
 GAP_FRAME = "gap-pkg  ⚠ 0 окр. " + M_GAP_ROW
+
+# Здоровый поток фазы «compose»: порядок маркеров совпадает с порядком реальных кадров —
+# заметка agents/ (якорь негативного окна) идёт ДО возврата на строку вкладки (конец
+# окна). Мутации моделируются флагами: подсказка/подтверждение на agents/ и неверное
+# число жертв (object-форма попала бы в жертвы).
+
+
+def compose_frames(hint_on_agents: bool = False, confirm_on_agents: bool = False,
+                   will_n: int = 1) -> str:
+    first = (M_EXT, M_COMP_ROW, M_COMP_INFO, M_COMP_SKILL_ROW, M_COMP_DISABLED_SUFFIX,
+             M_COMP_VIA_ENTRY, M_COMP_OBJECT_FORM, M_COMP_HINT)
+    agents = [M_AGENTS_ROW, M_AGENTS_NOTE]
+    if hint_on_agents:
+        agents.append(M_COMP_HINT)
+    if confirm_on_agents:
+        agents += [M_COMP_TARGET, M_COMP_CONFIRM_HINT]
+    third = (M_COMP_ROW, M_COMP_SKILL_ROW, M_COMP_TARGET,
+             "Изменят записи " + str(will_n) + " окружений:", M_COMP_CONFIRM_HINT,
+             M_COMP_DONE, M_COMP_SKIP)
+    return fake_stream(markers=first + tuple(agents) + third)
 
 
 def rm(path: Path) -> None:
@@ -1625,6 +1655,186 @@ class GapChecksTest(unittest.TestCase):
             self.assertEqual(read_json(fx["agent"] / "settings.json").get("packages"),
                              [PI_UNPINNED])
             self.assertTrue((fx["store"] / "npm" / "node_modules" / "gap-pkg" / "package.json").is_file())
+
+
+class ComposeChecksTest(unittest.TestCase):
+    """Фаза `compose` не вакуумна: каждый итог операции состава ловит свою проверку.
+
+    Мутации фазы: `-`-запись не снята (`doComposeArtifacts` не пишет), object-форма
+    перезаписана (`setItemGlobal` не уважает форму), подсказка Enter появилась на
+    agents/ (Enter молчащего предмета обещал бы действие), подтверждение открылось
+    на agents/, число жертв неверно (object-форма попала бы в жертвы), связи порваны
+    (состав приняли за переезд корней), pi-команды появились (операция стала
+    асинхронной), статус без счётчика пропуска.
+    """
+
+    def sandbox(self, tmp: str) -> dict[str, Path]:
+        fx = make_fixture(Path(tmp) / "sandbox")
+        apply_phase_setup(fx, "compose")
+        return fx
+
+    @staticmethod
+    def composed_fs(fx: dict[str, Path]) -> None:
+        """Итог операции: `-`-запись c0 снята (patchSettings снимает ключ, когда
+        список пуст), c1 (object-форма) не тронут."""
+
+        write_json(fx["compose_root"] / COMP_ENVS[0] / "settings.json", {})
+
+    def test_composed_state_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(), fx, [])
+            self.assertEqual(failures(checks), [])
+            self.assertGreaterEqual(len(checks), COMP_CHECKS)
+
+    def test_entry_not_removed_fails(self):
+        # мутация «setItemGlobal не снял запись»: `-`-запись c0 осталась — состав
+        # не записан, но кадр рапортует успех
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(), fx, [])
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("c0", failures(checks)[0])
+
+    def test_object_form_overwritten_fails(self):
+        # мутация «setItemGlobal не уважает object-форму»: settings.skills c1
+        # перезаписан списком — deprecated-запись pi стёрлась бы молча
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            write_json(fx["compose_root"] / COMP_ENVS[1] / "settings.json",
+                       {"skills": ["-skills/" + COMP_SKILL_ITEM]})
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(), fx, [])
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("object-форма", failures(checks)[0])
+
+    def test_victim_count_wrong_fails(self):
+        # мутация «object-форма в жертвах»: подтверждение обещало бы изменение
+        # записей 2 окружений, а реально меняется 1 (c1 пропускается)
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(will_n=2), fx, [])
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("жертв", failures(checks)[0])
+
+    def test_hint_on_agents_fails(self):
+        # мутация «подсказка Enter всегда»: на agents/ подсказка появилась — Enter,
+        # который молчит для предмета без состава, обещал бы действие
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(hint_on_agents=True), fx, [])
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("подсказки Enter нет", failures(checks)[0])
+
+    def test_confirm_on_agents_fails(self):
+        # мутация «Enter открыл подтверждение на agents/»: подсказка подтверждения
+        # в окне между заметкой и возвратом на вкладку
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(confirm_on_agents=True), fx, [])
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("подтверждение", failures(checks)[0])
+
+    def test_links_broken_fails(self):
+        # мутация «состав приняли за переезд корней»: симлинки сняты — окружение
+        # читает свои копии, и состав ни к чему не привязан
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            (fx["compose_root"] / COMP_ENVS[0] / "skills").unlink()
+            (fx["compose_root"] / COMP_ENVS[1] / "agents").unlink()
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(), fx, [])
+            self.assertEqual(len(failures(checks)), 2)
+
+    def test_pi_commands_fails(self):
+        # мутация «операция стала асинхронной»: pi-команда появилась — состав
+        # синхронная файловая операция и pi звать не обязана
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames(), fx,
+                           [(str(fx["compose_root"]), ["install", "npm:x@1.0.0"])])
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("pi-команд", failures(checks)[0])
+
+    def test_status_without_skip_fails(self):
+        # мутация «ложный рапорт без счётчика пропуска»: статус не обещает,
+        # что object-форма пропущена
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            self.composed_fs(fx)
+            checks: list[tuple[bool, str]] = []
+            compose_checks(checks, compose_frames().replace(M_COMP_SKIP, "—"), fx, [])
+            self.assertEqual(len(failures(checks)), 1)
+            self.assertIn("object-форма пропущена", failures(checks)[0])
+
+    def test_compose_steps_gate_and_confirm(self):
+        # гейты кадров PREVIOUS-шага: суб-экран, подтверждение и статус — отдельные
+        # гейты (операция разрушительная: запись уходит во все связанные сразу);
+        # Enter по agents/ — шаг без гейта (кадр не перерисовывается)
+        steps = steps_compose()
+        self.assertEqual([s.wait_for for s in steps],
+                         [M_LIST, None, M_EXT, None, M_COMP_INFO, None, M_COMP_SKILL_ROW,
+                          None, M_AGENTS_ROW, None, None, M_COMP_ROW, None, M_COMP_SKILL_ROW,
+                          None, M_COMP_TARGET, None, M_COMP_DONE, None, EXIT_MARK])
+        keys = [k for step in steps for k in step.keys]
+        self.assertEqual(keys.count(TAB), 1)
+        # Enter по agents/ — тоже шаг (кадр не перерисовывается, гейта нет),
+        # поэтому пять: суб-экран ×2, предмет, подтверждение, плюс Enter по agents/
+        self.assertEqual(keys.count(ENTER), 5)
+        self.assertEqual(keys.count(ESC), 2)
+
+    def test_compose_setup_state(self):
+        # состояние до фазы: связанные корни с предметами, c0 со `-`-записью,
+        # c1 с object-формой, журнал вызовов пуст
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            root = fx["compose_root"]
+            self.assertEqual(read_json(root / COMP_ENVS[0] / "settings.json").get("skills"),
+                             [COMP_DISABLED_ENTRY])
+            self.assertEqual(read_json(root / COMP_ENVS[1] / "settings.json").get("skills"),
+                             COMP_OBJECT_FORM)
+            self.assertTrue((root / ".store" / "skills" / COMP_SKILL_ITEM / "SKILL.md").is_file())
+            self.assertTrue((root / ".store" / "agents" / f"{COMP_AGENTS_ITEM}.md").is_file())
+            for name in COMP_ENVS:
+                self.assertTrue((root / name / "skills").is_symlink())
+                self.assertTrue((root / name / "agents").is_symlink())
+            self.assertEqual(read_pi_log(fx), [])
+
+    def test_compose_setup_truncates_pi_log(self):
+        # журнал общий с предыдущими фазами (conflict/gap): setup обязан его
+        # обнулить, иначе проверка «ноль pi-команд» читала бы чужие записи
+        with tempfile.TemporaryDirectory() as d:
+            fx = self.sandbox(d)
+            (fx["home"] / PI_LOG_NAME).write_text(
+                '{"agent": "x", "argv": ["mcp", "list"]}\n', encoding="utf-8")
+            apply_phase_setup(fx, "compose")
+            self.assertEqual(read_pi_log(fx), [])
+
+    def test_compose_phase_wired(self):
+        # фаза в PHASES с иглами, шаги через steps_of, зависимостей нет (свой корень
+        # песочницы и каталог агента), root-гард не нужен (chmod фазы нет)
+        names = [name for name, _, _ in PHASES]
+        self.assertIn("compose", names)
+        needles = {name: ns for name, _, ns in PHASES}
+        for marker in (M_COMP_ROW, M_COMP_SKILL_ROW, M_COMP_TARGET, M_COMP_WILL,
+                       M_COMP_DONE, M_COMP_SKIP, M_AGENTS_NOTE):
+            self.assertIn(marker, needles["compose"])
+        self.assertEqual(steps_of("compose"), steps_compose())
+        self.assertNotIn("compose", PHASE_DEPS)
+        self.assertIsNone(phase_skip_reason("compose"))
 
 
 class ConflictUnreadableChecksTest(unittest.TestCase):
@@ -3319,7 +3529,8 @@ class RegistryChecksTest(unittest.TestCase):
                    "page_checks", "sub_page_checks", "form_page_checks", "cjk_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
-                   "narrow_layout_checks", "debug_log_check")
+                   "narrow_layout_checks", "compose_checks",
+                   "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         saved_skip = pc.phase_skip_reason
         ran: list[str] = []
@@ -3407,7 +3618,7 @@ class RegistryChecksTest(unittest.TestCase):
         order = ("on", "repair", "conflict", "gap", "conflict-unreadable", "registry-empty",
                  "registry-dir", "registry-unreadable", "registry-corrupt", "registry-repair", "store-unreadable",
                  "store-unreadable-ext", "enable-unreadable", "off", "page", "narrow", "pgsub",
-                 "pgform", "cjk")
+                 "pgform", "cjk", "compose")
         for a, b in zip(order, order[1:]):
             self.assertLess(names.index(a), names.index(b), f"{a} обязана идти раньше {b}")
         needles = {name: ns for name, _, ns in PHASES}
@@ -3436,6 +3647,11 @@ class RegistryChecksTest(unittest.TestCase):
         # фаза «cjk»: иглы — суб-экран клонирования, обрезанный участок имени и отказ валидации
         for marker in (M_CLONE, M_CJK_TRUNCATED, M_NAME_INVALID):
             self.assertIn(marker, needles["cjk"])
+        # фаза «compose»: иглы — строка вкладки, суб-экран, подтверждение, статусы и
+        # якорь негативного окна (заметка agents/)
+        for marker in (M_COMP_ROW, M_COMP_SKILL_ROW, M_COMP_TARGET, M_COMP_WILL,
+                       M_COMP_DONE, M_COMP_SKIP, M_AGENTS_NOTE):
+            self.assertIn(marker, needles["compose"])
 
     def test_phase_setup_dispatch(self):
         # apply_phase_setup обязан ставить файловое состояние каждой новой фазы:
@@ -3490,6 +3706,11 @@ class RegistryChecksTest(unittest.TestCase):
             before = read_json(fx["env"] / "settings.json")
             apply_phase_setup(fx, "on")
             self.assertEqual(read_json(fx["env"] / "settings.json"), before)
+            # фаза «compose»: журнал общий с предыдущими фазами — setup его обнуляет
+            (fx["home"] / PI_LOG_NAME).write_text(
+                '{"agent": "x", "argv": ["mcp", "list"]}\n', encoding="utf-8")
+            apply_phase_setup(fx, "compose")
+            self.assertEqual(read_pi_log(fx), [])
 
 
 class MarkerLocaleTest(unittest.TestCase):
@@ -3584,6 +3805,26 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertTrue(ru["status.registry-repaired"]
                         .replace("{winner}", GAP_NEW).replace("{name}", "npm:gap-pkg")
                         .startswith(M_GAP_DONE))
+        # маркеры фазы «compose»: строка вкладки, предметы и механизм снятия, подтверждение
+        # и статусы — из словаря; длинные строки режет колонка или переносит панель —
+        # маркер — видимое начало
+        self.assertEqual(M_COMP_ROW, ru["btn.artifact-comp"].replace("{n}", "2"))
+        self.assertTrue(ru["ext.comp.info"].startswith(M_COMP_INFO))
+        self.assertEqual(M_COMP_SKILL_ROW, "> " + "skills/" + COMP_SKILL_ITEM)
+        self.assertEqual(M_COMP_DISABLED_SUFFIX,
+                         "⚠ " + ru["ext.comp.row-disabled"].replace("{n}", "1"))
+        self.assertEqual(M_COMP_VIA_ENTRY, COMP_ENVS[0] + ": " + ru["ext.comp.via.entry"])
+        self.assertTrue(ru["ext.comp.object-form"].replace("{root}", "skills")
+                        .startswith(M_COMP_OBJECT_FORM))
+        self.assertEqual(M_COMP_HINT, ru["ext.comp.hint.enter"])
+        self.assertEqual(M_AGENTS_ROW, "> " + "agents/" + COMP_AGENTS_ITEM)
+        self.assertTrue(ru["envs.artifacts.agents"].startswith(M_AGENTS_NOTE))
+        self.assertEqual(M_COMP_TARGET,
+                         ru["ext.comp.target-on"] + ": skills/" + COMP_SKILL_ITEM)
+        self.assertEqual(M_COMP_CONFIRM_HINT, ru["ext.comp.target.hint"])
+        self.assertEqual(M_COMP_WILL, ru["ext.comp.will-change"].replace("{n}", "1"))
+        self.assertTrue(ru["status.comp-applied"].replace("{n}", "1").startswith(M_COMP_DONE))
+        self.assertEqual(M_COMP_SKIP, ru["status.comp-skipped"].replace("{n}", "1"))
         # маркеры узкого кадра: короткие имена вкладок и футер — из словаря,
         # отрицательные — строки ТОЛЬКО правой колонки
         self.assertEqual(M_NARROW_ENVS, "[" + ru["tab.envs.short"] + "]")
@@ -3646,7 +3887,11 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT,
                    M_NARROW_FOOT, M_NO_INFO_PATH, M_NO_SPACE_HINT,
                    M_T01, M_SP1, M_SP2, M_SP3, M_SPUP, M_CJK_TRUNCATED, M_CJK_OVERFLOW_EMOJI,
-                   M_CJK_OVERFLOW_CARET, HANGUP_MARKER)
+                   M_CJK_OVERFLOW_CARET, HANGUP_MARKER,
+                   M_COMP_ROW, M_COMP_INFO, M_COMP_SKILL_ROW, M_COMP_DISABLED_SUFFIX,
+                   M_COMP_VIA_ENTRY, M_COMP_OBJECT_FORM, M_COMP_HINT, M_AGENTS_ROW,
+                   M_AGENTS_NOTE, M_COMP_TARGET, M_COMP_CONFIRM_HINT, M_COMP_WILL,
+                   M_COMP_DONE, M_COMP_SKIP)
         self.assertEqual(len(set(markers)), len(markers))
         self.assertNotIn("", markers)
 
@@ -3699,7 +3944,8 @@ class ThresholdTest(unittest.TestCase):
                    "store_unreadable_ext_checks", "conflict_checks", "gap_checks",
                    "conflict_unreadable_checks", "enable_unreadable_checks",
                    "conflict_unparsable_checks", "enable_unparsable_checks",
-                   "narrow_layout_checks", "debug_log_check")
+                   "narrow_layout_checks", "compose_checks",
+                   "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
         try:
@@ -3851,6 +4097,13 @@ class ThresholdTest(unittest.TestCase):
             cjk_text = cjk_frames()
             stream_checks(checks, cjk_text, COLS, ROWS, needles["cjk"])
             cjk_checks(checks, cjk_text, fx, COLS)
+            # фаза «compose»: общий состав артефактов — синтетический healthy-кадр
+            # (порядок маркеров совпадает с реальным кадром: заметка agents/ до возврата
+            # на вкладку) и итог операции на диске (`-`-запись c0 снята)
+            compose_text = compose_frames()
+            stream_checks(checks, compose_text, COLS, ROWS, needles["compose"])
+            write_json(fx["compose_root"] / COMP_ENVS[0] / "settings.json", {})
+            compose_checks(checks, compose_text, fx, [])
             # фаза «узкий кадр»: свои размеры (40×10), свои маркеры одноколоночной раскладки
             narrow_text = fake_stream(markers=(M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT,
                                                M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS,
@@ -3967,7 +4220,8 @@ class SelectPhasesTest(unittest.TestCase):
                    "page_checks", "sub_page_checks", "form_page_checks", "cjk_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
-                   "narrow_layout_checks", "debug_log_check")
+                   "narrow_layout_checks", "compose_checks",
+                   "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
         try:
@@ -4138,7 +4392,8 @@ class RunCastPathTest(unittest.TestCase):
                    "page_checks", "sub_page_checks", "form_page_checks", "cjk_checks",
                    "store_linked_checks", "store_off_checks",
                    "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
-                   "narrow_layout_checks", "debug_log_check")
+                   "narrow_layout_checks", "compose_checks",
+                   "debug_log_check")
         saved = {name: getattr(pc, name) for name in stubbed}
         out, err = io.StringIO(), io.StringIO()
 

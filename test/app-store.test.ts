@@ -2238,3 +2238,30 @@ test('сквозной: объект-форма settings.skills — предме
   const e1 = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
   assert.deepEqual(e1.skills, ['-skills/e2e'], JSON.stringify(e1));
 });
+
+test('сквозной: extglob-маска — подтверждение обещает ровно тех, кого тронет очередь (находка 2 ревью f95b2f7)', async () => {
+  const { rt, agent } = rootWithLinkedSkills();
+  // e0 — неразобранная pi-env extglob-маска `!skills/@(e2e|x)`: pi (minimatch) её РАЗБИРАЕТ
+  // и могла бы снять предмет, pi-env — нет, поэтому `+` пишется вслепую. e1 снял предмет
+  // `-`-записью (в фикстуре rootWithLinkedSkills снимал e0 — здесь меняем ролями).
+  // Снимок: visible=[e0], disabled=[e1], opaque=[e0] — цель on, жертвы двое.
+  // Прежняя панель обещала ОДНУ жертву (снявшую), а очередь трогала обоих: e0 получал `+`
+  // вне списка — подтверждение должно перечислять ровно набор записи очереди.
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({ skills: ['!skills/@(e2e|x)'] }));
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['-skills/e2e'] }));
+  const { painted, launches } = await driveAt(rt, ['tab', 'down', 'down', 'enter', 'enter', 'enter', 'ctrlc'], agent);
+  const all = painted.join('\n');
+  // Суб-экран: e0 видит предмет (маску pi-env не разбирает — предмет считается видимым)
+  assert.ok(paintedHas(painted, 'skills/e2e'), all.slice(-1400));
+  // Подтверждение: жертвы ДВОЕ — e1 (снявший) и e0 (opaque-маска)
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.target-on')), all.slice(-1400));
+  assert.ok(paintedHas(painted, t('ru', 'ext.comp.will-change', { n: 2 })), all.slice(-1400));
+  // Итог: записано ровно в двух — обещание совпало с результатом
+  assert.ok(paintedHas(painted, t('ru', 'status.comp-applied', { n: 2 })), all.slice(-700));
+  // Диск: e0 — маска сохранена, `+` дописан вслепую; e1 — `-`-запись снята (список пуст — ключ снят)
+  const e0 = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  assert.deepEqual(e0.skills, ['!skills/@(e2e|x)', '+skills/e2e'], JSON.stringify(e0));
+  const e1 = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
+  assert.deepEqual(e1, {}, JSON.stringify(e1));
+  assert.deepEqual(launches, [], 'состав не запускает pi-команды');
+});
