@@ -67,6 +67,8 @@
  * сигнал — без изменений). Прежний проброс кода --run при --expect fail давал выжившей
  * мутации код 0, и гейт по коду выхода принимал её за успех (ловушка встречена в ревью
  * eb8c0631). Матрицу вердикт-кода держат тесты основного пути: убитая/выжившая × fail/pass.
+ * Пины вердикт-строки: «упал, код N» / «прошёл, код 0» / «убит сигналом X» — находки 2–3
+ * ревью 182033c.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -208,6 +210,7 @@ test('mutate: --run упал (ожидание fail) — «убита», «ож�
   assert.equal(r.code, 0, 'вердикт: убитая мутация при --expect fail — успех гейта, код 0 (код теста 1 остался в строке вердикта)');
   assert.match(r.stdout, /мутация применена/);
   assert.match(r.stdout, /убита/);
+  assert.match(r.stdout, /упал, код 1/, 'вердикт-строка сохраняет код теста — «код теста не потерян» (пин находки 2 ревью 182033c)');
   assert.match(r.stdout, /ожидание подтверждено/);
   assert.match(r.stdout, /восстановлен из копии/);
   assert.equal(read(fx.file), fx.original); // байт в байт
@@ -230,6 +233,7 @@ test('mutate: --expect pass — безвредная мутация, «ожид�
   ]);
   assert.equal(r.code, 0);
   assert.match(r.stdout, /выжила/);
+  assert.match(r.stdout, /прошёл, код 0/, 'вердикт-строка прошедшего --run — пин находки 2 ревью 182033c');
   assert.match(r.stdout, /ожидание подтверждено/);
   assert.equal(read(fx.file), fx.original);
 });
@@ -243,6 +247,26 @@ test('mutate: --expect pass, но --run упал — «ожидание НЕ п�
   assert.equal(r.code, 1, 'вердикт: ожидание НЕ подтверждено → 1 (код теста 3 — в строке вердикта; не 2 — это не ошибка скрипта)');
   assert.match(r.stdout, /убита/);
   assert.match(r.stdout, /ожидание НЕ подтверждено/);
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: --run убит сигналом — вердикт-строка «убит сигналом SIGKILL» (ветка достижима), вердикт-код 0', (t) => {
+  const fx = fixture(t);
+  // kill -9 $$ убивает саму shell (прямого потомка spawn с shell:true): событие 'exit'
+  // получает (null, 'SIGKILL') — это сигнальная ветка вердикт-строки. Это НЕ обработчик
+  // прерывания mutate: он срабатывает на сигнал процессу MUTATE, и в том случае вердикт-
+  // строка не печатается вовсе (interrupted !== null). До перестановки тернарника
+  // (находка 3 ревью 182033c) ветка была недостижима: killed=true (code null ≠ 0),
+  // и строка печатала «упал, код null».
+  const r = runMutate([
+    '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+    '--run', 'kill -9 $$',
+  ]);
+  assert.equal(r.code, 0, 'вердикт: --run, убитый сигналом, — «убита» (code null ≠ 0) → --expect fail подтверждено → 0');
+  assert.match(r.stdout, /убита/);
+  assert.match(r.stdout, /убит сигналом SIGKILL/, 'строка называет сигнал, которым убит тест');
+  assert.doesNotMatch(r.stdout, /код null/, 'негатив: сигнал более не печатается как «код null»');
+  assert.match(r.stdout, /ожидание подтверждено/);
   assert.equal(read(fx.file), fx.original);
 });
 
