@@ -197,7 +197,12 @@ function groupAlive(pid) {
  * а по истечении grace опрос снимается в любом случае и уходит последняя проверка живости.
  * Потолок принципиален (находка 4 ревью 70529f6): интервальный таймер держит event loop,
  * и член, переживший SIGKILL (непрерываемый сон), держал бы им процесс вечно — ровно то,
- * от чего страховка INTERRUPT_GRACE_MS при --run. Опрос при этом не роскошь: SIGTERM часто
+ * от чего страховка INTERRUPT_GRACE_MS при --run. Считается потолок по МОНОТОННЫМ часам
+ * (`process.hrtime.bigint()`): `Date.now()` — настенные, и откат часов на ≥ grace не давал
+ * потолку сработать вовсе, а «потолок не сработал» и «опрос несконечен» — одно состояние
+ * (замер: 12103 мс против 1337 мс при часх, идущих медленнее в 20 раз — находка 2 ревью
+ * 935b1ce; закреплено тестом с подменой `Date.now` через NODE_OPTIONS --require).
+ * Опрос при этом не роскошь: SIGTERM часто
  * хватает, и без него эскалационный таймер отсиживал бы весь grace после смерти группы
  * (замер: 1327 мс против 376 мс у опроса при таймауте сборки 300 мс — находка 3 ревью
  * 8e0645d), а зазор переиспользования pgid сужен тем же poll-интервалом.
@@ -229,14 +234,18 @@ function killBuildTree(build, graceMs) {
   };
   send('SIGTERM');
   if (pid === undefined) return;
-  const startedAt = Date.now();
+  // Монотонный источник: hrtime (uv_hrtime → CLOCK_MONOTONIC) не зависит от перевода
+  // системных часов, тогда как разность Date.now() при откате часов остаётся меньше grace
+  // и потолок не наступает никогда.
+  const startedNs = process.hrtime.bigint();
+  const graceNs = BigInt(graceMs) * 1_000_000n;
   const poll = setInterval(() => {
     if (!groupAlive(pid)) {
       // SIGTERM хватило: эскалация не нужна, и таймер не имеет права держать процесс.
       clearInterval(poll);
       return;
     }
-    if (Date.now() - startedAt < graceMs) return;
+    if (process.hrtime.bigint() - startedNs < graceNs) return;
     // Потолок grace: опрос снимается в любом случае, SIGKILL — только группе, где есть живой.
     clearInterval(poll);
     send('SIGKILL');
