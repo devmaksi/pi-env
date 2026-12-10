@@ -5,7 +5,8 @@
  * Покрываются: ошибки аргументов (выход 2, файл не тронут), восстановление из копии байт
  * в байт после успешного и упавшего --run, проброс кода выхода, --expect pass, однократность
  * замены и неинтерпретация `$` в --new, пересборка dist после восстановления (dist был —
- * `npm run build` вызван; dist не было — ноль вызовов npm; провал сборки — предупреждение
+ * `npm run build` вызван; dist не было и --run его не создавал — ноль вызовов npm; dist
+ * появился во время --run — пересборка состоялась; провал сборки — предупреждение
  * в stderr, код выхода --run проброшен), сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run (код 130,
  * restore вне finally, ребёнок снят; без exec — снимается ГРУППА: внук не переживает сигнал)
  * и ошибка запуска — заведомо несуществующая команда.
@@ -400,6 +401,21 @@ test('mutate: dist не существовал — ни одного вызов�
   assert.equal(r.code, 0);
   assert.doesNotMatch(r.stdout, /пересборка dist/);
   assert.ok(!existsSync(fx.logFile), 'npm не вызывался: dist не было до мутации');
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: dist появился во время --run (чистое дерево) — пересборка состоялась', (t) => {
+  const fx = projectFixture(t, { withDist: false });
+  // --run сам создаёт dist (имитация `npm run build` мутационного прогона на чистом дереве):
+  // на момент восстановления dist уже существует из МУТИРОВАННОГО src — пересборка обязательна.
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'mkdir -p dist'],
+    { cwd: fx.dir, env: fx.env },
+  );
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /пересборка dist/);
+  assert.equal(read(fx.logFile).trim(), 'run build', 'пересборка вызвана, несмотря на отсутствие dist до прогона');
+  assert.equal(read(fx.distMarker), 'clean\n');
   assert.equal(read(fx.file), fx.original);
 });
 

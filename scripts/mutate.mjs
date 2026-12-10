@@ -22,8 +22,10 @@
  * следующий обычный PTY-прогон по устаревшему бинарю падает ЛОЖНО (дефект не виден
  * в git и в js-тестах: они ходят по src через tsx). Пересборка условна: только если
  * проект мутируемого файла (ближайший package.json со скриптом build вверх по дереву)
- * имеет dist — существовавший до мутации; фикстуры во временных каталогах её не получают.
- * Провал пересборки код выхода не меняет — предупреждение в stderr.
+ * имеет dist на конец прогона — существовавший до мутации ИЛИ появившийся во время
+ * --run (сборка в --run создаёт dist именно из мутированного src, в том числе на чистом
+ * дереве); фикстуры во временных каталогах её не получают. Провал пересборки код выхода
+ * не меняет — предупреждение в stderr.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -112,13 +114,16 @@ function findProjectRoot(startDir) {
   }
 }
 
-// dist пересобирается, только если проект существует и dist был до мутации
-// (каталог, созданный самим --run на чистом дереве, не пересобираем — это не наш dist).
 const projectRoot = findProjectRoot(dirname(filePath));
-const hadDist = projectRoot !== null && existsSync(join(projectRoot, 'dist'));
 
 function rebuildDist() {
-  if (!hadDist) return;
+  if (projectRoot === null) return;
+  const distPath = join(projectRoot, 'dist');
+  // Пересобираем, только если dist существует на конец прогона: до мутации или появился
+  // во время --run (сборка в --run компилирует МУТИРОВАННЫЙ src в dist — на чистом дереве
+  // dist появляется именно тогда). --run снял dist — отсутствие не устаревшая сборка,
+  // пересобирать нечего.
+  if (!existsSync(distPath)) return;
   console.log('mutate: пересборка dist из восстановленного src...');
   const r = spawnSync('npm run build', { shell: true, stdio: 'inherit', cwd: projectRoot });
   if (r.status !== 0) {
