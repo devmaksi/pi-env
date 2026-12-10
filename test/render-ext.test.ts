@@ -1843,3 +1843,30 @@ test('Вкладка «Расширения»: имя, типы, автор и �
     assert.ok(side.every((l) => visibleWidth(l) <= limit), `w=${width}: строка панели шире ${limit} клеток`);
   }
 });
+
+// Кадр вкладки с новой фикстурой на всех четырёх ширинах (находка 1 ревью: у вкладки
+// кадр-теста новых строк не было вовсе): хвосты команды и автора видны в кадре, рамка
+// цела — ровно height строк фиксированной видимой ширины (обе модели клеток).
+test('кадр вкладки «Расширения» с длинным scoped-именем: куски команды и автора видны, рамка цела', () => {
+  const envs = [env('dev-supo', [])];
+  const cmd = 'pi install npm:' + EXT_LONG_NAME;
+  const authorLine = t('ru', 'picker.author', { v: EXT_LONG_AUTHOR });
+  for (const width of [90, 72, 50, 40]) {
+    const state = extLongPickerState();
+    const s = render({ state, envs, width, height: 24, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, 24, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+    }
+    const ctx = sectionCtx(state, width, 24, envs);
+    const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    for (const piece of wrapVisible(cmd, limit)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» команды не виден в кадре`);
+    }
+    for (const piece of wrapVisible(authorLine, limit)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» автора не виден в кадре`);
+    }
+  }
+});

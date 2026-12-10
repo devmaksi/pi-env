@@ -583,20 +583,31 @@ test('пикер установки: длинное имя, типы, автор
   }
 });
 
-// Кадр: все куски перенесённой команды установки видны в кадре, рамка цела — под сырым
-// right.push хвост команды (часть копируемого синтаксиса) отрезался границей колонки.
-test('кадр пикера установки с длинным scoped-именем: куски команды видны, рамка цела', () => {
+// Кадр: все куски перенесённой команды установки и длинного автора видны в кадре, рамка
+// цела — под сырым right.push хвост команды (часть копируемого синтаксиса) отрезался
+// границей колонки. Ширины 90/72/50/40 — обе раскладки (находка 1 ревью: прежний
+// кадр-тест покрывал только [50, 40]; лимит переноса в двухколоночной — rightWidth,
+// а не width - 2, поэтому куски считаются через sectionCtx, как у панельного теста).
+test('кадр пикера установки с длинным scoped-именем: куски команды и автора видны, рамка цела', () => {
   const cmd = 'pi install npm:' + LONG_SCOPED_NAME;
-  for (const width of [50, 40]) {
-    const s = render({ state: longNameState(), envs, width, height: 24, root: '/root', useColor: false, status: null });
+  const authorLine = t('ru', 'picker.author', { v: LONG_AUTHOR });
+  for (const width of [90, 72, 50, 40]) {
+    const state = longNameState();
+    const s = render({ state, envs, width, height: 24, root: '/root', useColor: false, status: null });
     const lines = s.split('\n');
     assert.equal(lines.length, 24, `w=${width}`);
     for (const line of lines) {
       assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
       assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
     }
-    for (const piece of wrapVisible(cmd, width - 2)) {
+    // Лимит переноса — как у панели: правая колонка в двухколоночной, inner в одноколоночной.
+    const ctx = sectionCtx(state, width, 24, envs);
+    const limit = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    for (const piece of wrapVisible(cmd, limit)) {
       assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» команды не виден в кадре`);
+    }
+    for (const piece of wrapVisible(authorLine, limit)) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» автора не виден в кадре`);
     }
   }
 });
