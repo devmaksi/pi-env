@@ -146,10 +146,12 @@ post-mortems. Markers are strings from `src/locales/ru.json`; `demo/test_ptychec
 fails if they drift apart.
 
 A separate step right after `npm test` runs the stand's unit tests —
-`python3 -m unittest demo.test_ptycast` (cast format, marker waits, the process-group kill
-checked by `killpg` on the group id carried by the TimeoutError instead of a system-wide
-`pgrep -f`). Its agg-rendering test skips when the agg binary, the NerdFonts fonts and
-`identify` are absent — the runner ships none of those, while a local run has them all.
+`python3 -m unittest demo.test_ptycast demo.test_capture` (cast format, marker waits, the
+process-group kill checked by `killpg` on the group id carried by the TimeoutError instead
+of a system-wide `pgrep -f`, plus the recording CLI: pinned settings restored byte for byte,
+cast paths and the “no open pi-env” guard). Its agg-rendering test skips when the agg binary,
+the NerdFonts fonts and `identify` are absent — the runner ships none of those, while a local
+run has them all.
 
 The same command runs in CI: `.github/workflows/tests.yml` has a step after `npm test` —
 `python3 -m unittest demo.test_ptycheck` (the checks themselves, without a PTY) followed by

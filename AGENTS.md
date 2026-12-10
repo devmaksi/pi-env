@@ -947,8 +947,8 @@
   ЖИВОГО каталога агента в `<root>/.store` — восстановление только ручным `mv` обратно.
   `demo/ptycheck.py` закрепляет его сам, живой каталог только сравнивается по снимку
   (одноразовый ад-хок `pty_seq.py` больше не нужен). Тот же прогон — шаг CI в `tests.yml`
-  после `npm test` (перед ним — юнит-тесты стенда `python3 -m unittest demo.test_ptycast`, затем
-  `python3 -m unittest demo.test_ptycheck` + `python3 -m demo.ptycheck`):
+  после `npm test` (перед ним — юнит-тесты стенда `python3 -m unittest demo.test_ptycast
+  demo.test_capture`, затем `python3 -m unittest demo.test_ptycheck` + `python3 -m demo.ptycheck`):
   реюз-воркфлоу вызывают `ci.yml` и `publish.yml`, поэтому красная TUI-регрессия валит и
   публикацию по тегу. Дополнительных зависимостей на раннере нет: `python3` есть в образце
   `ubuntu-24.04`, прогон не ходит в сеть, `pi` и бинарник `demo/bin/agg` ему не нужны (проверено
@@ -967,7 +967,7 @@
   и github.com).
 - Проверка — `.github/workflows/tests.yml` (`on: workflow_call`): матрица
   Node **22/24**, `npm ci` → typecheck → build → `npm test` → юнит-тесты PTY-стенда
-  (`python3 -m unittest demo.test_ptycast`) → PTY-регрессия собранного бинаря
+  (`python3 -m unittest demo.test_ptycast demo.test_capture`) → PTY-регрессия собранного бинаря
   (`python3 -m unittest demo.test_ptycheck`, `python3 -m demo.ptycheck`) на `ubuntu-24.04`.
   Единственное
   место, где живут шаги проверки и список поддерживаемых Node: `ci.yml` (push в
@@ -1516,7 +1516,7 @@
   мутация «вернуть прежний fallthrough после `ESC [`» валит 12
   новых assert'ов), общий `test/csi-input.ts` (`JUNK_SEQUENCES`, `keysOf`, `junkKeys`) и по
   сквозному тесту в каждом из пяти полей (`state-clone`, `state-create` ×2, `state-ext`,
-  `state-mcp`): байты → `parseKeys` → `reducer` → значение поля не изменилось, `paint.test.ts` — `paint`/`screenKnown`, `diff.test.ts` — построчный дифф, `throttle.test.ts` — схлопывание прогресс-репоков, `app-paint.test.ts` — реальный цикл `run()` на фейковом терминале (сколько байт ушло на репок), `trash.test.ts`/`state-trash.test.ts`/`render-trash.test.ts` — корзина (переносы, машина суб-экрана, кадра), `app-trash.test.ts` — сквозной прогон `run()`: удаление → «Корзина (1)» → восстановить → удалить совсем, плюс чистка снимков хранилища при окончательном удалении (своя хроника уходит, чужая и более свежая на том же имени остаются, в корзине снимки целы), `ci.test.ts` — согласие `engines`/матрицы CI/документов, гейт `needs: test` перед публикацией и наличие PTY-шага, шага юнит-тестов стенда (`demo.test_ptycast`) и typecheck-шага в `tests.yml` (их нет в `ci.yml`/`publish.yml`), наличие шага
+  `state-mcp`): байты → `parseKeys` → `reducer` → значение поля не изменилось, `paint.test.ts` — `paint`/`screenKnown`, `diff.test.ts` — построчный дифф, `throttle.test.ts` — схлопывание прогресс-репоков, `app-paint.test.ts` — реальный цикл `run()` на фейковом терминале (сколько байт ушло на репок), `trash.test.ts`/`state-trash.test.ts`/`render-trash.test.ts` — корзина (переносы, машина суб-экрана, кадра), `app-trash.test.ts` — сквозной прогон `run()`: удаление → «Корзина (1)» → восстановить → удалить совсем, плюс чистка снимков хранилища при окончательном удалении (своя хроника уходит, чужая и более свежая на том же имени остаются, в корзине снимки целы), `ci.test.ts` — согласие `engines`/матрицы CI/документов, гейт `needs: test` перед публикацией и наличие PTY-шага, шага юнит-тестов стенда (`demo.test_ptycast`, `demo.test_capture`) и typecheck-шага в `tests.yml` (их нет в `ci.yml`/`publish.yml`), наличие шага
   замера кадра (`npm run bench`) после сборки, привязку замера к чистым проверкам
   (`bench/frame-checks.ts`) и существование их юнит-тестов, а также `bench` в include `tsconfig.test.json` (замер кадра вне гейта типов — молча живёт вне его),
   `bench-checks.test.ts` — проверки замера кадра на битых измерениях и битых кадрах
@@ -3173,8 +3173,8 @@
   условие wideCount (g.length > 2), visibleWidth по блокам — каждая роняет свои тесты.
 - Готов: юнит-тесты PTY-стенда больше не ручные — шаг «Тесты PTY-стенда» в
   `.github/workflows/tests.yml` после `npm test` и перед PTY-регрессией (`python3 -m unittest
-  demo.test_ptycast`); страховка наличия шага и порядка — `test/ci.test.ts` (после `npm test`
-  и перед PTY-регрессией; копии в `ci.yml`/`publish.yml` запрещены). Тест таймаута группы
+  demo.test_ptycast demo.test_capture`); страховка наличия шага и порядка — `test/ci.test.ts`
+  (после `npm test` и перед PTY-регрессией; копии в `ci.yml`/`publish.yml` запрещены). Тест таймаута группы
   процессов починен: `TimeoutError` несёт `pgid` группы (снимается в момент raise, до kill
   в `finally`), и тест проверяет убийство именно её (`os.killpg(pgid, 0)`), а не `pgrep -f`
   по всему пути — тот совпал бы с любой командой системы, чья строка содержит фразу
@@ -3182,6 +3182,12 @@
   держит посторонний `sleep 25` — доказательство, что pgrep-проверка была бы хрупкой.
   Тест рендера через agg пропускается, когда на раннере нет бинарника agg, шрифтов NerdFonts
   или `identify`; локально набор есть — тест гоняется.
+- Готов: `demo.test_capture` вернулся в покрытие CI (follow-up карточки «юнит-тесты PTY-стенда
+  в CI»): шаг «Тесты PTY-стенда» гоняет `python3 -m unittest demo.test_ptycast demo.test_capture` —
+  тесты CLI съёмки (формат каста, закреплённые настройки с восстановлением байт в байт, гард
+  «нет открытого pi-env», пути кастов) выпали из покрытия и ломались только при ручном
+  `npm run demo`. Проверка `test/ci.test.ts` пинит обе команды одного шага и запрещает копии
+  в `ci.yml`/`publish.yml`; мутация «убрать demo.test_capture из tests.yml» её роняет.
 - Не начато осознанно (подрез 2b′): отметки состава общего каталога во вкладке «Расширения»/в новом
   экране (снимок `AppState`, единая точка как у осиротевших) и object-записи `settings.<корень>` —
   сейчас pi-env их не читает и не пишет `!pattern`.
