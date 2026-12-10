@@ -367,11 +367,10 @@ function projectFixture(
   const distMarker = join(dir, 'dist', 'marker');
   const buildExit = opts.buildExit ?? 0;
   writeFileSync(
-    // Подставной npm — node-скрипт (shebang = process.execPath): при shell:true прямым
-    // ребёнком мутационного spawnSync является sh, а sh откладывает SIGTERM во время
-    // ожидания фонового потомка — таймаут пересборки не убивал бы зависшую сборку
-    // (проверено эмпирически: sh с `sleep` переживал kill). Node-скрипт SIGTERM снимает
-    // сразу, поэтому ветка таймаута тестируется честно.
+    // Подставной npm — node-скрипт (shebang = process.execPath): kill по таймауту достаётся
+    // прямому ребёнку (mutate запускает npm напрямую), а node-скрипт SIGTERM снимает сразу —
+    // ветка таймаута тестируется честно. Зависающий вариант потомков не имеет — после kill
+    // по таймауту не остаётся сирот, держащих stdio-трубки теста (висящая запись — spawnSync ждёт EOF).
     join(binDir, 'npm'),
     `#!${process.execPath}\n` +
       `const fs = require('fs');\n` +
