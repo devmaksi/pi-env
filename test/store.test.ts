@@ -1428,6 +1428,22 @@ test('repairStoreRegistry: длинная петля a→b→c→a — хвос�
   assert.ok(lstatSync(join(store, 'loop-c')).isSymbolicLink(), 'цепочка длинной петли не тронута');
 });
 
+test('repairStoreRegistry: цель петли в подкаталоге — хвост не снимается (граница: только тот же каталог)', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'sub'), { recursive: true });
+  symlinkSync('sub/loop-b', storeSettingsFile(store), 'file');
+  symlinkSync('../settings.json', join(store, 'sub', 'loop-b'), 'file');
+  const r = repairStoreRegistry(store, ['npm:pi-zentui'], 'ru');
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
+  assert.equal(lstatSync(storeSettingsFile(store)).isSymbolicLink(), false, 'петля снята');
+  const value = JSON.parse(readFileSync(storeSettingsFile(store), 'utf8')) as { packages?: string[] };
+  assert.deepEqual(value.packages, ['npm:pi-zentui']);
+  // граница C2: хвост снимается, только когда это симлинк-узел ТОГО ЖЕ каталога, что реестр.
+  // Цель в подкаталоге — вне правки: repairStoreRegistry не имеет права дотягиваться
+  // до путей за пределами каталога реестра (мутация «убрать dirname-страж» умирает здесь)
+  assert.ok(lstatSync(join(store, 'sub', 'loop-b')).isSymbolicLink(), 'хвост в подкаталоге не снят');
+});
+
 // Отказ в доступе — не доказательство отсутствия: файл без прав, симлинк на нечитаемую цель
 // и недоступный путь хранилища автопочинке не подлежат. Под root права не работают —
 // такой прогон там не выполняется.
