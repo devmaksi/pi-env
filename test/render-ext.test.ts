@@ -760,15 +760,22 @@ test('разрыв реестра: метка в списке, инфо-пане
 
 // Два разных ⚠ в одном кадре: строка обязана сама говорить, какой экран откроет `S`
 // (выбор победителя или приведение реестра) — на узком терминале инфо-панель видна не всегда.
+// Ветка «обе метки»: состояния независимы (конфликт считает объявления ВСЕХ окружений,
+// разрыв — только связанных с хранилищем), поэтому одна идентичность может попасть в оба
+// снимка, и на одной строке печатаются обе метки. Строка с двумя метками длинная (59 клеток)
+// и на узкой ширине обрезается — обе метки проверяются в кадре, где строка влезает.
 test('кадр: конфликт и «не в хранилище» различимы в строках списка', () => {
   const envs = [
-    env('dev-supo', ['npm:pi-conf', 'npm:pi-gap', 'npm:pi-ok']),
-    env('dev-vtb', ['npm:pi-conf@0.4.6']),
+    env('dev-supo', ['npm:pi-conf', 'npm:pi-gap', 'npm:pi-ok', 'npm:pi-both']),
+    env('dev-vtb', ['npm:pi-conf@0.4.6', 'npm:pi-both@0.4.6']),
   ];
   const state: AppState = {
     ...st,
-    storePackages: [pkg('pi-conf'), pkg('pi-gap'), pkg('pi-ok')],
-    storeGaps: [{ identity: 'npm:pi-gap', declared: 'npm:pi-gap', registered: ['npm:pi-gap@0.4.6'] }],
+    storePackages: [pkg('pi-conf'), pkg('pi-gap'), pkg('pi-ok'), pkg('pi-both')],
+    storeGaps: [
+      { identity: 'npm:pi-gap', declared: 'npm:pi-gap', registered: ['npm:pi-gap@0.4.6'] },
+      { identity: 'npm:pi-both', declared: 'npm:pi-both', registered: ['npm:pi-both@0.4.6'] },
+    ],
     // Курсор на чистой строке: инфо-панель всех строк кадра чистая, негативы строк
     // проверяют левую колонку целиком
     selected: 2,
@@ -783,6 +790,14 @@ test('кадр: конфликт и «не в хранилище» различ�
   assert.ok(!gapRow.includes(t('ru', 'ext.store.conflict.row')), gapRow);
   const okRow = rowWith('pi-ok');
   assert.ok(!okRow.includes('⚠'), okRow);
+  // Обе метки на одной строке: pi-both объявлен двумя источниками (конфликт) и есть в
+  // снимке разрывов. Широкий кадр: при w=110 (leftWidth 54) вторая метка обрезается,
+  // при w=130 (leftWidth 64) строка влезает целиком. Мутация «одна метка с приоритетом»
+  // (conflicts ? A : gap ? B) обязана падать на этом блоке — иначе ветка не закреплена.
+  const sWide = render({ state, envs, width: 130, height: 20, ...base });
+  const bothRow = sWide.split('\n').find((l) => l.includes('pi-both')) ?? '';
+  assert.ok(bothRow.includes('⚠ ' + t('ru', 'ext.store.conflict.row')), bothRow);
+  assert.ok(bothRow.includes('⚠ ' + t('ru', 'ext.store.gap.row.short')), bothRow);
 });
 
 // Строки с метками остаются ровно leftWidth: построчный дифф живёт на фиксированной ширине
