@@ -2883,7 +2883,8 @@ class RegistryChecksTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = pc.main(["--dist", str(pc.REPO / "package.json"),
-                                    "--sandbox", d, "--cast", str(Path(d) / "c.cast"),
+                                    "--sandbox", str(Path(d) / "sandbox"), "--cast",
+                                    str(Path(d) / "c.cast"),
                                     "--only", "registry-unreadable"])
         finally:
             for name, value in saved.items():
@@ -3233,7 +3234,8 @@ class ThresholdTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = pc.main(["--dist", str(pc.REPO / "package.json"),
-                                    "--sandbox", d, "--cast", str(Path(d) / "c.cast")])
+                                    "--sandbox", str(Path(d) / "sandbox"), "--cast",
+                                    str(Path(d) / "c.cast")])
         finally:
             for name, value in saved.items():
                 setattr(pc, name, value)
@@ -3491,7 +3493,8 @@ class SelectPhasesTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = pc.main(["--dist", str(pc.REPO / "package.json"),
-                                    "--sandbox", d, "--cast", str(Path(d) / "c.cast"),
+                                    "--sandbox", str(Path(d) / "sandbox"), "--cast",
+                                    str(Path(d) / "c.cast"),
                                     "--only", "on,repair"])
         finally:
             for name, value in saved.items():
@@ -3590,6 +3593,28 @@ class RunLockTest(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("занята", err.getvalue())
             self.assertFalse(sandbox.exists())
+
+    def test_main_reports_lock_error_cleanly(self):
+        """Ошибка создания файла лока (путь внутри файла — не «занята») — чистый выход с причиной.
+
+        ENOTDIR/EEXIST на mkdir/open — не занятость: traceback или молчаливый выход
+        был бы неправдой о состоянии песочницы. Под root работает: ошибка не про права.
+        """
+
+        import demo.ptycheck as pc
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            blocker = Path(d) / "blocker"
+            blocker.write_text("не каталог", encoding="utf-8")
+            sandbox = blocker / "sandbox"  # лок = blocker/sandbox.lock:mkdir цепочки падает на файле
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = pc.main(["--dist", str(pc.REPO / "package.json"),
+                                "--sandbox", str(sandbox), "--only", "on"])
+            self.assertEqual(code, 2)
+            self.assertIn("не удалось взять лок", err.getvalue())
+            self.assertNotIn("занята", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
 
 
 if __name__ == "__main__":
