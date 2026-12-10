@@ -380,48 +380,78 @@ test('ширина: «неопределённые» символы считае
   assert.equal(wideCount('─│├┬┤·'), 0);
   assert.equal(wideCount('pi-env 1.0'), 0);
   assert.equal(wideCount('\x1b[1m↑\x1b[0m'), 1); // ANSI-коды не учитываются
-  assert.equal(visibleWidth('↑ a→'), 4); // символ = символ (резерв учитывает рамка)
+  assert.equal(visibleWidth('↑ a→'), 6); // клетки модели: ↑=2, a=1, →=2 (резерв — за рамкой)
 });
 
-test('ширина: широкие символы пользователя (EAW W/F) дают резерв, вне-BMP — нет', () => {
+test('ширина: EAW W/F и эмодзи-кластеры дают резерв, узкие вне BMP — нет', () => {
   // CJK и fullwidth (BMP): модель считает клетку, терминал рисует две — нужен резерв
   assert.equal(wideCount('环'), 1);
   assert.equal(wideCount('ＡＢ'), 2);
   assert.equal(wideCount('a环↑'), 2); // широкий пользовательский + глиф приложения
-  // символы вне BMP (эмодзи, CJK extension B): блоков UTF-16 уже две = клеткам терминала,
-  // резерв не нужен — модель считает их точно
-  assert.equal(wideCount('😀'), 0);
-  assert.equal(wideCount('\u{20000}'), 0);
+  // эмодзи-последовательности (VS16, ZWJ, RI-флаги, тона кожи, keycap, теги) — в терминале
+  // один глиф в две клетки: модель считает две, фикция 1-клеточного терминала расходится —
+  // резерв + CUP-граница (эмпирика: многие терминалы рисуют VS16-эмодзи в две клетки)
+  assert.equal(wideCount('😀'), 1);
+  assert.equal(wideCount('\u{20000}'), 1);           // CJK extension B: не-BMP W
+  assert.equal(wideCount('👨‍👩‍👧'), 1);     // семья (ZWJ)
+  assert.equal(wideCount('🇷🇺'), 1);                 // флаг (пара RI)
+  assert.equal(wideCount('\u26bd\uFE0F'), 1);           // VS16
+  assert.equal(wideCount('👍🏽'), 1);             // тон кожи
+  assert.equal(wideCount('#\uFE0F\u20E3'), 1);           // keycap
+  assert.equal(wideCount('🏴󠁧󠁢󠁥󠁮󠁧󠁿'), 1); // флаг Англии (теги)
+  // узкие вне BMP (Linear B, исторические письмена): модель даёт одну клетку — ровно
+  // что рисует терминал, резерв не нужен, счёт точен (карточка «Граница кадра: узкие
+  // символы вне BMP и сложные эмодзи-последовательности»)
+  assert.equal(wideCount('\u{10000}'), 0);
+  // комбинированные знаки (Mn/Me/Cf) — нулевая ширина, не широкие
+  assert.equal(wideCount('e\u0301'), 0);
+  assert.equal(wideCount('a\uFE0E'), 0); // VS15: ТЕКСТовая подача
   // EAW A/N — не широкие: кириллица (A), стрелка (A), © (N), box-drawing (A)
   assert.equal(wideCount('аб©─'), 0);
 });
 
-test('charWidth: клетка символа — CJK и эмодзи две, суррогат-половина одна', () => {
+test('charWidth: клетка кластера — широкие и эмодзи-последовательности две, комбинированные знаки ноль', () => {
   assert.equal(charWidth('a'), 1);
   assert.equal(charWidth('↑'), 2);   // глиф приложения
   assert.equal(charWidth('环'), 2);  // CJK (BMP)
   assert.equal(charWidth('Ａ'), 2);  // fullwidth
   assert.equal(charWidth('😀'), 2);  // символ целиком (пара)
-  // обход кадра зовёт charWidth по кодовым блокам: половина пары — не широкий символ,
-  // сумма двух половин даёт те же две клетки
+  // обход кадра зовёт charWidth по ГРАФЕМНЫМ КЛАСТЕРАМ: одиночный суррогат — не
+  // широкий символ, сумма двух половин даёт те же две клетки
   assert.equal(charWidth('😀'[0]), 1);
   assert.equal(charWidth('😀'[1]), 1);
   assert.equal(charWidth('а'), 1);   // кириллица (EAW A)
+  // узкие вне BMP: одна клетка — ровно что рисует терминал (Linear B, исторические письмена)
+  assert.equal(charWidth('\u{10000}'), 1);
+  assert.equal(charWidth('\u{10000}'[0]), 1);
+  assert.equal(charWidth('\u{10000}'[1]), 1);
+  // эмодзи-последовательности (VS16, ZWJ, RI, тон, keycap, теги) — один глиф в две клетки
+  assert.equal(charWidth('👨‍👩‍👧'), 2);   // семья (ZWJ)
+  assert.equal(charWidth('🇷🇺'), 2);                 // флаг (RI)
+  assert.equal(charWidth('\u26bd\uFE0F'), 2);           // VS16
+  assert.equal(charWidth('\u2642\uFE0F'), 2);           // VS16 на текстовом символе
+  assert.equal(charWidth('#\uFE0F\u20E3'), 2);   // keycap
+  assert.equal(charWidth('👍🏽'), 2);             // тон кожи
+  assert.equal(charWidth('🏴󠁧󠁢󠁥󠁮󠁧󠁿'), 2);     // флаг Англии (теги)
+  // комбинированные знаки (Mn/Me/Cf) — нулевая ширина: знак ложится на базовый символ
+  assert.equal(charWidth('e\u0301'), 1);
+  assert.equal(charWidth('\u0301'), 0);
+  assert.equal(charWidth('a\uFE0E'), 1); // VS15: база держит свою ширину
 });
 
-test('padRight: padding по числу символов', () => {
-  const padded = padRight('↑ a→', 8); // 4 символа + 4 пробела
-  assert.equal(padded, '↑ a→    ');
+test('padRight: padding по клеткам модели', () => {
+  const padded = padRight('↑ a→', 8); // клетки: 2+1+1+2 = 6 → два пробела
+  assert.equal(padded, '↑ a→  ');
 });
 
-test('truncateVisible: обрезка по видимым символам', () => {
-  assert.equal(truncateVisible('a↑b', 3), 'a↑b');
+test('truncateVisible: обрезка по видимым клеткам', () => {
+  assert.equal(truncateVisible('a↑b', 3), 'a↑'); // ↑ занимает две клетки: 'a↑b' в 3 не влезает
   assert.equal(truncateVisible('abc', 2), 'ab');
   assert.equal(truncateVisible('a', 5), 'a');
   assert.equal(truncateVisible('аб—', 2), 'аб');
 });
 
-test('truncateVisible: обрезка не режет суррогатную пару', () => {
+test('truncateVisible: обрезка не режет кластер — пару суррогатов и последовательность', () => {
   // пара — одно целое: не влезает целиком — обрез берётся до неё, влезает — берётся целиком
   assert.equal(truncateVisible('аб😀вг', 3), 'аб');
   assert.equal(truncateVisible('аб😀вг', 4), 'аб😀');
@@ -430,9 +460,17 @@ test('truncateVisible: обрезка не режет суррогатную п�
   for (let w = 0; w <= 8; w++) {
     assert.ok(truncateVisible('аб😀вг😀де', w).isWellFormed(), `w=${w}`);
     assert.ok(truncateVisible('a\u{20000}б', w).isWellFormed(), `w=${w}`);
+    assert.ok(truncateVisible('👨‍👩‍👧\u{10000}\u26bd\uFE0F', w).isWellFormed(), `w=${w}`);
   }
-  // широкий символ (BMP) считается за одну клетку модели: резерв клеток — за рамкой
-  assert.equal(truncateVisible('环环环', 2), '环环');
+  // широкий символ (BMP) — две клетки модели: в 2 клетки влезает один
+  assert.equal(truncateVisible('环环环', 2), '环');
+  // эмодзи-последовательность — один кластер: не влезает целиком — обрез до неё
+  assert.equal(truncateVisible('\u26bd\uFE0Fв', 2), '\u26bd\uFE0F');
+  assert.equal(truncateVisible('\u26bd\uFE0Fв', 3), '\u26bd\uFE0Fв');
+  // узкие вне BMP — по клетке: две влезают в две
+  assert.equal(truncateVisible('\u{10000}\u{10100}', 2), '\u{10000}\u{10100}');
+  // нулевые знаки не занимают клеток: три знака на одной базе влезает в одну клетку
+  assert.equal(truncateVisible('e\u0301\u0301\u0301', 1), 'e\u0301\u0301\u0301');
 });
 
 test('truncateName: обрезка по кодтовым точкам — пара суррогатов не режется', () => {
@@ -483,17 +521,22 @@ test('средняя граница: в колонке leftWidth+2 и на 1-к�
   }
 });
 
-// Кадр с широкими символами пользователя (карточка «Кадр не знает ширину пользовательских
-// символов»): поле принимает CJK и эмодзи (isPrintable), поэтому рамка обязана держаться
-// и на таком содержимом — резерв клетки + CUP-граница, как у глифов приложения.
-test('рамка: CJK и эмодзи в поле поиска каталога — обе модели клеток', () => {
+// Кадр с широкими символами пользователя (карточки «Кадр не знает ширину пользовательских
+// символов» и «Граница кадра: узкие символы вне BMP и сложные эмодзи-последовательности»):
+// поле принимает CJK, эмодзи и последовательности (isPrintable), поэтому рамка обязана
+// держаться и на таком содержимом — резерв клетки + CUP-граница для последовательностей,
+// точный счёт (одна клетка) для узких вне BMP.
+test('рамка: CJK, эмодзи-последовательности и узкие вне BMP в поле поиска каталога — обе модели клеток', () => {
   const items = [{ name: 'pi-a', types: ['extension'], downloads: 100, description: 'Описание A', author: 'author-x' }];
-  for (const query of ['环', 'поиск-环😀', '环'.repeat(40)]) { // короткий, смешанный и длинный (обрезка колонки)
+  for (const query of ['环', 'поиск-环😀', '环'.repeat(40), '\u{10000}\u{10100}', '👍🏽🇷🇺', '\u26bd\uFE0F\u2642\uFE0F#\uFE0F\u20E3', 'e\u0301\u0301']) {
+    // короткий, смешанный, длинный (обрезка колонки), узкий вне BMP, тон+флаг,
+    // VS16-последовательности, комбинированные знаки
     for (const width of [40, 62, 100]) {
       const st = { ...initialState(), tab: 'extensions' as const, ext: freshExt({ catalogStatus: 'ready', catalog: items, query }) };
       const lines = render({ state: st, envs, width, height: 14, ...base }).split('\n');
       assert.equal(lines.length, 14, `query=${query.length} w=${width}`);
       for (const line of lines) {
+        assert.ok(line.isWellFormed(), `одиночный суррогат в кадре: ${JSON.stringify(line)}`);
         assert.equal(lastCol(line, () => 1, width), width, `1-клеточный query=${query.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
         assert.equal(lastCol(line, wide, width), width, `2-клеточный query=${query.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
         assert.ok(visibleWidth(line) <= width, `шире ${width}: ${JSON.stringify(line)}`);
@@ -502,15 +545,16 @@ test('рамка: CJK и эмодзи в поле поиска каталога 
   }
 });
 
-test('рамка: CJK и эмодзи в поле args формы MCP — обе модели клеток', () => {
+test('рамка: CJK и эмодзи-последовательности в поле args формы MCP — обе модели клеток', () => {
   // args — поле без валидации символов (карточка называет его напрямую): курсор на строке args
-  for (const args of ['аргс环', 'аргс环😀--flag', '环😀'.repeat(20)]) {
+  for (const args of ['аргс环', 'аргс环😀--flag', '环😀'.repeat(20), '--flag\u{10000}', '👍🏽\u{10000}--x', '\u26bd\uFE0F#\uFE0F\u20E3']) {
     for (const width of [40, 62, 100]) {
       const form = { ...freshMcpForm(), args, cursor: 3, caret: 0 };
       const st = { ...initialState(), tab: 'mcp' as const, mcp: { view: 'add' as const, form, removing: null } };
       const lines = render({ state: st, envs, width, height: 16, ...base }).split('\n');
       assert.equal(lines.length, 16, `args=${args.slice(0, 8)}… w=${width}`);
       for (const line of lines) {
+        assert.ok(line.isWellFormed(), `одиночный суррогат в кадре: ${JSON.stringify(line)}`);
         assert.equal(lastCol(line, () => 1, width), width, `1-клеточный args=${args.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
         assert.equal(lastCol(line, wide, width), width, `2-клеточный args=${args.slice(0, 6)}… w=${width}: ${JSON.stringify(line)}`);
         assert.ok(visibleWidth(line) <= width, `шире ${width}: ${JSON.stringify(line)}`);

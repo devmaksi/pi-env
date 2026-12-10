@@ -7,7 +7,7 @@ import type { McpLiveStatus, McpServer } from './mcp.js';
 import type { TrashEntry } from './trash.js';
 import { t, type StrKey } from './i18n.js';
 import { installedVersion } from './selfupdate.js';
-import { isEastAsianWideChar } from './width.js';
+import { graphemes, clusterStarts, clusterEndAt, isEastAsianWide, isZeroWidthCp, isEmojiSequenceMarker } from './width.js';
 import { charCount } from './text.js';
 
 export const ANSI = {
@@ -29,20 +29,20 @@ export function c(code: string, on: boolean): string {
 // границей оставляем резерв n клеток, а саму границу дорисовываем по CUP —
 // рамка цела и на 1-клеточном, и на 2-клеточном терминале.
 // Пользовательские широкие символы (CJK, пиктограммы — Восточноазиатская
-// ширина W/F, src/width.ts) проходят тем же резервом через wideCount.
+// ширина W/F, src/width.ts) и эмодзи-последовательности (VS16/ZWJ/флаги/тона
+// кожи/keycap/теги — в терминале один глиф) проходят тем же резервом через wideCount.
 const WIDE_CHARS = new Set(['↑', '↓', '←', '→', '—', '…', '✓', '⚠', '▌', '＋', '⏳']);
 
-/** Число «неопределённых» символов в строке (ANSI-коды не учитываются):
- * глифы приложения плюс широкие символы пользователя (EAW W/F). Символы вне BMP
- * в резерв не входят: у них число блоков UTF-16 (2) уже равно числу клеток,
- * которые терминал рисует, — модель считает их точно и без резерва. */
+/** Число графемных кластеров строки, которые модель рисует в ДВЕ клетки (ANSI-коды
+ * не учитываются): глифы приложения, широкие символы пользователя (EAW W/F) и
+ * эмодзи-последовательности. Это резерв CUP-границы: при k > 0 модель и «1-клеточная
+ * терминал» фикция расходятся, и границу дорисовывает CUP. Узкие символы вне BMP
+ * (Linear B, исторические письмена — EAW N) в резерв не входят: модель даёт им
+ * одну клетку — ровно что рисует терминал, счёт точен и без резерва. */
 export function wideCount(s: string): number {
   const plain = s.replace(/\x1b\[[0-9;]*m/g, '');
   let n = 0;
-  for (const ch of plain) {
-    if (WIDE_CHARS.has(ch)) n++;
-    else if (ch.length === 1 && isEastAsianWideChar(ch)) n++;
-  }
+  for (const g of graphemes(plain)) if (clusterWidth(g) > 1) n++;
   return n;
 }
 
@@ -51,16 +51,22 @@ function cupBorder(row: number, width: number): string {
   return `\x1b[${row};${width}H`;
 }
 
-/** Видимая ширина строки в клетках терминала (ANSI- и позиционирующие коды не учитываются). */
+/** Видимая ширина строки в клетках (ANSI- и позиционирующие коды не учитываются):
+ * графемные кластеры считаются charWidth (широкие символы и последовательности —
+ * две клетки, узкие вне BMP — одна, комбинированные знаки — ноль). Это ширина
+ * 2-клеточной модели: padRight/center выравнивают строку по ней, 1-клеточная
+ * фикция сходится резервом и CUP-границей. */
 export function visibleWidth(s: string): number {
-  return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').length;
+  return charWidth(s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, ''));
 }
 
-// Обрезка по видимым символам: точка разреза не делит ANSI-последовательность
-// и не делит суррогатную пару — символ, который не влез (в том числе широкий,
-// занимающий две клетки), в обрез не берётся. Шаг — кодовая точка: пара — одно
-// целое, даже если по клеткам она занимает две.
+// Обрезка по видимым клеткам: точка разреза не делит ANSI-последовательность и не
+// делит графемный кластер — символ, который не влез (в том числе широкий или
+// последовательность, занимающие две клетки), в обрез не берётся. Шаг — графемный
+// кластер (UAX#29): пара суррогатов, последовательность VS16/ZWJ, флаг — одно
+// целое, и его ширина не меряется по блокам UTF-16.
 export function truncateVisible(s: string, w: number): string {
+  const starts = clusterStarts(s);
   let visible = 0;
   let i = 0;
   while (i < s.length) {
@@ -71,10 +77,11 @@ export function truncateVisible(s: string, w: number): string {
         continue;
       }
     }
-    const units = (s.codePointAt(i) as number) > 0xFFFF ? 2 : 1;
-    if (visible + units > w) break;
-    visible += units;
-    i += units;
+    const end = clusterEndAt(starts, s.length, i);
+    const cw = charWidth(s.slice(i, end));
+    if (visible + cw > w) break;
+    visible += cw;
+    i = end;
   }
   return s.slice(0, i);
 }
@@ -98,21 +105,36 @@ function center(s: string, w: number): string {
   return ' '.repeat(left) + s + ' '.repeat(w - v - left);
 }
 
-/** Клетки символа: «неопределённые» глифы приложения и широкие символы
- * пользователя (EAW W/F — CJK, пиктограммы) считаем за две (консервативно).
- * Экспортируется: модель клеток нужна замеру кадра (`bench/paint-bench.ts`) для инварианта
- * «правая граница на колонке width» в 1- и 2-клеточном терминале — список широких символов
- * (`WIDE_CHARS`) и таблица ширины (`src/width.ts`) обязаны жить в одном месте — копия разойдётся с ним.
- * Вызывается по кодовым блокам (обход кадра) и по 코드овым точкам (перенос): хвостовой
- * суррогат одиночкой — не широкий символ, поэтому сумма пары даёт те же две клетки. */
-export function charWidth(ch: string): number {
-  return WIDE_CHARS.has(ch) || isEastAsianWideChar(ch) ? 2 : 1;
+/** Ширина строки как последовательности графемных кластеров (один кластер —
+ * один глиф терминала). Обёртка над clusterWidth; экспортируется: модель клеток
+ * нужна замеру кадра (`bench/paint-bench.ts`) для инварианта «правая граница на
+ * колонке width» в 1- и 2-клеточном терминале — список широких символов
+ * (`WIDE_CHARS`), таблица ширины и сегментация кластеров (`src/width.ts`)
+ * обязаны жить в одном месте — копия разойдётся. Вызывается по кластеру (обход
+ * кадра) и по строке целиком (перенос, тесты): сумма кластеров даёт ширину. */
+export function charWidth(s: string): number {
+  let n = 0;
+  for (const g of graphemes(s)) n += clusterWidth(g);
+  return n;
+}
+
+/** Клетки одного графемного кластера (одномерное правило — см. charWidth):
+ * маркер эмодзи-последовательности → 2 (весь кластер — один глиф), кодовая
+ * точка нулевой ширины (Mn/Me/Cf) → 0, иначе WIDE_CHARS/EAW W/F → 2, остальное → 1.
+ * Узкий символ вне BMP (Linear B) попадает в последнее правило — одна клетка. */
+function clusterWidth(g: string): number {
+  let n = 0;
+  for (const ch of g) {
+    const cp = ch.codePointAt(0) as number;
+    if (isEmojiSequenceMarker(cp)) return 2;
+    if (isZeroWidthCp(cp)) continue;
+    n += WIDE_CHARS.has(ch) || isEastAsianWide(cp) ? 2 : 1;
+  }
+  return n;
 }
 
 function wordWidth(word: string): number {
-  let n = 0;
-  for (const ch of word) n += charWidth(ch);
-  return n;
+  return charWidth(word);
 }
 
 /**
@@ -137,7 +159,7 @@ export function wrapVisible(text: string, width: number): string[] {
     if (w <= limit) { line = word; used = w; continue; }
     let piece = '';
     let pieceW = 0;
-    for (const ch of word) {
+    for (const ch of graphemes(word)) {
       const cw = charWidth(ch);
       if (pieceW + cw > limit) { lines.push(piece); piece = ''; pieceW = 0; }
       piece += ch;
@@ -260,7 +282,7 @@ export function render(a: RenderArgs): string {
   // Таб-бар
   const tabRow = tabBarRow(state, state.language, inner, useColor);
   const tabWide = wideCount(tabRow);
-  lines.push('│' + padRight(tabRow, tabWide > 0 ? inner - tabWide : inner) + (tabWide > 0 ? cupBorder(1, width) : '') + '│');
+  lines.push('│' + padRight(tabRow, inner) + (tabWide > 0 ? cupBorder(1, width) : '') + '│');
 
   // Разделитель под таб-баром
   if (twoCol) {
@@ -293,8 +315,8 @@ export function render(a: RenderArgs): string {
       const rRaw = i < right.length ? right[i] : '';
       const dl = wideCount(lRaw);
       const dr = wideCount(rRaw);
-      const l = padRight(lRaw, L.leftWidth - dl);
-      const r = padRight(rRaw, L.rightWidth - dr);
+      const l = padRight(lRaw, L.leftWidth);
+      const r = padRight(rRaw, L.rightWidth);
       const hl = state.tab === 'envs' && state.sub === null && state.focus === 'left' && useColor;
       const hr = state.tab === 'envs' && state.sub === null && state.focus === 'right' && useColor;
       const bl = c(ANSI.bold, hl) + '│' + c(ANSI.reset, hl);
@@ -306,7 +328,7 @@ export function render(a: RenderArgs): string {
     } else {
       const lRaw = left[top + i] ?? '';
       const d = wideCount(lRaw);
-      const l = padRight(lRaw, d > 0 ? inner - d : inner);
+      const l = padRight(lRaw, inner);
       lines.push('│' + l + (d > 0 ? cupBorder(row, width) : '') + '│');
     }
   }
@@ -347,7 +369,7 @@ function renderFooter(a: RenderArgs, inner: number, row1: number, row2: number):
   const line = (text: string, styled: string, row: number): string => {
     const d = wideCount(text);
     if (d === 0) return '│' + padRight(styled, inner) + '│';
-    return '│' + padRight(styled, inner - d) + cupBorder(row, a.width) + '│';
+    return '│' + padRight(styled, inner) + cupBorder(row, a.width) + '│';
   };
   return [line(legend1, f1, row1), line(f2text, f2, row2)];
 }

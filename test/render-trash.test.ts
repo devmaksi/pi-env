@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { render } from '../src/render.js';
 import { initialState, emptyCatalog, freshTrash, type AppState } from '../src/state.js';
 import { formatTs, type TrashEntry } from '../src/trash.js';
-import { visibleWidth, wideCount } from '../src/render.js';
+import { visibleWidth } from '../src/render.js';
 import type { Environment } from '../src/environments.js';
 
 const env = (name: string): Environment =>
@@ -17,7 +17,10 @@ const entry = (name: string, ts: number | null): TrashEntry => {
 const ENVS = [env('dev'), env('test')];
 const ENTRIES = [entry('old', 3000), entry('e1', 2000), entry('no-ts', null)];
 
-/** Видимая ширина кадра: SGR-коды и CUP (дорисовка границ колонок) — не видимые символы. */
+/** Видимая ширина кадра в клетках модели: SGR-коды и CUP (дорисовка границ колонок) —
+ * не видимые символы. visibleWidth клеточная (широкие символы и эмодзи-кластеры —
+ * две клетки, узкие вне BMP — одна), поэтому резерв сверх неё не добавляется:
+ * число клеток строки кадра == ширине кадра. */
 function frameWidth(l: string): number {
   return visibleWidth(l.replace(/\x1b\[\d+;\d+H/g, ''));
 }
@@ -84,7 +87,7 @@ test('кадр любого суб-экрана корзины — ровно he
     for (const [w, h] of [[62, 10], [80, 12], [100, 16]] as const) {
       const s = frame(opened(), ENVS, entries, w, h);
       assert.equal(s.length, h, `rows ${entries.length} @ ${w}x${h}`);
-      for (const l of s) assert.equal(frameWidth(l) + wideCount(l), w, `клеток на строке @ ${w}x${h}: ${JSON.stringify(l)}`);
+      for (const l of s) assert.equal(frameWidth(l), w, `клеток на строке @ ${w}x${h}: ${JSON.stringify(l)}`);
     }
   }
 });
@@ -112,6 +115,6 @@ test('кадр корзины с файловыми записями — ров�
   for (const [w, h] of [[62, 10], [80, 12], [100, 16]] as const) {
     const s = frame(opened({ cursor: 1 }), ENVS, entries, w, h);
     assert.equal(s.length, h, `@ ${w}x${h}`);
-    for (const l of s) assert.equal(frameWidth(l) + wideCount(l), w, `клеток на строке @ ${w}x${h}: ${JSON.stringify(l)}`);
+    for (const l of s) assert.equal(frameWidth(l), w, `клеток на строке @ ${w}x${h}: ${JSON.stringify(l)}`);
   }
 });

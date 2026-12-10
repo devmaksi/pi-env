@@ -12,6 +12,7 @@
  */
 
 import { charWidth } from '../src/render.js';
+import { clusterStarts, clusterEndAt } from '../src/width.js';
 
 /** Модель клеток 2-клеточного терминала: источник правды — charWidth/WIDE_CHARS в src/render.ts. */
 export const wide: (ch: string) => number = charWidth;
@@ -19,11 +20,16 @@ export const wide: (ch: string) => number = charWidth;
 /**
  * Обход строки кадра с учётом ANSI-кодов и CUP (`\x1b[<row>;<col>H` переносит
  * курсор — именно там дорисована граница): перенос строки при col > width,
- * `onChar` получает символ и его колонку.
+ * `onChar` получает ГРАФЕМНЫЙ КЛАСТЕР (один глиф терминала: пара суррогатов,
+ * последовательность VS16/ZWJ, флаг — одно целое, и его ширина не меряется по
+ * блокам UTF-16) и его колонку. Шаг кластеров — `clusterStarts`/`clusterEndAt`
+ * из src/width.ts (Intl.Segmenter, UAX#29): ANSI-коды Segmenter не знает, поэтому
+ * они пропускаются регуляркой до кластерной логики.
  */
-export function walk(line: string, cells: (ch: string) => number, width: number, onChar: (ch: string, col: number) => void): void {
+export function walk(line: string, cells: (cluster: string) => number, width: number, onChar: (cluster: string, col: number) => void): void {
   let col = 1;
   let i = 0;
+  const starts = clusterStarts(line);
   while (i < line.length) {
     if (line[i] === '\x1b') {
       const m = /^\x1b\[[0-9;]*[a-zA-Z]/.exec(line.slice(i));
@@ -34,32 +40,35 @@ export function walk(line: string, cells: (ch: string) => number, width: number,
       }
     }
     if (col > width) col = 1; // wrap
-    onChar(line[i], col);
-    col += cells(line[i]);
-    i++;
+    const end = clusterEndAt(starts, line.length, i);
+    const cluster = line.slice(i, end);
+    onChar(cluster, col);
+    col += cells(cluster);
+    i = end;
   }
 }
 
 /**
  * Колонка ПОСЛЕДНЕЙ занятой клетки строки при данной модели клеток (0 для пустой).
- * Для широкого символа — его последняя клетка (col + cells - 1), а не начало:
- * инвариант «правая граница на колонке width» обязан ловить и переполнение
- * (широкий символ, стартующий на колонке width, даёт width + 1), и не ронять
- * кадр на штатном резерве (широкий символ на width - 1 занимает до width).
+ * Для широкого кластера (символ W/F или эмодзи-последовательность) — его
+ * последняя клетка (col + cells - 1), а не начало: инвариант «правая граница на
+ * колонке width» обязан ловить и переполнение (широкий символ, стартующий на
+ * колонке width, даёт width + 1), и не ронять кадр на штатном резерве (широкий
+ * символ на width - 1 занимает до width).
  */
-export function lastCol(line: string, cells: (ch: string) => number, width: number): number {
+export function lastCol(line: string, cells: (cluster: string) => number, width: number): number {
   let last = 0;
-  walk(line, cells, width, (ch, col) => {
-    last = col + cells(ch) - 1;
+  walk(line, cells, width, (cluster, col) => {
+    last = col + cells(cluster) - 1;
   });
   return last;
 }
 
 /** Колонки всех box-drawing «│» в потоке строки (с учётом CUP). */
-export function borderCols(line: string, cells: (ch: string) => number, width: number): number[] {
+export function borderCols(line: string, cells: (cluster: string) => number, width: number): number[] {
   const cols: number[] = [];
-  walk(line, cells, width, (ch, col) => {
-    if (ch === '│') cols.push(col);
+  walk(line, cells, width, (cluster, col) => {
+    if (cluster === '│') cols.push(col);
   });
   return cols;
 }

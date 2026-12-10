@@ -159,3 +159,80 @@ export function isEastAsianWide(cp: number): boolean {
 export function isEastAsianWideChar(ch: string): boolean {
   return isEastAsianWide(ch.codePointAt(0) as number);
 }
+
+/**
+ * Сегментация на графемные кластеры (UAX#29): `Intl.Segmenter` встроен в Node
+ * (проект требует ≥ 22.19) — рантайм-зависимостей нет, по образцу таблицы выше.
+ *
+ * Терминал шейпит глиф ПО графемному кластеру, поэтому модель кадра считает
+ * клетками кластеры, а не кодовые точки и не блоки UTF-16: последовательности
+ * VS16/ZWJ (семьи), флаги (пары региональных индикаторов), тона кожи и keycap —
+ * в терминале ОДИН глиф (эмпирика: многие терминалы рисуют VS16-эмодзи в две
+ * клетки; фиксировать поведение можно было только эмпирикой — категории и EAW
+ * сверены одноразовым прогоном `unicodedata`, кластеризация — прогоном Node).
+ * Узкий символ вне BMP (Linear B, исторические письмена — EAW N) при этом
+ * честно получает ОДНУ клетку: прежняя модель считала два блока UTF-16 за две
+ * клетки, и рамка сдвигалась на клетку.
+ */
+const SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** Графемные кластеры строки (каждый — один глиф терминала). */
+export function graphemes(s: string): string[] {
+  const out: string[] = [];
+  for (const seg of SEGMENTER.segment(s)) out.push(seg.segment);
+  return out;
+}
+
+/** Отсортированные индексы начал графемных кластеров строки (0 для непустой)
+ * — для рукописного обхода кадра, где ANSI-коды чередуются с кластерами. */
+export function clusterStarts(s: string): number[] {
+  const out: number[] = [];
+  for (const seg of SEGMENTER.segment(s)) out.push(seg.index);
+  return out;
+}
+
+/** Конец кластера на позиции i (исключающий): начало следующего кластера или
+ * конец строки. Если i — не начало кластера (позиция внутри кластера, например
+ * после ANSI-кода, который Segmenter не знает), — один кодовый блок. */
+export function clusterEndAt(starts: number[], sLength: number, i: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const v = starts[mid]!;
+    if (v < i) lo = mid + 1;
+    else if (v > i) hi = mid - 1;
+    else {
+      const next = starts[mid + 1];
+      return next !== undefined ? next : sLength;
+    }
+  }
+  return i + 1;
+}
+
+/** Кодовая точка с нулевой шириной продвижения в терминале: комбинированные знаки
+ * (Mn), обрамляющие знаки (Me) и форматы (Cf — ZWJ, bidi-управляющие, теги
+ * языка). Эмпирика: wcwidth даёт им 0, терминал рисует знак ПОЛОЖЕНИЕМ на
+ * базовом символе (или скрывает): 'e'+U+0301 — одна клетка, не две.
+ * VS15/VS16 (variation-селекторы) — Mn, но VS16 в кластере-последовательности
+ * перебивается маркером эмодзи (isEmojiSequenceMarker) раньше. */
+const ZERO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
+export function isZeroWidthCp(cp: number): boolean {
+  return ZERO_WIDTH_RE.test(String.fromCodePoint(cp));
+}
+
+/** Маркер эмодзи-последовательности: терминал рисует ВЕСЬ кластер одним
+ * глифом в две клетки. ZWJ (U+200D — семьи и профессиональные последовательности;
+ * в поля не печатается — Cf, но правило держит модель честной), VS16 (U+FE0F —
+ * эмодзи-подача: '⚽️', '♂️', '#️⃣'), тона кожи (U+1F3FB..U+1F3FF), региональные
+ * индикаторы (U+1F1E6..U+1F1FF — флаги; одиночный RI — консервативно две клетки:
+ * недоценка сдвинула бы рамку, переоценка оставит зазор), keycap (U+20E3)
+ * и теги языка (U+E0000..U+E007F — флаги дивизионов, например Англии).
+ * VS15 (U+FE0E) НЕ маркер: он выбирает ТЕКСТовую подачу, базовый символ
+ * держит свою ширину ('a'+VS15 — одна клетка). */
+export function isEmojiSequenceMarker(cp: number): boolean {
+  return cp === 0x200d || cp === 0xfe0f || cp === 0x20e3
+    || (cp >= 0x1f1e6 && cp <= 0x1f1ff)   // региональные индикаторы (флаги)
+    || (cp >= 0x1f3fb && cp <= 0x1f3ff)   // модификаторы тона кожи
+    || (cp >= 0xe0000 && cp <= 0xe007f);  // теги языка
+}
