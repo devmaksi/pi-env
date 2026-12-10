@@ -38,8 +38,11 @@
  * все 4 с вместо таймаута в 300 мс). Сигнальный handler поэтому больше не выходит
  * сам: он снимает группу --run, восстанавливает файл и уходит кодом 130 ПОСЛЕ
  * пересборки, иначе сиротская сборка дописала бы dist после выхода. Ожидание
- * ограничено таймаутом пересборки и `INTERRUPT_GRACE_MS` — на случай --run,
- * который не снят SIGTERM'ом.
+ * ограничено таймаутом пересборки; `INTERRUPT_GRACE_MS` — страховка от --run,
+ * который не снят SIGTERM'ом, и она заводится ТОЛЬКО пока --run в полёте: сигнал,
+ * пришедший во время пересборки, не имеет права её оборвать (finally снимает таймер
+ * до `await rebuildDist()`, и заведённый в этой фазе он выстрелил бы посреди сборки —
+ * сиротская допись dist, неполный dist без предупреждения, неправда про --run).
  */
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
@@ -100,8 +103,16 @@ function runCommand(command) {
     // группе, и handler снимает её kill(-pid), а не только sh: child.kill(signal) убивал
     // прямой ребёнок, а внуки переживали сигнал и работали до конца.
     child = spawn(command, { shell: true, stdio: 'inherit', cwd: process.cwd(), detached: true });
-    child.on('exit', (code, signal) => resolvePromise({ code, signal }));
+    // --run в полёте: по этому признаку handler решает, снимать ли группу и заводить ли
+    // страховку. Снимается в обеих ветках разрешения промиса — после них pid ребёнка пожат
+    // Node, и kill(-pid) означал бы сигнал группе с переиспользованным pid (чужой).
+    runPending = true;
+    child.on('exit', (code, signal) => {
+      runPending = false;
+      resolvePromise({ code, signal });
+    });
     child.on('error', (err) => {
+      runPending = false;
       console.error(`mutate: не удалось запустить команду: ${err.message}`);
       resolvePromise({ code: 2, signal: null });
     });
@@ -150,9 +161,13 @@ const rebuildTimeoutRaw = Number(process.env.PI_ENV_MUTATE_REBUILD_TIMEOUT_MS);
 const REBUILD_TIMEOUT_MS = rebuildTimeoutRaw > 0 ? rebuildTimeoutRaw : 30000;
 // Сколько ждать дерево сборки после SIGTERM перед SIGKILL: член дерева может нести
 // SIG_IGN на SIGTERM (игнор наследуется через exec), а сирота дописывает dist после
-// выхода инструмента. Опрос — «группа опустела»: kill(-pid, 0) даёт ESRCH.
+// выхода инструмента. Живость группы проверяется kill(-pid, 0): ESRCH — группы нет.
 const REBUILD_KILL_GRACE_MS = 1000;
-const KILL_POLL_MS = 50;
+// Горизонт ожидания ВЫХОДА сборки после SIGKILL группе. Член, переживший SIGKILL,
+// — непрерываемый сон (NFS/FUSE, ошибка ввода-вывода): SIGKILL его не берёт, и
+// держать инструмент вечно он не имеет права. Тихий выход в такой ветке был бы
+// неправдой — dist остаётся от мутированной сборки, поэтому причина уходит в предупреждение.
+const REBUILD_EXIT_GRACE_MS = 2000;
 // Сколько ждать, что SIGTERM снял --run, прежде чем снять его дерево SIGKILL'ом и уйти:
 // страховка от зависшего Ctrl+C — handler больше не выходит посреди пересборки.
 const INTERRUPT_GRACE_MS = 2000;
@@ -173,7 +188,16 @@ function groupAlive(pid) {
  * Снять дерево сборки ЦЕЛИКОМ: сигнал ГРУППЕ (при `detached: true` лидер группы — сам
  * npm, pgid = его pid), а не только ему — тот же путь, что у killRunGroup у --run.
  * Порядок: SIGTERM группе, через grace SIGKILL группе (SIGTERM не берёт член с
- * унаследованным SIG_IGN), опрос снимает оба таймера, как только группа опустела сама.
+ * унаследованным SIG_IGN).
+ *
+ * Опрос группы ИНТЕРВАЛОМ здесь быть не должно: интервальный таймер держит event loop,
+ * и член, переживший SIGKILL (непрерываемый сон), держал бы инструмент вечно — ровно то,
+ * от чего страховка INTERRUPT_GRACE_MS при --run. Живость проверяется ОДИН раз, на самом
+ * эскалационном таймере: таймер ровно один и срабатывает ровно однажды, то есть граница
+ * структурная, а не зажатая ещё одним таймером. Проверка при этом не декоративна: SIGKILL
+ * уходит только группе, где хоть кто-то ещё жив (иначе pid лидера мог быть переиспользован —
+ * та же граница, что у killRunGroup), а инверсия проверки («SIGKILL, если группа мертва»)
+ * убита тестом дерева: сироты с SIG_IGN остались бы живы.
  */
 function killBuildTree(build, graceMs) {
   const pid = build.pid;
@@ -194,13 +218,9 @@ function killBuildTree(build, graceMs) {
   };
   send('SIGTERM');
   if (pid === undefined) return;
-  const grace = setTimeout(() => send('SIGKILL'), graceMs);
-  const poll = setInterval(() => {
-    if (!groupAlive(pid)) {
-      clearTimeout(grace);
-      clearInterval(poll);
-    }
-  }, KILL_POLL_MS);
+  setTimeout(() => {
+    if (groupAlive(pid)) send('SIGKILL');
+  }, graceMs);
 }
 
 /**
@@ -243,15 +263,33 @@ function rebuildDist() {
   });
   let timedOut = false;
   let settled = false;
+  let hardStop = null;
   const timer = setTimeout(() => {
     timedOut = true;
     killBuildTree(build, REBUILD_KILL_GRACE_MS);
+    // У фазы снятя есть конец, чем бы её ни держали: выход сборки ждём не дольше
+    // grace + горизонта. Сигнальная страховка в этой фазе уже не заводится (она только
+    // пока --run в полёте), поэтому горизонт — единственная гарантия, что инструмент выйдет.
+    hardStop = setTimeout(() => {
+      finish(`после SIGKILL группе выхода сборки не дождались за ${REBUILD_EXIT_GRACE_MS} мс`);
+      // Предупреждения мало: живой ребёнок держит event loop СВОИМ handle'ом, и процесс
+      // висел бы рядом с ним дальше (эмпирика: spawn('sleep', ['5']) с уже закрытым
+      // обещанием не выходил, пока sleep не вышел сам). unref снимает этот handle: finally
+      // дописывается и код выхода ставится как обычно, а член, переживший SIGKILL,
+      // остаётся жить — SIGKILL он уже получил, сделать ему больше нечего.
+      // Граница тоже эмпирическая: при stdio inherit/ignore (наш случай) процесс выходит
+      // сразу, а при stdio pipe loop держат ТРУБКИ ребёнка — unref одного процесса не спасает.
+      build.unref();
+    }, REBUILD_KILL_GRACE_MS + REBUILD_EXIT_GRACE_MS);
   }, REBUILD_TIMEOUT_MS);
   return new Promise((resolvePromise) => {
     const finish = (reason) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      // Горизонт снимается выходом сборки: иначе каждый прогон с таймаутом висел бы
+      // ещё REBUILD_EXIT_GRACE_MS впустую — инструмент обязан выйти, как только сборка вышла.
+      if (hardStop !== null) clearTimeout(hardStop);
       if (reason !== null) {
         console.error(`mutate: ВНИМАНИЕ: пересборка dist не удалась (${reason}) — dist может содержать мутированную сборку`);
       }
@@ -283,6 +321,8 @@ let restoreDone = false;
 /** Сигнал во время прогона: { signal } — выход отложен до конца пересборки. */
 let interrupted = null;
 let forceExit = null;
+/** --run в полёте (см. runCommand): признак «группа ребёнка ещё есть и её что-то ждёт». */
+let runPending = false;
 function restore() {
   if (restoreDone) return;
   restoreDone = true;
@@ -303,7 +343,10 @@ function restore() {
  */
 function killRunGroup(signal) {
   const c = child;
-  if (!c || c.pid === undefined) return;
+  // Только пока --run в полёте: после его выхода pid пожат Node, и kill(-pid) по группе
+  // с этим pgid мог бы достаться чужому процессу, переиспользовавшему pid. Сигнал по
+  // мёртвой команде не нужен никому — включая отложенную страховку handler'а.
+  if (!runPending || !c || c.pid === undefined) return;
   try {
     process.kill(-c.pid, signal);
     return;
@@ -331,13 +374,19 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
     restore();
     console.error(`\nmutate: получен ${signal}, файл восстановлен из копии`);
     // Страховка от --run, который не снят SIGTERM'ом: без неё ожидание его выхода
-    // висело бы вечность. Дерево снимается SIGKILL'ом, процесс уходит. Таймер снимается
-    // в finally — до пересборки, иначе он оборвал бы сборку на середине.
-    forceExit = setTimeout(() => {
-      killRunGroup('SIGKILL');
-      console.error(`mutate: --run не снят SIGTERM'ом за ${INTERRUPT_GRACE_MS} мс — дерево снято SIGKILL`);
-      process.exit(130);
-    }, INTERRUPT_GRACE_MS);
+    // висело бы вечность. Ведётся ТОЛЬКО пока --run в полёте: сигнал, пришедший во время
+    // ПЕРЕСБОРКИ, не имеет права её оборвать — finally снимает таймер до await
+    // rebuildDist(), и заведённый в этой фазе он выстрелил бы посреди сборки (сиротская
+    // допись dist после выхода, неполный dist без предупреждения, да и сообщение про
+    // --run было бы неправдой: --run завершился давно). Ожидание сборки ограничено своим
+    // таймаутом, так что вечности здесь нет и без страховки.
+    if (runPending) {
+      forceExit = setTimeout(() => {
+        killRunGroup('SIGKILL');
+        console.error(`mutate: --run не снят SIGTERM'ом за ${INTERRUPT_GRACE_MS} мс — дерево снято SIGKILL`);
+        process.exit(130);
+      }, INTERRUPT_GRACE_MS);
+    }
   });
 }
 

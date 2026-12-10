@@ -19,8 +19,13 @@
  * сигналом, говорит «сигнал SIGKILL», сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run
  * (код 130, restore в handler'е, ребёнок снят; без exec — снимается ГРУППА: внук не
  * переживает сигнал), отложенный выход (при существующем dist пересборка происходит ДО
- * выхода — процесс доходит до finally) и --run, игнорирующий SIGTERM (через
+ * выхода — процесс доходит до finally), сигнал ВО ВРЕМЯ пересборки (процесс дожидается
+ * сборки и не уходит через INTERRUPT_GRACE_MS посреди неё: dist полный, неправды про
+ * --run нет) и --run, игнорирующий SIGTERM (через
  * INTERRUPT_GRACE_MS дерево снимается SIGKILL'ом, процесс не висит),
+ * фаза снятя (горизонт REBUILD_EXIT_GRACE_MS снимается выходом сборки: замер времени
+ * выхода; сам горизонт достижим только при члене, пережившем SIGKILL группы, — фикстурой
+ * не строится, поэтому проверяется обратная половина: что горизонт не держит процесс),
  * и ошибка запуска — заведомо несуществующая команда.
  * Ядра хелперов pidAlive/fileHasContent (разбор /proc-строки, непустота pid-файла) вынесены
  * в helpers-mutate.ts и покрыты прямыми юнит-тестами синтетическими данными: их ветки
@@ -507,6 +512,34 @@ test('mutate: таймаут пересборки — дерево сборки 
   assert.equal(read(fx.file), fx.original);
 });
 
+test('mutate: фаза снятя закрыта — инструмент выходит с выходом сборки, а не отсиживает горизонт впустую', async (t) => {
+  // Жёсткий горизонт arm'ится вместе с эскалацией и обязан сниматься выходом сборки:
+  // иначе КАЖДЫЙ прогон с таймаутом висел бы ещё REBUILD_EXIT_GRACE_MS (2 с) после того,
+  // как сборка давно вышла. Счётчик времени — единственный наблюдаемый признак: сам
+  // непрерываемый сон (член, переживший SIGKILL) фикстурой не построить, поэтому проверяется
+  // обратная половина — что горизонт не держит процесс, когда держать его не за чем.
+  // Раскладка: таймаут 300 мс + grace 1000 мс = SIGKILL на ~1.3 с, выход сразу после;
+  // горизонт сработал бы на 3.3 с.
+  const fx = projectFixture(t, {
+    withDist: true,
+    buildScript: `process.on('SIGTERM', () => {});\nsetTimeout(() => {}, 12000);\n`,
+  });
+  const started = Date.now();
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' }, timeoutMs: 12000 },
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(r.code, 0, 'код --run проброшен (null — прогон висел)');
+  assert.match(r.stderr, /превышен таймаут 300 мс/, 'причина честная: таймаут, а не «горизонт»');
+  assert.doesNotMatch(r.stderr, /не дождались/, 'сборка вышла — горизонт её не догнал');
+  assert.ok(
+    elapsed < 2500,
+    `инструмент вышел через ${elapsed} мс: горизонт снят выходом сборки, а не отсижен впустую`,
+  );
+  assert.equal(read(fx.file), fx.original);
+});
+
 test('mutate: сигнал во время долгого --run при существующем dist — код 130 и пересборка ДО выхода', async (t) => {
   // Сигнальный handler больше не process.exit'ит сам: он снимает группу --run и отпускает
   // процесс только после пересборки в finally — иначе сиротская сборка дописала бы dist
@@ -586,6 +619,64 @@ test('mutate: --run игнорирует SIGTERM — процесс уходит
   assert.ok(elapsed < 6000, `выход затянулся на ${elapsed} мс`);
   assert.match(stderr, /дерево снято SIGKILL/);
   await waitFor(() => !pidAlive(runPid), 3000, `--run (pid ${runPid}) снят SIGKILL'ом, а не оставлен сиротой`);
+});
+
+test('mutate: сигнал ВО ВРЕМЯ пересборки — процесс дождался сборки, а не вышел через INTERRUPT_GRACE_MS посреди неё', async (t) => {
+  // Окно находки 1 ревью 70529f6: страховка forceExit заводилась ЛЮБЫМ первым сигналом,
+  // а finally снимает таймер ДО `await rebuildDist()` — сигнал, пришедший в фазе сборки,
+  // заводил таймер, который гасить было некому, и через INTERRUPT_GRACE_MS процесс уходил
+  // посреди сборки: сирота дописывала dist после выхода, предупреждения не было (process.exit
+  // его пропускает), а сообщение про --run было неправдой — --run завершился за доли секунды.
+  // Сборка фикстуры пишет dist по частям: первая половина сразу, вторая через 3 с — ДОЛЖЕ
+  // INTERRUPT_GRACE_MS, поэтому прежний код успевал уйти до второй половины.
+  const fx = projectFixture(t, {
+    withDist: true,
+    buildScript:
+      `fs.writeFileSync('dist/step1', 'part1\\n');\n` +
+      `setTimeout(() => { fs.writeFileSync('dist/step2', 'part2\\n'); }, 3000);\n`,
+  });
+  const child: ChildProcess = spawn(
+    process.execPath,
+    [
+      scriptPath,
+      '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+      '--run', 'true',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'], cwd: fx.dir, env: fx.env },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.on('data', (d) => { stdout += d; });
+  child.stderr!.on('data', (d) => { stderr += d; });
+  const exited = new Promise<{ code: number | null }>((res) => {
+    child.on('exit', (code) => res({ code }));
+  });
+  await waitFor(() => stdout.includes('пересборка dist'), 5000, 'mutate начал пересборку');
+  const t0 = Date.now();
+  child.kill('SIGTERM');
+  const { code } = await exited;
+  const elapsed = Date.now() - t0;
+  assert.equal(code, 130, 'сигнал важнее кода теста');
+  assert.match(
+    stdout,
+    /x\.ts восстановлен из копии/,
+    'процесс дождался пересборки (дошёл до finally), а не вышел из таймера страховки',
+  );
+  assert.equal(
+    read(join(fx.dir, 'dist', 'step2')),
+    'part2\n',
+    'сборка дописала dist ДО выхода инструмента — сироты после выхода нет',
+  );
+  assert.doesNotMatch(
+    stderr,
+    /не снят SIGTERM'ом/,
+    'страховка не должна заводиться: --run завершился до сигнала, и сообщение было бы неправдой',
+  );
+  assert.ok(elapsed < 8000, `ожидание сборки затянулось на ${elapsed} мс — таймаут пересборки не ограничивает его`);
+  assert.equal(read(fx.file), fx.original);
 });
 
 test('mutate: сборка убита сигналом — причина «сигнал SIGKILL», а не «код null»', (t) => {
