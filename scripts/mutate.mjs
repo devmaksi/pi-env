@@ -11,6 +11,10 @@
  * --run параллельная сессия могла править тот же файл, и вслепую восстановиться нельзя —
  * файл остаётся как есть, предупреждение с путём копии уходит в stderr, копия сохраняется
  * на диске (код выхода — вердикт --run, как прежде; см. restore()).
+ * Сразу за предупреждением в stderr печатается ДИФФ копии и файла на диске
+ * (`git diff --no-index`, направление копия → файл; обрезка по строкам и символам —
+ * не залить терминал): без сравнения содержимого «чьей правка свежее и как объединить»
+ * не решается; файл удалён — диффается нечего, предупреждение уже сказало про удаление.
  *
  * Вызов:
  *   npm run mutate -- --file src/store.ts --old "<точный блок>" \
@@ -53,7 +57,7 @@
  * до `await rebuildDist()`, и заведённый в этой фазе он выстрелил бы посреди сборки —
  * сиротская допись dist, неполный dist без предупреждения, неправда про --run).
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -312,8 +316,55 @@ let runPending = false;
  * Расхождение (или файл не читается: удалён/недоступен — доказать, что файл наш, нельзя)
  * — вслепую восстановиться нельзя: файл оставлен как есть (в нём может остаться мутация),
  * предупреждение с путём копии — в stderr, копия НЕ удаляется. Код выхода не меняется
- * (вердикт --run), предупреждение — не молчание.
+ * (вердикт --run), предупреждение — не молчание. Сразу за предупреждением печатается
+ * дифф копии и файла на диске (printConflictDiff): без сравнения содержимого
+ * «чьей правка свежее и как объединить» не решается.
  */
+/**
+ * Потолки обрезки диффа ветки конфликта restore(): показать разницу, а не залить
+ * терминал — строка заголовка git и контекст в обрезку не входят как отдельный класс.
+ */
+const DIFF_MAX_LINES = 40;
+const DIFF_MAX_LINE_CHARS = 200;
+
+/**
+ * Напечатать в stderr дифф копии (оригинал на момент мутации) и файла, который сейчас
+ * на диске: `git diff --no-index` — путь от «конфликт» до решения становится одной
+ * командой. Направление: копия → файл (`-` строки оригинала, `+` одновременная правка).
+ * Обрезка: DIFF_MAX_LINES строк (включая заголовки git) и DIFF_MAX_LINE_CHARS символов
+ * строки; при обрезке — маркер и команда полного диффа.
+ *
+ * current === null (файл удалён во время прогона) — диффовать не с чем: предупреждение
+ * уже сказало, что файла нет. Сбой получения диффа (git недоступен, иной код) —
+ * честное сообщение с командой ручного сравнения; вердикт конфликта и код выхода
+ * не меняются.
+ *
+ * @param {Buffer | null} current - содержимое файла на диске (null — файл пропал)
+ * @returns {void}
+ */
+function printConflictDiff(current) {
+  if (current === null) return;
+  let git = null;
+  try {
+    git = spawnSync('git', ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', backup, filePath], { encoding: 'utf8' });
+  } catch {
+    git = null;
+  }
+  // status 1 — «различия найдены» (наш случай), 0 — Identical (недостижим: хеши
+  // разошлись); error (например, нет git в PATH) или иной код — дифф не получен.
+  if (git === null || git.error != null || (git.status !== 0 && git.status !== 1)) {
+    console.error(`mutate: дифф получить не удалось — сравните вручную: git diff --no-index ${backup} ${filePath}`);
+    return;
+  }
+  const lines = (git.stdout ?? '').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop(); // остаток split'а строкой не является
+  for (const line of lines.slice(0, DIFF_MAX_LINES)) {
+    console.error(line.length > DIFF_MAX_LINE_CHARS ? `${line.slice(0, DIFF_MAX_LINE_CHARS)}…` : line);
+  }
+  if (lines.length > DIFF_MAX_LINES) {
+    console.error(`… дифф обрезан: показаны первые ${DIFF_MAX_LINES} из ${lines.length} строк — полный: git diff --no-index ${backup} ${filePath}`);
+  }
+}
 function restore() {
   if (restoreResult !== null) return restoreResult;
   if (mutatedHash === null) {
@@ -330,6 +381,7 @@ function restore() {
   }
   if (current === null || createHash('sha256').update(current).digest('hex') !== mutatedHash) {
     console.error(`mutate: ВНИМАНИЕ: файл ${file} не совпадает с записанной мутацией (изменён или пропал во время прогона) — вслепую восстановиться нельзя; копия оригинала сохранена: ${backup}`);
+    printConflictDiff(current);
     restoreResult = 'conflict';
     return restoreResult;
   }
