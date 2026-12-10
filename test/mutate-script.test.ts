@@ -9,8 +9,13 @@
  * появился во время --run — пересборка состоялась; провал сборки — предупреждение
  * в stderr, код выхода --run проброшен; таймаут пересборки — предупреждение называет
  * таймаут, прогон не ждёт зависшую сборку; absence npm на PATH — предупреждение с ошибкой
- * запуска (ENOENT), не «код null»), сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run (код 130,
- * restore вне finally, ребёнок снят; без exec — снимается ГРУППА: внук не переживает сигнал)
+ * запуска (ENOENT), не «код null»); дерево сборки при таймауте снято ПО ГРУППЕ (лидер и внук
+ * с SIG_IGN на SIGTERM мёртвы — прямой kill и SIGTERM группе их не берут), сборка, снятая
+ * сигналом, говорит «сигнал SIGKILL», сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run
+ * (код 130, restore в handler'е, ребёнок снят; без exec — снимается ГРУППА: внук не
+ * переживает сигнал), отложенный выход (при существующем dist пересборка происходит ДО
+ * выхода — процесс доходит до finally) и --run, игнорирующий SIGTERM (через
+ * INTERRUPT_GRACE_MS дерево снимается SIGKILL'ом, процесс не висит),
  * и ошибка запуска — заведомо несуществующая команда.
  * Ядра хелперов pidAlive/fileHasContent (разбор /proc-строки, непустота pid-файла) вынесены
  * в helpers-mutate.ts и покрыты прямыми юнит-тестами синтетическими данными: их ветки
@@ -42,8 +47,16 @@ interface MutateResult {
   stderr: string;
 }
 
-function runMutate(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): MutateResult {
-  const r = spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8', cwd: opts.cwd, env: opts.env });
+function runMutate(
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+): MutateResult {
+  const r = spawnSync(process.execPath, [scriptPath, ...args], {
+    encoding: 'utf8',
+    cwd: opts.cwd,
+    env: opts.env,
+    timeout: opts.timeoutMs,
+  });
   return { code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
@@ -351,7 +364,13 @@ test('mutate: замена ровно один раз, $ в --new не инте�
 
 function projectFixture(
   t: { after: (fn: () => void) => void },
-  opts: { withDist: boolean; buildExit?: number; npmSleepMs?: number },
+  opts: {
+    withDist: boolean;
+    buildExit?: number;
+    npmSleepMs?: number;
+    /** Тело ветки `npm run build` подставного npm — форма дерева сборки под тест. */
+    buildScript?: string;
+  },
 ): { dir: string; file: string; original: string; logFile: string; distMarker: string; env: NodeJS.ProcessEnv } {
   const dir = mkdtempSync(join(tmpdir(), 'pi-env-mutate-proj-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -375,11 +394,13 @@ function projectFixture(
     `#!${process.execPath}\n` +
       `const fs = require('fs');\n` +
       `fs.appendFileSync(${JSON.stringify(logFile)}, process.argv.slice(2).join(' ') + '\\n');\n` +
-      (opts.npmSleepMs !== undefined
-        ? // Зависающий вариант: таймер держит event loop, process.exit НЕ вызываем —
-          // иначе node вышел бы сразу, и таймаут было бы нечего ловить.
-          `if (process.argv[2] === 'run' && process.argv[3] === 'build') {\n  setTimeout(() => {}, ${opts.npmSleepMs});\n}\n`
-        : `if (process.argv[2] === 'run' && process.argv[3] === 'build') {\n  fs.mkdirSync(${JSON.stringify(join(dir, 'dist'))}, { recursive: true });\n  fs.writeFileSync(${JSON.stringify(distMarker)}, 'clean\\n');\n}\nprocess.exit(${buildExit});\n`),
+      (opts.buildScript !== undefined
+        ? `if (process.argv[2] === 'run' && process.argv[3] === 'build') {\n  ${opts.buildScript}\n}\n`
+        : opts.npmSleepMs !== undefined
+          ? // Зависающий вариант: таймер держит event loop, process.exit НЕ вызываем —
+            // иначе node вышел бы сразу, и таймаут было бы нечего ловить.
+            `if (process.argv[2] === 'run' && process.argv[3] === 'build') {\n  setTimeout(() => {}, ${opts.npmSleepMs});\n}\n`
+          : `if (process.argv[2] === 'run' && process.argv[3] === 'build') {\n  fs.mkdirSync(${JSON.stringify(join(dir, 'dist'))}, { recursive: true });\n  fs.writeFileSync(${JSON.stringify(distMarker)}, 'clean\\n');\n}\nprocess.exit(${buildExit});\n`),
     { mode: 0o755 },
   );
   const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` } as NodeJS.ProcessEnv;
@@ -441,6 +462,136 @@ test('mutate: таймаут пересборки — предупреждени
   assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
   assert.match(r.stderr, /превышен таймаут 300 мс/);
   assert.ok(elapsed < 4000, `прогон дождался бы зависшую сборку (${elapsed} мс) — таймаут не сработал`);
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: таймаут пересборки — дерево сборки снято по ГРУППЕ: внук с SIG_IGN на SIGTERM мёртв, а не сирота', async (t) => {
+  // Форма дерева — как у настоящей сборки: npm (лидер группы, detached) и свой потомок.
+  // ОБа несут SIG_IGN на SIGTERM (игнор наследуется через exec): SIGTERM группе не берёт
+  // никого, прямой kill — только лидера. Снимает дерево лишь SIGKILL ГРУППЕ, поэтому
+  // мутации «прямой kill вместо kill(-pid)» и «убрать эскалацию SIGKILL» падает именно он.
+  // Пиды пишутся рядом со скриптом подставного npm (`__dirname` — его каталог).
+  // Живёт 12 с — ДЛИННЕ окна waitFor (3 с): иначе сирота, пережившая kill, умирает сама
+  // и проверка «внук мёртв» выполняется без группового kill вовсе (первая версия фикстуры
+  // с 4 с именно так роняла обе мутации в «выжила»).
+  const pidFile = 'require("path").join(__dirname, "build.pid")';
+  const fx = projectFixture(t, {
+    withDist: true,
+    buildScript:
+      `process.on('SIGTERM', () => {});\n` +
+      `const g = require('child_process').spawn(process.execPath,` +
+      ` ['-e', "process.on('SIGTERM',()=>{});setTimeout(()=>{},12000)"]);\n` +
+      `fs.writeFileSync(${pidFile}, process.pid + '\\n' + g.pid + '\\n');\n` +
+      `setTimeout(() => {}, 12000);\n`,
+  });
+  const env = { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' };
+  // Горизонт теста: без эскалации SIGKILL mutate держит висящую сборку вечно, и прогон
+  // не должен висеть вместе с ней — spawnSync сам снимает процесс и тест падает по коду.
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env, timeoutMs: 12000 },
+  );
+  assert.equal(r.code, 0, 'код --run проброшен (null — прогон висел: эскалация SIGKILL не сработала)');
+  assert.match(r.stderr, /превышен таймаут 300 мс/);
+  const written = read(join(fx.dir, 'bin', 'build.pid'));
+  const [leaderPid, grandPid] = written.trim().split('\n').map(Number);
+  assert.ok(Number.isInteger(leaderPid) && leaderPid > 0, `pid-файл лидера: ${written}`);
+  assert.ok(Number.isInteger(grandPid) && grandPid > 0, `pid-файла внука нет: ${written}`);
+  await waitFor(() => !pidAlive(leaderPid), 3000, `лидер сборки (pid ${leaderPid}) снят`);
+  await waitFor(() => !pidAlive(grandPid), 3000, `внук сборки (pid ${grandPid}) снят по группе, а не пережил сиротой`);
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: сигнал во время долгого --run при существующем dist — код 130 и пересборка ДО выхода', async (t) => {
+  // Сигнальный handler больше не process.exit'ит сам: он снимает группу --run и отпускает
+  // процесс только после пересборки в finally — иначе сиротская сборка дописала бы dist
+  // уже после выхода инструмента. Маркер «clean» доказывает, что пересборка состоялась на
+  // сигнальном пути; строка finally («<файл> восстановлен из копии», в stdout и с путём)
+  // — что процесс дошёл до finally, а не вышел из handler'а.
+  const fx = projectFixture(t, { withDist: true });
+  const child: ChildProcess = spawn(
+    process.execPath,
+    [
+      scriptPath,
+      '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+      '--run',
+      `exec ${process.execPath} -e "setTimeout(() => {}, 5000)"`,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'], cwd: fx.dir, env: fx.env },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.on('data', (d) => { stdout += d; });
+  child.stderr!.on('data', (d) => { stderr += d; });
+  const exited = new Promise<{ code: number | null }>((res) => {
+    child.on('exit', (code) => res({ code }));
+  });
+  await waitFor(() => stdout.includes('мутация применена'), 5000, 'mutate запустил --run');
+  const t0 = Date.now();
+  child.kill('SIGTERM');
+  const { code } = await exited;
+  const elapsed = Date.now() - t0;
+  assert.equal(code, 130, 'сигнал важнее кода теста');
+  assert.ok(elapsed < 8000, `выход затянулся на ${elapsed} мс — ожидание пересборки не ограничено`);
+  assert.match(stderr, /получен SIGTERM/);
+  assert.match(stdout, /x\.ts восстановлен из копии/, `процесс дошёл до finally, а не вышел из handler'а`);
+  assert.equal(read(fx.distMarker), 'clean\n', 'пересборка состоялась до выхода');
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: --run игнорирует SIGTERM — процесс уходит кодом 130 через INTERRUPT_GRACE_MS, а не висит', async (t) => {
+  // Страховка отложенного выхода: handler не process.exit'ит сам, поэтому --run, который
+  // не снят SIGTERM'ом, не имеет права держать процесс вечно — дерево снимается SIGKILL'ом.
+  const fx = fixture(t);
+  const pidFile = join(fx.dir, 'stubborn.pid');
+  const child: ChildProcess = spawn(
+    process.execPath,
+    [
+      scriptPath,
+      '--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;',
+      '--run',
+      // Живёт 8 с: сирота, пережившая групповой SIGKILL страховки, не успевает дожить
+      // до конца окна waitFor — иначе мутация «SIGTERM вместо SIGKILL» выжила бы.
+      `exec ${process.execPath} -e "process.on('SIGTERM',()=>{});require('fs').writeFileSync('${pidFile}',String(process.pid));setTimeout(()=>{},8000)"`,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.on('data', (d) => { stdout += d; });
+  child.stderr!.on('data', (d) => { stderr += d; });
+  const exited = new Promise<{ code: number | null }>((res) => {
+    child.on('exit', (code) => res({ code }));
+  });
+  await waitFor(() => stdout.includes('мутация применена') && fileHasContent(pidFile), 5000, 'mutate запустил --run');
+  const runPid = Number(readFileSync(pidFile, 'utf8'));
+  const t0 = Date.now();
+  child.kill('SIGTERM');
+  // Без страховки процесс не вышел бы вовсе — race с жёстким горизонтом вместо висения.
+  const hung = new Promise<{ code: null }>((res) => setTimeout(() => res({ code: null }), 7000));
+  const { code } = await Promise.race([exited, hung]);
+  const elapsed = Date.now() - t0;
+  assert.equal(code, 130, `процесс не вышел после SIGTERM --run (код ${code}) — страховка от зависшего Ctrl+C не сработала`);
+  assert.ok(elapsed < 6000, `выход затянулся на ${elapsed} мс`);
+  assert.match(stderr, /дерево снято SIGKILL/);
+  await waitFor(() => !pidAlive(runPid), 3000, `--run (pid ${runPid}) снят SIGKILL'ом, а не оставлен сиротой`);
+});
+
+test('mutate: сборка убита сигналом — причина «сигнал SIGKILL», а не «код null»', (t) => {
+  const fx = projectFixture(t, { withDist: true, buildScript: `process.kill(process.pid, 'SIGKILL');` });
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env: fx.env },
+  );
+  assert.equal(r.code, 0, 'код --run проброшен, пересборка его не подменяет');
+  assert.match(r.stderr, /сигнал SIGKILL/);
+  assert.doesNotMatch(r.stderr, /код null/);
   assert.equal(read(fx.file), fx.original);
 });
 

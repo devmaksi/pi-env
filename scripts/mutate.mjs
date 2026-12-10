@@ -26,17 +26,39 @@
  * --run (сборка в --run создаёт dist именно из мутированного src, в том числе на чистом
  * дереве); фикстуры во временных каталогах её не получают. Провал пересборки код выхода
  * не меняет — предупреждение в stderr. У пересборки есть таймаут
- * (`PI_ENV_MUTATE_REBUILD_TIMEOUT_MS`, по умолчанию 30 с): finally и сигнальный handler
- * блокируют цикл на время пересборки, и после Ctrl+C процесс обязан выйти быстро —
- * таймаут ограничивает это ожидание, а текст предупреждения называет причину (таймаут,
- * сбой запуска, код/сигнал сборки).
+ * (`PI_ENV_MUTATE_REBUILD_TIMEOUT_MS`, по умолчанию 30 с), а текст предупреждения
+ * называет причину (таймаут, сбой запуска, код/сигнал сборки).
+ *
+ * Пересборка асинхронная (spawn, `detached: true`) и при таймауте снимает ГРУППУ
+ * сборки `kill(-pid)`: SIGTERM группе, через `REBUILD_KILL_GRACE_MS` — SIGKILL группе.
+ * Прямой kill снимал только npm, а потомки сборки (npm → sh → tsc/node) переживали
+ * его сиротами: минута-две CPU и допись dist уже после выхода инструмента
+ * (проба: `spawnSync` с таймаутом вернулся за 302 мс, фоновый `sleep` того же sh жил;
+ * а член дерева с SIG_IGN на SIGTERM не снят и прямким kill — spawnSync ждал его
+ * все 4 с вместо таймаута в 300 мс). Сигнальный handler поэтому больше не выходит
+ * сам: он снимает группу --run, восстанавливает файл и уходит кодом 130 ПОСЛЕ
+ * пересборки, иначе сиротская сборка дописала бы dist после выхода. Ожидание
+ * ограничено таймаутом пересборки и `INTERRUPT_GRACE_MS` — на случай --run,
+ * который не снят SIGTERM'ом.
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const USAGE = 'использование: node scripts/mutate.mjs --file <файл> --old "<блок>" --new "<мутация>" --run "<команда>" [--expect fail|pass]';
+
+// Мёртвый терминал не имеет права менять код выхода. При закрытии терминала (hangup)
+// запись в PTY даёт EIO, а необработанный 'error' потока роняет процесс кодом 1 — и
+// это ловит PTY-фаза hangup: раньше выход уходил из handler'а синхронно, и отложенная
+// ошибка не успевала выстрелить, теперь же поток жив до конца пересборки. Вывод в
+// мёртвый терминал молча пропускается: код выхода — продукт инструмента, а не эхо.
+// Граница той же сцены: сама пересборка при уже мёртвом терминале может упасть — npm/tsc
+// наследуют мёртвый tty, — и предупреждение говорит это честно (чинить нечего: пересборка
+// без терминала — не работа инструмента).
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', () => {});
+}
 
 function parseArgs(argv) {
   const args = {};
@@ -123,6 +145,60 @@ const projectRoot = findProjectRoot(dirname(filePath));
 // Таймаут пересборки: переопределение нужно медленным машинам и закреплению ветки в тестах.
 const rebuildTimeoutRaw = Number(process.env.PI_ENV_MUTATE_REBUILD_TIMEOUT_MS);
 const REBUILD_TIMEOUT_MS = rebuildTimeoutRaw > 0 ? rebuildTimeoutRaw : 30000;
+// Сколько ждать дерево сборки после SIGTERM перед SIGKILL: член дерева может нести
+// SIG_IGN на SIGTERM (игнор наследуется через exec), а сирота дописывает dist после
+// выхода инструмента. Опрос — «группа опустела»: kill(-pid, 0) даёт ESRCH.
+const REBUILD_KILL_GRACE_MS = 1000;
+const KILL_POLL_MS = 50;
+// Сколько ждать, что SIGTERM снял --run, прежде чем снять его дерево SIGKILL'ом и уйти:
+// страховка от зависшего Ctrl+C — handler больше не выходит посреди пересборки.
+const INTERRUPT_GRACE_MS = 2000;
+
+/** Есть ли в группе ещё хоть один член (лидер = прямой ребёнок, pgid = его pid). */
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    // ESRCH — группы нет. Прочие коды (EPERM) читаются как «жива»: лишний SIGKILL
+    // безвреден, а пропущенный оставил бы сироту.
+    return err.code !== 'ESRCH';
+  }
+}
+
+/**
+ * Снять дерево сборки ЦЕЛИКОМ: сигнал ГРУППЕ (при `detached: true` лидер группы — сам
+ * npm, pgid = его pid), а не только ему — тот же путь, что у killRunGroup у --run.
+ * Порядок: SIGTERM группе, через grace SIGKILL группе (SIGTERM не берёт член с
+ * унаследованным SIG_IGN), опрос снимает оба таймера, как только группа опустела сама.
+ */
+function killBuildTree(build, graceMs) {
+  const pid = build.pid;
+  const send = (signal) => {
+    if (pid !== undefined) {
+      try {
+        process.kill(-pid, signal);
+        return;
+      } catch {
+        // ESRCH — группы уже нет, падаем на прямой kill.
+      }
+    }
+    try {
+      build.kill(signal);
+    } catch {
+      // Ребёнок уже мёртв — сигнал некому доставить.
+    }
+  };
+  send('SIGTERM');
+  if (pid === undefined) return;
+  const grace = setTimeout(() => send('SIGKILL'), graceMs);
+  const poll = setInterval(() => {
+    if (!groupAlive(pid)) {
+      clearTimeout(grace);
+      clearInterval(poll);
+    }
+  }, KILL_POLL_MS);
+}
 
 function rebuildDist() {
   if (projectRoot === null) return;
@@ -133,34 +209,41 @@ function rebuildDist() {
   // пересобирать нечего.
   if (!existsSync(distPath)) return;
   console.log('mutate: пересборка dist из восстановленного src...');
-  // npm запускается напрямую, БЕЗ shell:true: kill по таймауту достаётся САМОМУ npm —
-  // прямой ребёнок и есть npm, SIGTERM снимает его сразу. При shell:true прямым ребёнком
-  // является промежуточный слой sh, kill достаётся только ему, а npm переживает таймаут
-  // сиротой и висит дальше (эмпирика: shell:true + висящий fake npm + timeout 300 —
-  // spawnSync вернулся ~300 мс, но процесс npm ЖИВ сиротой; прямой запуск — npm мёртв).
-  // Плюс: при отсутствии npm spawnSync возвращает r.error (ENOENT) вместо кода 127 от
-  // shell (находка 3 ревью 997344e).
-  // Граница: таймаут убивает только прямого ребёнка — потомки сборки (npm run build →
-  // sh → tsc/node) переживают kill сиротами и продолжают работать после выхода mutate
-  // (эмпирика: sleep-внук убитого родителя жив). Это свойство kill без группы процессов:
-  // путь --run снимает группу (detached + kill(-pid)), а синхронному spawnSync пересборки
-  // не за что зацепиться между таймаутом и возвратом. restore() выполняется ДО rebuildDist,
-  // поэтому сиротский tsc компилирует уже восстановленный src — результат верный, но dist
-  // может быть дописан асинхронно уже после выхода mutate.
-  const r = spawnSync('npm', ['run', 'build'], {
+  // npm запускается напрямую, БЕЗ shell:true: прямой ребёнок — сам npm, поэтому группа
+  // (detached) — сама сборка, а не промежуточный слой sh вокруг неё, и при отсутствии
+  // npm событие 'error' несёт ENOENT, а не код 127 от shell (находка 3 ревью 997344e).
+  const build = spawn('npm', ['run', 'build'], {
     stdio: 'inherit',
     cwd: projectRoot,
-    timeout: REBUILD_TIMEOUT_MS,
+    detached: true,
   });
-  if (r.status !== 0) {
-    // Причина честная: таймаут — таймаут (иначе «код SIGTERM» вводил бы в заблуждение),
-    // сбой запуска (r.error: отсутствие npm — ENOENT) — текст ошибки,
-    // остальное — код/сигнал сборки. «код null» не остаётся ни одной из веток.
-    const reason = r.error
-      ? (r.error.code === 'ETIMEDOUT' ? `превышен таймаут ${REBUILD_TIMEOUT_MS} мс` : r.error.message)
-      : `код ${r.status ?? r.signal ?? '?'}`;
-    console.error(`mutate: ВНИМАНИЕ: пересборка dist не удалась (${reason}) — dist может содержать мутированную сборку`);
-  }
+  let timedOut = false;
+  let settled = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killBuildTree(build, REBUILD_KILL_GRACE_MS);
+  }, REBUILD_TIMEOUT_MS);
+  return new Promise((resolvePromise) => {
+    const finish = (reason) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (reason !== null) {
+        console.error(`mutate: ВНИМАНИЕ: пересборка dist не удалась (${reason}) — dist может содержать мутированную сборку`);
+      }
+      resolvePromise();
+    };
+    build.on('exit', (code, signal) => {
+      // Причина честная: таймаут — таймаут (иначе «код SIGTERM» вводил бы в заблуждение),
+      // остальное — код или сигнал сборки. «код null» не остаётся ни одной из веток.
+      if (timedOut) finish(`превышен таймаут ${REBUILD_TIMEOUT_MS} мс`);
+      else if (code !== 0) finish(code === null ? `сигнал ${signal ?? '?'}` : `код ${code}`);
+      else finish(null);
+    });
+    build.on('error', (err) => {
+      finish(err.code === 'ETIMEDOUT' ? `превышен таймаут ${REBUILD_TIMEOUT_MS} мс` : err.message);
+    });
+  });
 }
 
 const hits = countOccurrences(content, oldText);
@@ -173,6 +256,9 @@ copyFileSync(filePath, backup);
 
 let child;
 let restoreDone = false;
+/** Сигнал во время прогона: { signal } — выход отложен до конца пересборки. */
+let interrupted = null;
+let forceExit = null;
 function restore() {
   if (restoreDone) return;
   restoreDone = true;
@@ -209,30 +295,50 @@ function killRunGroup(signal) {
 
 // Сигнал во время прогона (SIGHUP — закрытие терминала: при detached дерево --run живёт
 // в своей сессии и fg-сигнал группы не получает — осталось бы сиротой, handler обязан
-// ловить и его): снять группу команды, восстановить файл, уйти.
+// ловить и его): снять группу команды и восстановить файл. Выход ОТЛОЖЕН: процесс уходит
+// кодом 130 после пересборки в finally, иначе сиротская сборка дописала бы dist уже после
+// выхода инструмента. Повторный сигнал игнорируется — пересборка уже идёт или дойдёт, и
+// её ожидание ограничено таймаутом.
 for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    if (interrupted !== null) return;
+    interrupted = { signal };
     killRunGroup(signal);
     restore();
-    rebuildDist();
     console.error(`\nmutate: получен ${signal}, файл восстановлен из копии`);
-    process.exit(130);
+    // Страховка от --run, который не снят SIGTERM'ом: без неё ожидание его выхода
+    // висело бы вечность. Дерево снимается SIGKILL'ом, процесс уходит. Таймер снимается
+    // в finally — до пересборки, иначе он оборвал бы сборку на середине.
+    forceExit = setTimeout(() => {
+      killRunGroup('SIGKILL');
+      console.error(`mutate: --run не снят SIGTERM'ом за ${INTERRUPT_GRACE_MS} мс — дерево снято SIGKILL`);
+      process.exit(130);
+    }, INTERRUPT_GRACE_MS);
   });
 }
 
+let exitCode;
 try {
   // Replacement-функция: `$` в --new не интерпретируется как паттерн замены.
   writeFileSync(filePath, content.replace(oldText, () => newText), 'utf8');
   console.log(`mutate: мутация применена к ${file} (замена на ${newText.length} симв.)`);
   const result = await runCommand(run);
-  const killed = result.code !== 0;
-  const ok = expect === 'fail' ? killed : !killed;
-  console.log(
-    `мутация ${killed ? 'убита' : 'выжила'} (тест ${killed ? `упал, код ${result.code}` : result.signal ? `убит сигналом ${result.signal}` : 'прошёл, код 0'}; ожидание: ${expect}) — ${ok ? 'ожидание подтверждено' : 'ожидание НЕ подтверждено'}`,
-  );
-  process.exitCode = result.code ?? (result.signal ? 1 : 0);
+  if (interrupted === null) {
+    const killed = result.code !== 0;
+    const ok = expect === 'fail' ? killed : !killed;
+    console.log(
+      `мутация ${killed ? 'убита' : 'выжила'} (тест ${killed ? `упал, код ${result.code}` : result.signal ? `убит сигналом ${result.signal}` : 'прошёл, код 0'}; ожидание: ${expect}) — ${ok ? 'ожидание подтверждено' : 'ожидание НЕ подтверждено'}`,
+    );
+    exitCode = result.code ?? (result.signal ? 1 : 0);
+  }
 } finally {
+  if (forceExit !== null) {
+    clearTimeout(forceExit);
+    forceExit = null;
+  }
   restore();
-  rebuildDist();
+  await rebuildDist();
   console.log(`mutate: ${file} восстановлен из копии ${backup}`);
 }
+// Сигнал важнее кода теста: и во время прогона, и во время пересборки выход — 130.
+process.exitCode = interrupted !== null ? 130 : (exitCode ?? 0);
