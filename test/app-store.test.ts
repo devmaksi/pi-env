@@ -762,6 +762,87 @@ test('сквозной: чистка осиротевших при реестр�
   assert.equal(readFileSync(join(store, 'settings.json'), 'utf8'), raw, 'файл реестра не тронут');
 });
 
+// ─── чистка снимков-сирот ────────────────────────────────────────────────
+
+// Копии корней, чей владелец уехавший агент (rm -rf, переименование вне TUI) либо легаси-голое
+// имя, оседают в `<store>` навсегда: строка чистки показывает их одним действием, а снимок
+// записи корзины НЕ сирота — восстановление обязано вернуть и `⚠` конфликта.
+test('сквозной: строка «Убрать снимки-сироты» удаляет копии с диска, снимок корзины цел', async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  mkdirSync(store, { recursive: true });
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  // Запись корзины «gone»: её ключ (от ИСХОДНОГО пути) обязан защитить снимок.
+  mkdirSync(join(rt, '.trash', 'gone@500'), { recursive: true });
+  const protectedSnap = storeRootSnapshotName('skills', storeAgentKey(join(rt, 'gone')), 600);
+  mkdirSync(join(store, protectedSnap), { recursive: true });
+  writeFileSync(join(store, protectedSnap, 'SKILL.md'), '# gone');
+  // Легаси-голое имя: владельца нет по определению — сирота.
+  mkdirSync(join(store, 'skills.from-gone-700'), { recursive: true });
+  writeFileSync(join(store, 'skills.from-gone-700', 'SKILL.md'), '# gone');
+  // Ключ уехавшего агента (каталога никогда не существовало) — сирота.
+  const vanishedSnap = storeRootSnapshotName('npm', storeAgentKey(join(rt, 'moved-away')), 800);
+  mkdirSync(join(store, vanishedSnap), { recursive: true });
+  // Реестр пуст: строки — «Обновить все» 0, «Установить» 1, снимки 2.
+  const { painted, launches } = await driveAt(rt, ['tab', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent);
+  const frames = painted.join('\n');
+  assert.ok(painted.some((f) => f.includes(t('ru', 'btn.purge-snapshots', { n: 2 }))), frames.slice(-3000));
+  assert.ok(painted.some((f) => f.includes(t('ru', 'busy.purge-snapshots-confirm', { n: 2 }))), frames.slice(-3000));
+  // Суб-экран показывает жертву: имена уходящих копий и их размеры.
+  assert.ok(frames.includes('skills.from-gone-700'), frames.slice(-3000));
+  assert.ok(!frames.includes(protectedSnap), 'снимок корзины не показан как жертва: ' + frames.slice(-3000));
+  // Удаление — синхронная файловая операция: pi-команд нет вовсе.
+  assert.deepEqual(launches.filter(piLaunch), [], JSON.stringify(launches));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!existsSync(join(store, 'skills.from-gone-700')), 'легаси-снимок удалён с диска');
+  assert.ok(!existsSync(join(store, vanishedSnap)), 'снимок уехавшего агента удалён с диска');
+  assert.ok(existsSync(join(store, protectedSnap)), 'снимок записи корзины цел: восстановление вернёт `⚠`');
+  assert.ok(frames.includes(t('ru', 'status.snapshots-removed', { n: 2 })), frames.slice(-3000));
+});
+
+// Провал удаления останавливает очередь: остаток остаётся сиротой (видимой строкой с новым N),
+// повтор идемпотентен — та же условность, что у чистки осиротевших пакетов.
+// Провальный снимок стоит в СЕРЕДИНЕ очереди: удаляемый снимок ПОСЛЕ него обязан остаться
+// нетронутым — иначе мутация «убрать break» выжила бы (провал в конце ничего не меняет).
+test('сквозной: провал удаления снимка останавливает очередь, остаток виден', {
+  skip: process.getuid?.() === 0 ? 'chmod 000 под root не работает' : false,
+}, async () => {
+  const agent = agentWithPackage();
+  const rt = tmpDir();
+  writeFileSync(join(rt, '.pi-env.json'), JSON.stringify({ ...DEFAULT_APP_SETTINGS, language: 'ru' }));
+  mkdirSync(join(rt, 'e0'), { recursive: true });
+  writeFileSync(join(rt, 'e0', 'settings.json'), JSON.stringify({}));
+  const store = join(rt, '.store');
+  mkdirSync(store, { recursive: true });
+  writeFileSync(join(store, 'settings.json'), JSON.stringify({ packages: [] }));
+  // Порядок очереди — по метке времени убыв.: 3000 (npm-c), 2000 (skills-a), 1000 (npm-b).
+  // npm-c удаляется первым; skills-a содержит каталог без прав — unlink внутри даст EACCES
+  // и очередь остановится; npm-b (удаляемый, но ПОСЛЕ провала) обязан остаться нетронутым.
+  mkdirSync(join(store, 'npm.from-c-3000'), { recursive: true });
+  mkdirSync(join(store, 'skills.from-a-2000', 'locked'), { recursive: true });
+  writeFileSync(join(store, 'skills.from-a-2000', 'locked', 'f.txt'), 'x');
+  chmodSync(join(store, 'skills.from-a-2000', 'locked'), 0o000);
+  mkdirSync(join(store, 'npm.from-b-1000'), { recursive: true });
+  try {
+    const { painted } = await driveAt(rt, ['tab', 'down', 'down', 'enter', 'enter', 'down', 'ctrlc'], agent);
+    await new Promise((r) => setTimeout(r, 20));
+    const frames = painted.join('\n');
+    assert.ok(!existsSync(join(store, 'npm.from-c-3000')), 'первый снимок очереди удалён');
+    assert.ok(existsSync(join(store, 'skills.from-a-2000')), 'провальный снимок цел: остаток видим');
+    assert.ok(existsSync(join(store, 'npm.from-b-1000')), 'снимок ПОСЛЕ провала не тронут: очередь остановлена');
+    assert.ok(frames.includes(t('ru', 'status.snapshots-partial', { done: 1, n: 3 })), frames.slice(-3000));
+    assert.ok(!frames.includes(t('ru', 'status.snapshots-removed', { n: 3 })), 'ложный рапорт полного удаления');
+    // После частичной чистки строка остаётся — с новым N (провальный + нетронутый: повтор идемпотентен).
+    assert.ok(painted.some((f) => f.includes(t('ru', 'btn.purge-snapshots', { n: 2 }))), frames.slice(-3000));
+  } finally {
+    chmodSync(join(store, 'skills.from-a-2000', 'locked'), 0o755);
+  }
+});
+
 // ─── разрешение конфликта источников пакета одним действием ──────────
 
 interface ResolveFixture { rt: string; store: string; agent: string }

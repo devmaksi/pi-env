@@ -14,7 +14,7 @@ import {
   PACKAGE_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot,
   enableStoreRoots, disableStoreRoots, repairStoreRootLinks, mergeStoreRegistry, rewritePackages,
   ARTIFACT_ROOTS, mergeRootContents, parseStoreRootSnapshot, pruneAgentSnapshots, prunePackageSnapshots,
-  pruneRootSnapshots, renameStoreRootSnapshots,
+  pruneRootSnapshots, renameStoreRootSnapshots, listOrphanSnapshots, snapshotDirSize,
   storeRootConflicts, storeRootSnapshotName, storeAgentKey,
   type StoreRoot,
 } from '../src/store.js';
@@ -1134,6 +1134,66 @@ test('prunePackageSnapshots: окно считает копию, которая 
   const left = readdirSync(store).filter((n) => n.startsWith(`npm.from-${K('e1')}-`)).sort();
   assert.deepEqual(left, [4, 5, 6, 7].map((at) => storeRootSnapshotName('npm', K('e1'), at)),
     'после переезда копии пары остаётся ровно пять снимков');
+});
+
+// Снимки-сироты: копия корня, чей storeAgentKey не принадлежит ни одному живому агенту.
+// Два источника: каталог агента удалён/перенесён вне TUI (ключ от старого пути не совпадает)
+// и легаси-голые имена (владельца нет по определению — живые ключи всегда несут `.h<хеш6>`).
+test('listOrphanSnapshots: легаси-голые имена и ключи уехавших агентов — сироты; живой ключ — нет', () => {
+  const store = tmpDir();
+  const live = K('e1', '/agents/e1');
+  mkdirSync(join(store, storeRootSnapshotName('skills', live, 1000)), { recursive: true });   // живой владелец
+  mkdirSync(join(store, 'skills.from-gone-2000'), { recursive: true });                        // легаси-голое имя
+  mkdirSync(join(store, 'npm.from-vanished.habcdef-3000'), { recursive: true });                // ключ без владельца
+  mkdirSync(join(store, 'npm'), { recursive: true });                                          // не снимок
+  writeFileSync(join(store, 'settings.json'), '{}');
+  const orphans = listOrphanSnapshots(store, [live]);
+  assert.deepEqual(orphans.map((o) => o.name).sort(),
+    ['npm.from-vanished.habcdef-3000', 'skills.from-gone-2000'].sort());
+  // Порядок — как у storeSnapshots: свежие сверху (метка времени из имени).
+  assert.deepEqual(listOrphanSnapshots(store, []).map((o) => o.at), [3000, 2000, 1000]);
+  // Нечитаемый хранилище каталог — пустой список, а не падение.
+  assert.deepEqual(listOrphanSnapshots(join(store, 'no-such'), [live]), []);
+});
+
+test('listOrphanSnapshots: равные basename разных каталогов — разные владельцы', () => {
+  const store = tmpDir();
+  const keyA = K('dev', '/agents/a/dev');
+  const keyB = K('dev', '/agents/b/dev');
+  assert.notEqual(keyA, keyB, 'предусловие: хеш пути различает каталоги');
+  mkdirSync(join(store, storeRootSnapshotName('skills', keyA, 1000)), { recursive: true });
+  // Живой владелец — B: снимок A сирота, и наоборот (ключ от пути, а не от basename).
+  assert.deepEqual(listOrphanSnapshots(store, [keyB]).map((o) => o.name), [storeRootSnapshotName('skills', keyA, 1000)]);
+  assert.deepEqual(listOrphanSnapshots(store, [keyA]), []);
+});
+
+// Защита записи корзины: readOrphanSnapshots (run.ts) добавляет в живые ключи каталожные
+// записи корзины по исходному пути join(root, name) — окружение восстановимо, и его снимок
+// может быть единственной копией. Здесь тот же контракт на уровне фильтра: ключ, который
+// дал бы снимок записи корзины, защищает снимок, пока он в множестве живых.
+test('listOrphanSnapshots: снимок записи корзины защищён её ключом от исходного пути', () => {
+  const store = tmpDir();
+  const root = '/root';
+  // Запись корзины «gone@500»: ключ считается от ИСХОДНОГО пути <root>/gone (не от пути в корзине).
+  const trashKey = storeAgentKey(join(root, 'gone'));
+  const snap = storeRootSnapshotName('skills', trashKey, 600);
+  mkdirSync(join(store, snap), { recursive: true });
+  // Ключ записи корзины в живых — снимок не сирота (восстановление вернёт `⚠`).
+  assert.deepEqual(listOrphanSnapshots(store, [trashKey]), []);
+  // Контроль: без этого ключа тот же снимок — сирота (иначе проверка вакантна).
+  assert.deepEqual(listOrphanSnapshots(store, []).map((o) => o.name), [snap]);
+});
+
+test('snapshotDirSize: сумма файлов дерева; null — снимок не читается', () => {
+  const store = tmpDir();
+  const snap = join(store, 'skills.from-x-1');
+  mkdirSync(join(snap, 'nested'), { recursive: true });
+  writeFileSync(join(snap, 'a.txt'), '12345');         // 5 байт
+  writeFileSync(join(snap, 'nested', 'b.txt'), '67'); // 2 байта
+  assert.equal(snapshotDirSize(store, 'skills.from-x-1'), 7);
+  mkdirSync(join(store, 'skills.from-empty-2'), { recursive: true });
+  assert.equal(snapshotDirSize(store, 'skills.from-empty-2'), 0, 'пустой снимок — ноль, а не «?»');
+  assert.equal(snapshotDirSize(store, 'skills.from-missing-3'), null);
 });
 
 test('repairStoreRootLinks: чинит только broken, linked не трогает', () => {

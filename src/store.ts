@@ -533,6 +533,65 @@ export function pruneAgentSnapshots(storeDir: string, agentKey: string, minAt: n
   }
 }
 
+/** Снимок-сирота: копия корня, чей владелец не найден среди живых агентов. */
+export interface OrphanSnapshot {
+  name: string;
+  root: StoreRoot;
+  /** Метка времени создания (из имени снимка). */
+  at: number;
+}
+
+/**
+ * Снимки-сироты `<store>`: копии корней, чей `storeAgentKey` не принадлежит ни одному
+ * живому агенту. Два источника сирот:
+ * - окружение, каталог которого удалён или перенесён ВНЕ TUI (rm -rf, ручное переименование,
+ *   переезд `PI_ENV_ROOT`/`PI_ENV_STORE`): ключ снимка вычисляется от пути каталога, а ключи
+ *   живых агентов пересчитываются от ТЕКУЩИХ путей — старый ключ не совпадает ни с чем;
+ * - легаси-имена `<корень>.from-<голое имя>-<мс>`: голое имя не принадлежит живому ключу
+ *   по определению (живой ключ всегда несёт суффикс `.h<хеш6>`, а имена окружений не
+ *   допускают точку), и они не мигрируют сознательно (см. `storeAgentKey`).
+ *
+ * Каталогные записи корзины — ЖИВЫЕ агенты: окружение восстановимо, и его снимок может
+ * быть единственной копией предмета, не переехавшего в общий каталог (граница `minAt`
+ * в `pruneAgentSnapshots`, ревью `cf066cf`, находка 1). Ключ считается от исходного пути,
+ * восстановленного из имени (`join(root, name)`) — та же конвенция, что у
+ * `pruneTrashSnapshots`. Файловые записи корзины снимков не порождают и в списке не участвуют.
+ *
+ * Сравнение прямое (вхождение в множество): владелец проверяется вычислением ключа от
+ * каталога, а не разбором имени снимка — `parseStoreRootSnapshot` даёт ключ КАК ЕСТЬ.
+ * Порядок — как у `storeSnapshots`: свежие сверху.
+ */
+export function listOrphanSnapshots(storeDir: string, liveAgentKeys: readonly string[]): OrphanSnapshot[] {
+  const live = new Set(liveAgentKeys);
+  return storeSnapshots(storeDir)
+    .filter((s) => !live.has(s.agentKey))
+    .map(({ name, root, at }) => ({ name, root, at }));
+}
+
+/**
+ * Размер снимка в байтах (рекурсивно, только файлы). `null` — не читается: суб-экран
+ * подтверждения покажет «?» вместо числа. Удаление от размера не зависит — размер
+ * показывает жертву, а не решает за операцию; поэтому сбой обхода — «?», а не ошибка.
+ */
+export function snapshotDirSize(storeDir: string, name: string): number | null {
+  let total = 0;
+  try {
+    const walk = (path: string): void => {
+      for (const entry of readdirSync(path, { withFileTypes: true })) {
+        const p = join(path, entry.name);
+        if (entry.isDirectory()) walk(p);
+        else {
+          try { total += statSync(p).size; } catch { /* нечитаемый файл — не считаем */ }
+        }
+      }
+    };
+    walk(join(storeDir, name));
+    return total;
+  } catch {
+    return null;
+  }
+}
+
 /** Результат слияния своего содержимого артефактного корня с общим каталогом хранилища. */
 export interface RootMerge {
   moved: string[];

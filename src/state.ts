@@ -4,6 +4,7 @@ import { pkgIdentity, type PackageConflict, type RegistryGap } from './environme
 import { hotkey } from './keys.js';
 import { localeCodes } from './i18n.js';
 import { mergeLive } from './mcp.js';
+import type { OrphanSnapshot } from './store.js';
 import type { StoreRegistryBroken, StoreRegistryCorrupt, StoreRegistryFile } from './store.js';
 import type { McpLiveReport, McpServer } from './mcp.js';
 import { mcpMachine, freshMcpForm, freshMcpTab, applyMcpLiveMain, onRefreshMcp } from './state-mcp.js';
@@ -41,7 +42,7 @@ export { freshUpdateUi, tabsOf, updateMachine, applySelfUpdateResult, applyChang
 export type { UpdateCheck, UpdateUi } from './state-update.js';
 export type { SelfUpdate } from './selfupdate-net.js';
 export type { InstallKind, ChangelogRow } from './selfupdate.js';
-export type { ExtView, ExtState } from './state-ext.js';
+export type { ExtView, ExtState, SnapshotItem } from './state-ext.js';
 export type { PackageConflict, ConflictSource } from './environments.js';
 
 export type Tab = 'envs' | 'extensions' | 'mcp' | 'settings' | 'update' | 'about';
@@ -81,6 +82,14 @@ export interface AppState {
    * куда вести курсор. Разные списки в этих местах разошлись бы на глазах у пользователя.
    */
   storeOrphans: string[];
+  /**
+   * Снимки-сироты `<store>`: копии корней, чей `storeAgentKey` не принадлежит ни одному
+   * живому агенту (окружения + main + каталожные записи корзины). Это ОДИН снимок на все
+   * слои — строка «Убрать снимки-сироты (N)», сводка и Enter берут его же (конвенция
+   * осиротевших объявлений: своё вычисление в слое отрисовки дало бы два разных списка
+   * и расхождение счётчика строки с пометками). Пересчёт — `readOrphanSnapshots` в `run.ts`.
+   */
+  orphanSnapshots: OrphanSnapshot[];
   /**
    * Объявления реестра `<store>/settings.json` целиком (строки, а не разобранные пакеты):
    * суб-экраны `resolve`/`gap` показывают по ним, что сейчас стоит в хранилище и что
@@ -152,11 +161,12 @@ export function initialState(
   storeRegistry: string[] = [], storeOrphans: string[] = [], storeRegistryFile: StoreRegistryFile = 'absent',
   storeRegistryBroken: StoreRegistryBroken | null = null,
   storeRegistryCorrupt: StoreRegistryCorrupt | null = null,
+  orphanSnapshots: OrphanSnapshot[] = [],
 ): AppState {
   return {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
     // `absent` — честное значение «по умолчанию»: каталога хранилища, чей реестр не читался, нет
-    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, storeRegistryFile, storeRegistryBroken, storeRegistryCorrupt, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog, storePackages, storeGaps, storeRegistry, storeOrphans, orphanSnapshots, storeRegistryFile, storeRegistryBroken, storeRegistryCorrupt, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   };
 }
 
@@ -190,9 +200,17 @@ export type Action =
 
 export function listLength(tab: Tab, envCount: number, pkgCount = 0, state?: AppState): number {
   if (tab === 'envs') return envCount + 2; // окружения + «Создать» + «Корзина»
-  // пакеты + «Обновить все» + «Установить» + «Убрать осиротевшие пакеты» (есть только когда
-  // осиротевшие есть — иначе строка была бы обещанием без работы)
-  if (tab === 'extensions') return pkgCount + 2 + (state !== undefined && state.storeOrphans.length > 0 ? 1 : 0);
+  // пакеты + «Обновить все» + «Установить» + строки чистки: «Убрать осиротевшие пакеты»
+  // и «Убрать снимки-сироты» — каждая есть только когда чистить есть что (иначе строка
+  // была бы обещанием без работы), поэтому индекс снимков зависит от наличия строки пакетов.
+  if (tab === 'extensions') {
+    let len = pkgCount + 2;
+    if (state !== undefined) {
+      if (state.storeOrphans.length > 0) len++;
+      if (state.orphanSnapshots.length > 0) len++;
+    }
+    return len;
+  }
   // mcp: длина — из того же union-списка, что рисует кадр (`mcpRows`), поэтому снимок обязателен:
   // счёт по `catalog.mcp.length` живые строки вне `mcp.json` не видит (кнопка «Добавить»
   // становилась недостижимой). Отдельного «счёта без снимка» здесь нет намеренно: число на месте
@@ -431,7 +449,7 @@ function applyExtResult(state: AppState, action: Action, ctx: ReducerCtx): AppSt
   const extView = state.ext!.view;
   const matches =
     (action.type === 'update-result' && extView === 'updating') ||
-    (action.type === 'remove-result' && (extView === 'removing' || extView === 'removing-orphans')) ||
+    (action.type === 'remove-result' && (extView === 'removing' || extView === 'removing-orphans' || extView === 'removing-snapshots')) ||
     (action.type === 'install-result' && extView === 'installing') ||
     (action.type === 'resolve-result' && extView === 'resolving');
   return matches ? { ...state, ext: null, selected: clampSelected(state, ctx) } : null;
@@ -530,11 +548,25 @@ function enterExtensions(state: AppState): AppState {
     return { ...state, ext: freshExt({ view: 'updating', updating: p.source }) };
   }
   if (state.selected === n) return { ...state, ext: freshExt({ view: 'updating', updating: null }) };
-  if (state.selected === n + 2) {
+  // Строки чистки — под кнопками, каждая только когда чистить есть что: индекс считается
+  // от НАЛИЧНЫХ строк (строка снимков встаёт на место строки осиротевших пакетов). Та же
+  // условность у `listLength('extensions')`; Enter по внедиапазонной строке — ничего
+  // (старый гвард пустого списка осиротевших: курсор за нарисованными строками).
+  const len = n + 2 + (state.storeOrphans.length > 0 ? 1 : 0) + (state.orphanSnapshots.length > 0 ? 1 : 0);
+  if (state.selected >= len) return state;
+  let row = n + 2;
+  if (state.storeOrphans.length > 0) {
     // Строка «Убрать осиротевшие пакеты (N)»: список убираемых фиксируется в момент Enter —
     // очередь идёт по нему, а не по снимку, который мог измениться во время чистки.
-    if (state.storeOrphans.length === 0) return state;
-    return { ...state, ext: freshExt({ view: 'confirm-orphans', purge: [...state.storeOrphans] }) };
+    if (state.selected === row) {
+      return { ...state, ext: freshExt({ view: 'confirm-orphans', purge: [...state.storeOrphans] }) };
+    }
+    row++;
+  }
+  // Строка «Убрать снимки-сироты (N)»: список фиксируется тем же принципом — очередь
+  // уходит по показанному набору; размеры достроит хук при открытии суб-экрана.
+  if (state.selected === row && state.orphanSnapshots.length > 0) {
+    return { ...state, ext: freshExt({ view: 'confirm-snapshots', snapshots: state.orphanSnapshots.map((s) => ({ ...s, size: null })) }) };
   }
   return { ...state, ext: freshExt({ view: 'catalog', catalogStatus: 'loading' }) };
 }

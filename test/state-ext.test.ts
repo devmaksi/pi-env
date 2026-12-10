@@ -7,6 +7,7 @@ import {
 import type { PkgItem } from '../src/catalog.js';
 import { conflictSourcesOf } from '../src/state-ext.js';
 import { type RegistryGap } from '../src/environments.js';
+import type { OrphanSnapshot } from '../src/store.js';
 import { junkKeys } from './csi-input.js';
 
 /**
@@ -466,6 +467,74 @@ test('чистка осиротевших: Enter фиксирует список
   // курсор остался на строке чистки, а осиротевших уже нет — Enter не запускает пустую очередь
   const empty = reducer({ ...orphansTab([]), selected: 4 }, 'enter', rc([]));
   assert.equal(empty.ext, null);
+});
+
+// Снимок-сироты: та же условность, что у осиротевших объявлений — строка есть только когда
+// чистить есть что, её индекс зависит от наличия строки выше, Enter фиксирует список.
+const snap = (name: string, at: number): OrphanSnapshot => ({ name, root: 'skills', at });
+const snapshotsTab = (snaps: OrphanSnapshot[] = [snap('skills.from-gone-1000', 1000)], orphans: string[] = []): AppState => ({
+  ...initialState(undefined, [pkg('pi-zentui')], [], [], orphans, 'absent', null, null, snaps),
+  tab: 'extensions',
+});
+
+test('строка снимков-сирот: ↓ доезжает до неё; без сирот строки нет', () => {
+  let s = snapshotsTab();
+  for (let i = 0; i < 6; i++) s = reducer(s, 'down', rc([]));
+  // пакет 0, «Обновить все» 1, «Установить» 2, снимки 3 (осиротевших нет — строка не сдвигает)
+  assert.equal(s.selected, 3, `selected=${s.selected}`);
+  let e = snapshotsTab([], []);
+  for (let i = 0; i < 6; i++) e = reducer(e, 'down', rc([]));
+  assert.equal(e.selected, 2, 'без сирот ↓ упирается в «Установить»');
+  e = reducer(e, 'enter', rc([]));
+  assert.equal(e.ext!.view, 'catalog');
+});
+
+test('строки чистки обе: индекс снимков зависит от строки осиротевших пакетов', () => {
+  let s = snapshotsTab([snap('skills.from-gone-1000', 1000)], ['npm:pi-orphan-ext']);
+  // пакет 0, «Обновить все» 1, «Установить» 2, чистка пакетов 3, снимки 4 — строка выше
+  // сдвигает строку снимков на ряд (без осиротевших она была бы на 3)
+  for (let i = 0; i < 7; i++) s = reducer(s, 'down', rc([]));
+  assert.equal(s.selected, 4, `selected=${s.selected}`);
+});
+
+test('чистка снимков: первый Enter — подтверждение со списком (размеры ещё не вычислены)', () => {
+  const s = reducer({ ...snapshotsTab(), selected: 3 }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'confirm-snapshots');
+  assert.deepEqual(s.ext!.snapshots, [{ ...snap('skills.from-gone-1000', 1000), size: null }]);
+});
+
+test('чистка снимков: Enter фиксирует список, даже если снимок пересчитался', () => {
+  let s = reducer({ ...snapshotsTab(), selected: 3 }, 'enter', rc([]));
+  const fixed = s.ext!.snapshots;
+  s = { ...s, orphanSnapshots: [] };
+  s = reducer(s, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'removing-snapshots');
+  assert.deepEqual(s.ext!.snapshots, fixed);
+});
+
+test('чистка снимков: Esc до процесса — экран закрыт', () => {
+  const s = reducer(reducer({ ...snapshotsTab(), selected: 3 }, 'enter', rc([])), 'esc', rc([]));
+  assert.equal(s.ext, null);
+});
+
+// Обе строки чистки: Enter по строке снимков обязан открыть ЕЁ подтверждение, а не чистку
+// пакетов и не каталог. Сдвиг строки (`row++` в enterExtensions) держит именно этот переход:
+// без него selected=4 не совпадает ни с одной строкой чистки и Enter уходил в каталог.
+test('чистка снимков при обеих строках: Enter по строке снимков открывает её подтверждение', () => {
+  const s = reducer({ ...snapshotsTab([snap('skills.from-gone-1000', 1000)], ['npm:pi-orphan-ext']), selected: 4 }, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'confirm-snapshots');
+  assert.deepEqual(s.ext!.snapshots, [{ ...snap('skills.from-gone-1000', 1000), size: null }]);
+});
+
+test('чистка снимков: removing-snapshots — не процесс: Esc его не закрывает, результат — закрывает', () => {
+  let s = reducer({ ...snapshotsTab(), selected: 3 }, 'enter', rc([]));
+  s = reducer(s, 'enter', rc([]));
+  assert.equal(s.ext!.view, 'removing-snapshots');
+  assert.equal(busyProcessView(s), false, 'удаление — синхронная файловая операция, не дочерний процесс');
+  s = reducer(s, 'esc', rc([]));
+  assert.equal(s.ext!.view, 'removing-snapshots', 'Esc не закрывает экран удаления');
+  s = reducer(s, { type: 'remove-result', ok: true, message: '' }, rc([]));
+  assert.equal(s.ext, null);
 });
 
 // Карточка «Unhandled escape sequences inject junk characters into text fields»: строка поиска

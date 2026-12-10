@@ -16,7 +16,7 @@ const envs = (n: number) => Array.from({ length: n }, (_, i) => `env${i}`);
 test('initialState', () => {
   assert.deepEqual(initialState(), {
     tab: 'envs', focus: 'left', selected: 0, sub: null, colorToggle: true, recheckUpdates: false, recheckMcp: false, quit: false, language: 'ru',
-    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], storeRegistryFile: 'absent', storeRegistryBroken: null, storeRegistryCorrupt: null, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
+    catalog: emptyCatalog(), storePackages: [], storeGaps: [], storeRegistry: [], storeOrphans: [], orphanSnapshots: [], storeRegistryFile: 'absent', storeRegistryBroken: null, storeRegistryCorrupt: null, create: null, ext: null, mcp: null, trash: null, clone: null, catalogProgress: null, opSeconds: null, pkgCheck: 'idle', pkgLatest: {}, mcpCheck: 'idle', mcpLive: null, selfUpdate: null, updateUi: null, selfCheck: 'idle',
   });
   // У состояния файла реестра нет третьего значения вроде `undefined`: значение по умолчанию —
   // `absent` («реестра нет»), а снимок хранилища задаётся параметром целиком.
@@ -35,6 +35,14 @@ test('initialState', () => {
   assert.equal(initialState().storeRegistryCorrupt, null);
   assert.deepEqual(initialState(emptyCatalog(), [], [], [], [], 'present', null, { path: '/s/x.json', error: 'boom' }).storeRegistryCorrupt,
     { path: '/s/x.json', error: 'boom' });
+  // Снимки-сироты — четвёртый снимок хранилища в состоянии: значение по умолчанию — пустой
+  // список (строка чистки не появляется без работы), задаётся параметром.
+  assert.ok('orphanSnapshots' in initialState(), 'ключ обязан быть в снимке, а не появляться позже');
+  assert.deepEqual(initialState().orphanSnapshots, []);
+  assert.deepEqual(
+    initialState(emptyCatalog(), [], [], [], [], 'present', null, null, [{ name: 'skills.from-e0.h123456-1', root: 'skills', at: 1 }]).orphanSnapshots,
+    [{ name: 'skills.from-e0.h123456-1', root: 'skills', at: 1 }],
+  );
 });
 
 test('listLength', () => {
@@ -45,6 +53,13 @@ test('listLength', () => {
   // не доезжает до несуществующей кнопки, с ней — доезжает.
   assert.equal(listLength('extensions', 0, 3, { ...initialState(), storeOrphans: ['npm:x'] }), 6);
   assert.equal(listLength('extensions', 0, 3, { ...initialState(), storeOrphans: [] }), 5);
+  // Строка «Убрать снимки-сироты» — та же условность: только когда чистить есть что, и её
+  // индекс зависит от наличия строки осиротевших пакетов (обе строки — n+2 и n+3).
+  assert.equal(listLength('extensions', 0, 3, { ...initialState(), orphanSnapshots: [{ name: 'x', root: 'skills', at: 1 }] }), 6);
+  assert.equal(listLength('extensions', 0, 3, {
+    ...initialState(), storeOrphans: ['npm:x'], orphanSnapshots: [{ name: 'y', root: 'skills', at: 1 }],
+  }), 7);
+  assert.equal(listLength('extensions', 0, 3, { ...initialState(), orphanSnapshots: [] }), 5);
   assert.equal(listLength('settings', 0), SETTINGS_COUNT);
   assert.equal(SETTINGS_COUNT, 5);
   assert.equal(LANGUAGE_ROW, 4);

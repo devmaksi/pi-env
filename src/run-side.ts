@@ -11,7 +11,7 @@ import {
   archiveEnvModelsIntoStore, enableModelsStorage, restoreFromStoreSnapshot, unlinkModels,
   disableStoreRoots, enableStoreRoots, envRootDir, snapshotStoreManifest, STORE_ROOTS,
   ARTIFACT_ROOTS, COMPOSED_ROOTS, isArtifactRoot, isComposedRoot, mergeStoreRegistry, mergeRootContents, rootLinkState,
-  pruneAgentSnapshots, prunePackageSnapshots, storeAgentKey, storePackagesRoot,
+  pruneAgentSnapshots, prunePackageSnapshots, snapshotDirSize, storeAgentKey, storePackagesRoot,
   storeRegistrySources, storeRegistryUnparsable, storeRegistryUnreadable, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
 import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
@@ -86,6 +86,11 @@ export interface Loop {
    * подтверждении, а не свежий пересчёт: очередь обязана убрать ровно то, что показано.
    */
   doRemoveOrphans(sources: string[]): void;
+  /**
+   * Удалить снимки-сироты `<store>` одним действием: последовательное удаление копий корней
+   * под замком хранилища. Список — снимок, зафиксированный на подтверждении.
+   */
+  doRemoveSnapshots(names: string[]): void;
   runSelfUpdate(): void;
   loadChangelog(): void;
 }
@@ -298,6 +303,16 @@ function hooksExt(loop: Loop, prevExt: ExtState | null): void {
     // Один вход на подтверждение → одна очередь. Условие по `prevExt`, а не по одному факту
     // `view`: иначе чистка перезапускалась бы на каждом репаке идущего процесса.
     loop.doRemoveOrphans(e.purge ?? []);
+  } else if (e.view === 'removing-snapshots' && prevExt !== null && prevExt.view === 'confirm-snapshots') {
+    // Тот же принцип: один вход на подтверждение → одна очередь удаления снимков.
+    loop.doRemoveSnapshots((e.snapshots ?? []).map((s) => s.name));
+  } else if (e.view === 'confirm-snapshots' && prevExt === null) {
+    // Размеры снимков вычисляются ОДИН раз на открытие: обход дерева снимков дорог
+    // (пакетное дерево — сотни МБ), и на каждое нажатие клавиши запрещён. Список уже
+    // зафиксирован редьюсером из снимка `AppState.orphanSnapshots` — хук лишь достраивает
+    // размеры для кадра подтверждения.
+    const list = (e.snapshots ?? []).map((s) => ({ ...s, size: snapshotDirSize(loop.storeDir, s.name) }));
+    loop.setState({ ...loop.state(), ext: { ...e, snapshots: list } });
   } else if (e.view === 'resolving' && prevExt !== null && (prevExt.view === 'resolve' || prevExt.view === 'gap')) {
     loop.doResolveConflict(e.conflictName ?? '', e.resolving ?? '', prevExt.view === 'gap' ? 'store' : 'conflict');
   } else if (e.view === 'updating' && prevExt === null) {

@@ -1,4 +1,4 @@
-import { existsSync, writeSync } from 'node:fs';
+import { existsSync, rmSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { withShutdown } from './shutdown.js';
@@ -7,7 +7,7 @@ import {
   type Environment, type PackageConflict, type RegistryGap,
 } from './environments.js';
 import { createScanCache, type ScanCacheDeps } from './env-cache.js';
-import { repairModelsLink, repairStoreRegistry, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryDanglingLink, storeRegistryFileState, storeRegistrySources, storeRegistryUnparsable, storeRegistryUnreadable, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
+import { repairModelsLink, repairStoreRegistry, repairStoreRootLinks, rewritePackages, storeModelsFile, storeRegistryBrokenInfo, storeRegistryCorruptInfo, storeRegistryDanglingLink, storeRegistryFileState, storeRegistrySources, storeRegistryUnparsable, storeRegistryUnreadable, storeAgentKey, listOrphanSnapshots, storeRoot, storeRootExists, STORE_ROOTS, ARTIFACT_ROOTS, type ArtifactRoot, type OrphanSnapshot, type StoreRegistryBroken, type StoreRegistryCorrupt, type StoreRegistryFile, type StoreResult } from './store.js';
 import { artifactItems, itemEnabled } from './artifacts.js';
 import { allRootsLinked, hasBrokenRoot, hasUnreadableRoot } from './environments.js';
 import { loadAppSettings, saveAppSettings } from './appsettings.js';
@@ -217,7 +217,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   // поэтому после создания кэша и журнала.
   const reg0 = registrySnapshot();
   storeGaps = readStoreGaps(reg0);
-  state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(), ...reg0 };
+  state = { ...state, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(), orphanSnapshots: readOrphanSnapshots(), ...reg0 };
 
   function load(): { envs: Environment[]; status: string | null } {
     const scanned = cache.get().envs;
@@ -299,6 +299,24 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
   }
 
   /**
+   * Снимки-сироты по свежему снимку окружений: ключи владельцев считаются от ТЕКУЩИХ путей
+   * каталогов (окружения + main-агент), плюс каталожные записи корзины — окружение
+   * восстановимо, и его снимок может быть единственной копией предмета, не переехавшего
+   * в общий каталог (граница `minAt` в `pruneAgentSnapshots`, ревью `cf066cf`, находка 1).
+   * Ключ записи корзины считается от исходного пути, восстановленного из имени — та же
+   * конвенция, что у `pruneTrashSnapshots`. Файловые записи корзины снимков не порождают.
+   */
+  function readOrphanSnapshots(envs: Environment[] = load().envs): OrphanSnapshot[] {
+    const keys = new Set<string>();
+    for (const e of envs) keys.add(storeAgentKey(e.path));
+    keys.add(storeAgentKey(agentDir));
+    for (const entry of cache.get().trash) {
+      if (entry.kind === 'dir') keys.add(storeAgentKey(join(root, entry.name)));
+    }
+    return listOrphanSnapshots(storeDir, [...keys]);
+  }
+
+  /**
    * Факт о файле реестра одним блоком: состояние и (когда оно `broken`) цель ссылки с ответом,
    * сможет ли установка восстановить файл, (когда оно `present`) битое содержимое — путь и причину.
    * Поля читаются вместе и обязаны приходить в кадр вместе: подсказка «＋ Установить» без второго
@@ -337,6 +355,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     storeGaps = readStoreGaps(reg);
     state = {
       ...state, catalog, storePackages, storeGaps, storeRegistry, storeOrphans: readStoreOrphans(),
+      orphanSnapshots: readOrphanSnapshots(),
       storeNpmRoot: storeRootExists(storeDir, 'npm'),
       ...reg,
     };
@@ -466,6 +485,46 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     else if (done > 0) statusMsg = t(lang, 'status.orphans-removed', { n: done });
     state = reducer(state, { type: 'remove-result', ok: failed === null, message: statusMsg ?? '' }, rctx());
     void checkUpdates(storeDir, 'main');
+    repaint();
+  }
+
+  /**
+   * Чистка снимков-сирот одним действием: последовательное удаление копий корней под замком
+   * хранилища (снимки — копии корней внутри `<store>`, и параллельная запись в хранилище —
+   * `pi install`/`update` — сериализуется тем же замком). Провал одного останавливает очередь:
+   * остаток остаётся видимым (строка с новым N), поэтому повтор операции идемпотентен — ровно
+   * как у чистки осиротевших пакетов (`doRemoveOrphans`). Это НЕ дочерний процесс, а
+   * синхронная файловая операция: счётчика «⏳ N с» и подсказки «Esc — прервать» нет
+   * (конвенция store-op), `removing-snapshots` в `PROCESS_VIEWS` не входит.
+   */
+  async function doRemoveSnapshots(names: string[]): Promise<void> {
+    const lang = state.language;
+    let done = 0;
+    let failed: string | null = null;
+    let reason = '';
+    const got = await storeLock.attempt(storeDir, async () => {
+      for (const name of names) {
+        if (state.ext !== null) state = { ...state, ext: { ...state.ext, removing: name } };
+        repaint();
+        try {
+          rmSync(join(storeDir, name), { recursive: true, force: true });
+          done++;
+        } catch (err) {
+          failed = name;
+          reason = errText(err);
+          break;
+        }
+      }
+      return true;
+    });
+    if (!got.ran) return; // хранилище занято — в статусе уже «store-busy», очередь не лезет
+    cache.invalidate();
+    // Снимок пересчитывается сразу: строка и сводка не имеют права обещать работу,
+    // которой уже нет (следующее нажатие клавиши пересчитывает его и без этого).
+    state = { ...state, orphanSnapshots: readOrphanSnapshots() };
+    if (failed !== null) statusMsg = t(lang, 'status.snapshots-partial', { done, n: names.length }) + ': ' + reason;
+    else if (done > 0) statusMsg = t(lang, 'status.snapshots-removed', { n: done });
+    state = reducer(state, { type: 'remove-result', ok: failed === null, message: statusMsg ?? '' }, rctx());
     repaint();
   }
 
@@ -607,6 +666,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     return a.length === b.length && a.every((s, i) => s === b[i]);
   }
 
+  function sameSnapshots(a: OrphanSnapshot[], b: OrphanSnapshot[]): boolean {
+    return a.length === b.length && a.every((s, i) => s.name === b[i].name && s.at === b[i].at);
+  }
+
   /**
    * pi mcp list --json: живой статус серверов каталога dir.
    * Успех — по содержимому stdout: код 1 — норма при неподключённых серверах.
@@ -733,6 +796,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     doResolveConflict: (name, winner, mode) => { void doResolveConflict(name, winner, mode); },
     storeInstallSources: (sources) => { void doStoreInstallSources(sources); },
     doRemoveOrphans: (sources) => { void doRemoveOrphans(sources); },
+    doRemoveSnapshots: (names) => { void doRemoveSnapshots(names); },
     doMcpAdd: (dir, form, scope) => { void doMcpAdd(dir, form, scope); },
     doMcpCheck: (dir, scope) => { void doMcpCheck(dir, scope); },
     cancelBusy: () => cancelBusy(),
@@ -755,6 +819,10 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
     // команды. Строка чистки, сводка и пометки `⚠` обязаны видеть одно и то же значение.
     const orphans = readStoreOrphans(envs);
     if (!sameSources(state.storeOrphans, orphans)) state = { ...state, storeOrphans: orphans };
+    // Снимки-сироты пересчитываются по тому же принципу: ключи владельцев зависят от ТЕКУЩИХ
+    // путей, и сноска/перенос каталога вне TUI делает снимок сиротой без внешней команды.
+    const snaps = readOrphanSnapshots(envs);
+    if (!sameSnapshots(state.orphanSnapshots, snaps)) state = { ...state, orphanSnapshots: snaps };
     const rows = envRows(envs);
     const names = realNames(envs);
     const tnames = trashNames();

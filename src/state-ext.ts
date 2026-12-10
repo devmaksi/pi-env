@@ -4,11 +4,22 @@ import { clampToLen } from './state-form.js';
 import { isPrintable } from './state-mcp.js';
 import { backspaceBefore } from './text.js';
 import { pageJump, type AppState, type Action, type ReducerCtx } from './state.js';
+import type { OrphanSnapshot } from './store.js';
+
+/** Предмет списка чистки снимков-сирот (`ExtState.snapshots`). */
+export interface SnapshotItem extends OrphanSnapshot {
+  /**
+   * Размер в байтах; `null` — ещё не вычислен (редьюсер фиксирует список на Enter,
+   * хук достраивает размеры при открытии суб-экрана) либо не читается.
+   */
+  size: number | null;
+}
 
 /** Подэкраны вкладки «Расширения». */
 export type ExtView =
   | 'catalog' | 'installing' | 'updating' | 'confirm-remove' | 'removing'
   | 'confirm-orphans' | 'removing-orphans'
+  | 'confirm-snapshots' | 'removing-snapshots'
   | 'resolve' | 'resolving' | 'gap';
 
 export interface ExtState {
@@ -35,6 +46,13 @@ export interface ExtState {
    * на подтверждении, а не по снимку, который пересчитывается после каждого `pi remove`.
    */
   purge: string[] | null;
+  /**
+   * Снимки-сироты, которые удаляются (view `confirm-snapshots` → `removing-snapshots`).
+   * Список фиксируется на Enter из снимка `AppState.orphanSnapshots` — та же причина, что
+   * у `purge`: очередь обязана уйти по показанному набору. Размеры достраивает хук при
+   * открытии суб-экрана (обход дерева снимков дорог, на каждое нажатие клавиши запрещён).
+   */
+  snapshots: SnapshotItem[] | null;
   catalog: CatalogPkg[];
   catalogStatus: 'loading' | 'ready' | 'error';
   query: string;
@@ -44,7 +62,7 @@ export interface ExtState {
 export function freshExt(partial: Partial<ExtState>): ExtState {
   return {
     view: 'catalog', cursor: 0, confirm: false, updating: null, installing: null, removing: null,
-    conflictName: null, resolving: null, purge: null, catalog: [], catalogStatus: 'loading', query: '',
+    conflictName: null, resolving: null, purge: null, snapshots: null, catalog: [], catalogStatus: 'loading', query: '',
     ...partial,
   };
 }
@@ -72,7 +90,18 @@ export function extMachine(state: AppState, action: Action, ctx: ReducerCtx): Ap
     if (action === 'enter') return { ...state, ext: { ...ext, view: 'removing-orphans' } };
     return null;
   }
-  // updating/installing/removing/resolving — клавиши процесс не отменяют
+  // Подтверждение чистки снимков-сирот: один Enter спрашивает (экран перечисляет, какие
+  // копии уйдут, и их размеры), второй запускает последовательное удаление под замком
+  // хранилища. Одиночный Enter был бы однотактовым разрушительным путём: снимок может
+  // быть единственной копией перенесённого предмета.
+  if (ext.view === 'confirm-snapshots') {
+    if (action === 'esc') return { ...state, ext: null };
+    if (action === 'enter') return { ...state, ext: { ...ext, view: 'removing-snapshots' } };
+    return null; // в общую машину
+  }
+  // updating/installing/removing/resolving/removing-orphans/removing-snapshots — клавиши не
+  // отменяют: удаление снимков — синхронная файловая операция, а не дочерний процесс
+  // (конвенция store-op: экран не процессный, подсказка «Esc — прервать» на нём не печатается).
   return state;
 }
 

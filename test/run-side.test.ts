@@ -45,6 +45,7 @@ function makeLoop(initial: AppState, root = '/root', agentDir = '/agent', envs: 
     doResolveConflict: (name, winner, mode) => { log.push(`doResolveConflict:${name}:${winner}${mode ? ':' + mode : ''}`); },
     storeInstallSources: (srcs) => { log.push('storeInstallSources:' + srcs.join(',')); },
     doRemoveOrphans: (srcs) => { log.push('doRemoveOrphans:' + srcs.join(',')); },
+    doRemoveSnapshots: (names) => { log.push('doRemoveSnapshots:' + names.join(',')); },
     doMcpAdd: (d, f, s) => { log.push(`doMcpAdd:${d}:${f.name}:${s}`); },
     doMcpCheck: (d, s) => { log.push(`doMcpCheck:${d}:${s}`); },
     cancelBusy: () => { log.push('cancelBusy'); },
@@ -193,6 +194,45 @@ test('ext: removing-orphans без подтверждения до перехо�
     { tab: 'extensions', ext: freshExt({ view: 'removing-orphans', purge }) },
   );
   assert.deepEqual(h.log, []);
+});
+
+// Снимки-сироты: тот же принцип — один вход на подтверждение → одна очередь, а не на каждом репаке.
+test('ext: confirm-snapshots → removing-snapshots — одна очередь doRemoveSnapshots', async () => {
+  const snaps = [
+    { name: 'skills.from-gone-1000', root: 'skills' as const, at: 1000, size: 5 },
+    { name: 'npm.from-vanished-2000', root: 'npm' as const, at: 2000, size: 7 },
+  ];
+  const h = await run(
+    { ...initialState(CATALOG), tab: 'extensions', ext: freshExt({ view: 'removing-snapshots', snapshots: snaps }) },
+    { tab: 'extensions', ext: freshExt({ view: 'confirm-snapshots', snapshots: snaps }) },
+  );
+  assert.deepEqual(h.log, ['doRemoveSnapshots:skills.from-gone-1000,npm.from-vanished-2000']);
+});
+
+test('ext: removing-snapshots без подтверждения до перехода — очередь не перезапускается', async () => {
+  const snaps = [{ name: 'skills.from-gone-1000', root: 'skills' as const, at: 1000, size: 5 }];
+  const h = await run(
+    { ...initialState(CATALOG), tab: 'extensions', ext: freshExt({ view: 'removing-snapshots', snapshots: snaps }) },
+    { tab: 'extensions', ext: freshExt({ view: 'removing-snapshots', snapshots: snaps }) },
+  );
+  assert.deepEqual(h.log, []);
+});
+
+// Размеры вычисляются ОДИН раз на открытие суб-экрана (обход дерева дорог): хук достраивает
+// их из снимка `AppState.orphanSnapshots`, зафиксированного редьюсером на Enter.
+test('ext: confirm-snapshots (открытие) — хук достраивает размеры снимков', async () => {
+  const root = tmp();
+  const store = join(root, '.store');
+  mkdirSync(join(store, 'skills.from-gone-1000', 'nested'), { recursive: true });
+  writeFileSync(join(store, 'skills.from-gone-1000', 'a.txt'), '12345');   // 5 байт
+  writeFileSync(join(store, 'skills.from-gone-1000', 'nested', 'b.txt'), '67'); // 2 байта
+  const snaps = [{ name: 'skills.from-gone-1000', root: 'skills' as const, at: 1000, size: null }];
+  const h = await run(
+    { ...initialState(CATALOG), tab: 'extensions', ext: freshExt({ view: 'confirm-snapshots', snapshots: snaps }) },
+    { tab: 'extensions', ext: null },
+    root,
+  );
+  assert.equal(h.state.ext!.snapshots![0].size, 7, 'размер снимка — сумма файлов дерева');
 });
 
 test('ext: updating «Обновить все» — doUpdateAll main', async () => {

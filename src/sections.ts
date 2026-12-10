@@ -729,6 +729,19 @@ function nameOfSourceIn(pkgs: PkgItem[], src: string): string {
 }
 
 /**
+ * Размер снимка для кадра: «12.3 МБ», «512 КБ», «?» — не читается (суб-экран подтверждения
+ * показывает жертву, а удаление от размера не зависит). Единицы — по языку кадра.
+ */
+export function formatSize(bytes: number | null, lang: string): string {
+  if (bytes === null) return '?';
+  const units = lang === 'ru' ? ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'] : ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? String(v) : v.toFixed(1)) + ' ' + units[i];
+}
+
+/**
  * Почему список вкладки пуст. Длина списка об этом не говорит: pi оставляет в реестре
  * `{"packages": []}` после удаления последнего пакета (`X` по последнему пакету, чистка
  * осиротевших), и прежняя одна ветка называла это «хранилище не подключено» с подсказкой
@@ -822,6 +835,9 @@ function extList(ctx: Ctx): Section {
   // «Убрать осиротевшие пакеты (N)» разошёлся бы с пометками `⚠`.
   const orphansSrc = ctx.state.storeOrphans ?? [];
   const orphans = new Set(orphansSrc);
+  // Снимки-сироты `<store>`: снимок `orphanSnapshots` пересчитывает цикл (`run.ts`) — по нему
+  // считаются строка чистки и сводка. Своё вычисление здесь было бы вторым списком.
+  const snapSrc = ctx.state.orphanSnapshots ?? [];
   // Разрыв реестра: пакет объявлен окружениями хранилища, но не установлен в нём (`S` лечит).
   const gaps = ctx.state.storeGaps ?? [];
   const gapOf = new Map(gaps.map((g) => [g.identity, g]));
@@ -853,6 +869,7 @@ function extList(ctx: Ctx): Section {
   const buttons: Array<[string, string]> = [['↑', t(ctx.lang, 'btn.update-all')], ['＋', t(ctx.lang, 'btn.install')]];
   // Строка чистки — только когда чистить есть что: иначе кнопка обещала бы работу без работы.
   if (orphans.size > 0) buttons.push(['⚠', t(ctx.lang, 'btn.purge-orphans', { n: orphans.size })]);
+  if (snapSrc.length > 0) buttons.push(['⚠', t(ctx.lang, 'btn.purge-snapshots', { n: snapSrc.length })]);
   // Фактический индекс каждой кнопки в `left` (см. `Section.cursorRow`): перед кнопками стоит
   // строка пустого реестра либо строка-разделитель, поэтому ряд кнопки не выводится из числа
   // пакетов (на пустом реестре арифметика давала 1 и 2 вместо 2 и 3).
@@ -863,6 +880,11 @@ function extList(ctx: Ctx): Section {
   });
   // Имя пакета по объявлению реестра: чистить пользователь должен понимать за что.
   const nameOfSource = (src: string): string => nameOfSourceIn(pkgs, src);
+  // Индексы строк чистки считаются от НАЛИЧНЫХ строк: без осиротевших пакетов строка
+  // снимков встаёт на место строки пакетов (кнопки пушатся только когда есть что чистить —
+  // та же условность, что у `listLength('extensions')` и `enterExtensions`).
+  const purgeRow = orphans.size > 0 ? pkgs.length + 2 : -1;
+  const snapRow = orphans.size > 0 ? pkgs.length + 3 : pkgs.length + 2;
   const p = pkgs[ctx.state.selected];
   if (p !== undefined) {
     if (p.missing === true || p.unreadable === true) {
@@ -876,12 +898,19 @@ function extList(ctx: Ctx): Section {
     right.push(t(ctx.lang, 'btn.update-all'));
     right.push('pi update --extensions');
     right.push(t(ctx.lang, 'pkgs.hint.run'));
-  } else if (ctx.state.selected === pkgs.length + 2 && orphans.size > 0) {
+  } else if (ctx.state.selected === purgeRow) {
     // Разрушительная операция обязана показать жертву до подтверждения: список того, что
     // уйдёт из реестра `<store>/settings.json` (очередь `pi remove` идёт ровно по нему).
     right.push(t(ctx.lang, 'ext.purge.will-remove', { n: orphans.size }));
     const nameMax = Math.max(8, ctx.L.rightWidth - 4);
     for (const src of orphansSrc) right.push('  ' + truncateName(nameOfSource(src), nameMax));
+  } else if (ctx.state.selected === snapRow && snapSrc.length > 0) {
+    // Та же обязанность перед удалением: список уходящих копий (очередь `rmSync` в `<store>`
+    // идёт ровно по нему). Размеры — на суб-экране подтверждения: обход дерева снимков
+    // дорог, и на панель вкладки (перерисовку каждого нажатия) он вынесен не может.
+    right.push(t(ctx.lang, 'ext.purge-snapshots.will-remove', { n: snapSrc.length }));
+    const nameMax = Math.max(8, ctx.L.rightWidth - 4);
+    for (const s of snapSrc) right.push('  ' + truncateName(s.name, nameMax));
   } else {
     right.push(t(ctx.lang, 'install.title'));
     right.push(t(ctx.lang, 'install.catalog'));
@@ -944,7 +973,9 @@ function extList(ctx: Ctx): Section {
       ? (selectedPkg.unreadable === true
         ? 'ext.store.unreadable.hint'
         : selectedPkg.missing === true ? 'ext.store.nofiles.hint' : 'ext.hint.enter')
-      : (ctx.state.selected === pkgs.length + 2 && orphans.size > 0 ? 'ext.purge.hint.row' : 'ext.hint.enter');
+      : (ctx.state.selected === purgeRow ? 'ext.purge.hint.row'
+        : ctx.state.selected === snapRow && snapSrc.length > 0 ? 'ext.purge-snapshots.hint.row'
+          : 'ext.hint.enter');
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, enterKey) + c(ANSI.reset, ctx.useColor));
     // Подсказка X — только там, где X удаляет: на кнопках «Обновить все», «Установить» и
     // «Убрать осиротевшие пакеты» она обещала бы поштучное удаление, которого нет
@@ -962,6 +993,9 @@ function extList(ctx: Ctx): Section {
   // Общая сводка: чистить хранилище нужно не только у выбранного пакета.
   if (orphans.size > 0) {
     right.push(c(ANSI.dim, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.orphans', { n: orphans.size }) + c(ANSI.reset, ctx.useColor));
+  }
+  if (snapSrc.length > 0) {
+    right.push(c(ANSI.dim, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.snapshots', { n: snapSrc.length }) + c(ANSI.reset, ctx.useColor));
   }
   if (gaps.length > 0) {
     right.push(c(ANSI.dim, ctx.useColor) + '⚠ ' + t(ctx.lang, 'ext.store.gaps', { n: gaps.length }) + c(ANSI.reset, ctx.useColor));
@@ -1132,6 +1166,22 @@ const EXT_BUSY: Record<string, { text: (ext: ExtState, lang: string) => string; 
   'removing-orphans': {
     text: (ext, lang) => t(lang, 'busy.removing-orphans', { name: ext.removing ?? '' }),
     hints: ['hint.kill'],
+  },
+  // Чистка снимков-сирот: подтверждение перечисляет уходящие копии и их размеры, процесс
+  // говорит, какой снимок удаляется сейчас. Без `hint.kill`: удаление — синхронная
+  // файловая операция под замком хранилища, а не дочерний процесс (конвенция store-op).
+  'confirm-snapshots': {
+    text: (ext, lang) => t(lang, 'busy.purge-snapshots-confirm', { n: ext.snapshots?.length ?? 0 }),
+    bold: true,
+    hints: ['hint.confirm', 'hint.cancel'],
+    extra: (ext, ctx) => {
+      const nameMax = Math.max(8, ctx.L.leftWidth - 12);
+      return (ext.snapshots ?? []).map((s) => '  ' + truncateName(s.name, nameMax) + '  ' + formatSize(s.size, ctx.lang));
+    },
+  },
+  'removing-snapshots': {
+    text: (ext, lang) => t(lang, 'busy.removing-snapshots', { name: ext.removing ?? '' }),
+    hints: [],
   },
   'confirm-remove': {
     text: (ext, lang) => t(lang, 'busy.delete-ext', { name: ext.removing ?? '' }),

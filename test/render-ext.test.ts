@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { render, visibleWidth } from '../src/render.js';
 import { freshExt, initialState, type AppState } from '../src/state.js';
-import { renderExtTab } from '../src/sections.js';
+import { renderExtTab, formatSize } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
 import { type Environment } from '../src/environments.js';
 import { type PkgItem } from '../src/catalog.js';
+import { type OrphanSnapshot } from '../src/store.js';
 import { t } from '../src/i18n.js';
 // Симуляция терминала (lastCol/wide) — общий хелпер test/helpers-frame.ts.
 import { lastCol, wide } from './helpers-frame.js';
@@ -1157,4 +1158,123 @@ test('Вкладка «Расширения»: cursorRow — фактическ�
   assert.equal(extSection({ ...purgeState(5), storeOrphans: [] }, envs).cursorRow,
     extSection({ ...purgeState(5), storeOrphans: [] }, envs).left.length - 1,
     'курсор за списком — именно последняя нарисованная строка');
+});
+
+// ─── «Убрать снимки-сироты (N)» ────────────────────────────────────────────────────
+
+// Копии корней, чей владелец уехавший агент или легаси-голое имя, оседают в `<store>` навсегда:
+// строка чистки показывает число и список уходящих копий до подтверждения (та же обязанность,
+// что у осиротевших объявлений: разрушительная операция показывает жертву).
+const snapState = (selected: number, snaps: OrphanSnapshot[] = [
+  { name: 'skills.from-gone-1000', root: 'skills', at: 1000 },
+  { name: 'npm.from-vanished-2000', root: 'npm', at: 2000 },
+]): AppState => ({
+  ...st,
+  storePackages: [pkg('pi-zentui')],
+  orphanSnapshots: snaps,
+  selected,
+});
+
+test('строка «Убрать снимки-сироты (N)» под кнопками, с числом и курсором на ней', () => {
+  const s = render({ state: snapState(3), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes('> ⚠ ' + t('ru', 'btn.purge-snapshots', { n: 2 })), s);
+  assert.ok(s.includes(t('ru', 'ext.purge-snapshots.hint.row')), s);
+  assert.ok(s.includes(t('ru', 'ext.store.snapshots', { n: 2 })), s);
+});
+
+test('снимков-сирот нет — строки чистки нет (кнопка без работы была бы обманкой)', () => {
+  const s = render({ state: snapState(2, []), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(!s.includes(t('ru', 'btn.purge-snapshots', { n: 2 })), s);
+  assert.ok(!s.includes(t('ru', 'ext.purge-snapshots.hint.row')), s);
+  assert.ok(!s.includes(t('ru', 'ext.store.snapshots', { n: 2 })), s);
+});
+
+test('инфо-панель строки чистки снимков: какие копии уйдут из хранилища', () => {
+  const s = render({ state: snapState(3), envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'ext.purge-snapshots.will-remove', { n: 2 })), s);
+  assert.ok(s.includes('skills.from-gone-1000') && s.includes('npm.from-vanished-2000'), s);
+});
+
+test('подтверждение чистки снимков: список копий с размерами вместо запуска', () => {
+  const state: AppState = {
+    ...snapState(3),
+    ext: freshExt({
+      view: 'confirm-snapshots',
+      snapshots: [
+        { name: 'skills.from-gone-1000', root: 'skills', at: 1000, size: 5 * 1024 * 1024 },
+        { name: 'npm.from-vanished-2000', root: 'npm', at: 2000, size: null },
+      ],
+    }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'busy.purge-snapshots-confirm', { n: 2 })), s);
+  assert.ok(s.includes(formatSize(5 * 1024 * 1024, 'ru')), s);
+  assert.ok(s.includes(formatSize(null, 'ru')), s);
+  assert.ok(s.includes(t('ru', 'hint.confirm')) && s.includes(t('ru', 'hint.cancel')), s);
+  assert.ok(!s.includes(t('ru', 'busy.removing-snapshots', { name: '' })), s);
+});
+
+// Удаление снимков — синхронная файловая операция под замком хранилища, а не дочерний процесс:
+// «Esc — прервать» здесь было бы обещанием клавиши, которую код не слушает.
+test('процесс чистки снимков: говорит, какой снимок удаляется, и БЕЗ подсказки Esc', () => {
+  const state: AppState = {
+    ...snapState(3),
+    ext: freshExt({ view: 'removing-snapshots', snapshots: [{ name: 'skills.from-gone-1000', root: 'skills', at: 1000, size: 7 }], removing: 'skills.from-gone-1000' }),
+  };
+  const s = render({ state, envs: purgeEnv(), width: 100, height: 20, ...base });
+  assert.ok(s.includes(t('ru', 'busy.removing-snapshots', { name: 'skills.from-gone-1000' })), s);
+  assert.ok(!s.includes(t('ru', 'hint.kill')), s);
+});
+
+test('кадр со строкой чистки снимков и её суб-экранами: ровно height строк фиксированной ширины', () => {
+  const views = [
+    null,
+    freshExt({ view: 'confirm-snapshots', snapshots: [{ name: 'skills.from-gone-1000', root: 'skills', at: 1000, size: 7 }] }),
+    freshExt({ view: 'removing-snapshots', snapshots: [{ name: 'skills.from-gone-1000', root: 'skills', at: 1000, size: 7 }], removing: 'skills.from-gone-1000' }),
+  ];
+  for (const ext of views) {
+    for (const width of [40, 62, 90]) {
+      const s = render({ state: { ...snapState(3), ext }, envs: purgeEnv(), width, height: 20, ...base });
+      const lines = s.split('\n');
+      assert.equal(lines.length, 20, `width=${width}`);
+      for (const line of lines) {
+        assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+        assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+      }
+    }
+  }
+});
+
+test('formatSize: единицы по языку кадра, «?» — не читается', () => {
+  assert.equal(formatSize(0, 'ru'), '0 Б');
+  assert.equal(formatSize(512, 'ru'), '512 Б');
+  assert.equal(formatSize(1024, 'ru'), '1.0 КБ');
+  assert.equal(formatSize(5 * 1024 * 1024, 'ru'), '5.0 МБ');
+  assert.equal(formatSize(1024, 'en'), '1.0 KB');
+  assert.equal(formatSize(null, 'ru'), '?');
+  assert.equal(formatSize(null, 'en'), '?');
+});
+
+test('Вкладка «Расширения»: cursorRow строки снимков-сирот — индекс от НАЛИЧНЫХ строк', () => {
+  const envs = purgeEnv();
+  // Один пакет: строки left — заголовок 0, пакет 1, разделитель 2, кнопки 3-4, строка
+  // снимков 5 (списковый индекс 3: пакетов нет в left поштучно — см. `buttonRows`).
+  const only = extSection(snapState(3), envs);
+  assert.equal(only.cursorRow, 5, only.left.join('\n'));
+  assert.ok(only.left[5].includes(t('ru', 'btn.purge-snapshots', { n: 2 })), only.left.join('\n'));
+  // Обе строки чистки: пакет 0, кнопки 1-2, чистка пакетов 3, снимки 4 (списковые индексы);
+  // в left строка снимков — 6 (заголовок + разделитель сдвигают на два).
+  const both = extSection({ ...snapState(4), storeOrphans: ['npm:pi-orphan-ext'] }, envs);
+  assert.equal(both.cursorRow, 6, both.left.join('\n'));
+  assert.ok(both.left[6].includes(t('ru', 'btn.purge-snapshots', { n: 2 })), both.left.join('\n'));
+  // Инфо-панель и подсказка строки снимков зависят от `snapRow`: при обеих строках чистки
+  // снимки стоят на списковом индексе `pkgs.length + 3` (строка осиротевших пакетов сдвигает
+  // их на ряд). Без этой привязки мутация «snapRow без сдвига» выживает: cursorRow и левые
+  // строки от `snapRow` не зависят, а панель/подсказка — зависят.
+  assert.ok(both.right.some((l) => l.includes(t('ru', 'ext.purge-snapshots.will-remove', { n: 2 }))), both.right.join('\n'));
+  assert.ok(both.right.some((l) => l.includes(t('ru', 'ext.purge-snapshots.hint.row'))), both.right.join('\n'));
+  // Курсор за списком — страховка остаётся на последней нарисованной строке.
+  const gone = extSection({ ...snapState(9), orphanSnapshots: [] }, envs);
+  assert.ok(gone.cursorRow <= gone.left.length - 1);
 });
