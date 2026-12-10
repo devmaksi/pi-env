@@ -1233,7 +1233,9 @@ function extArtifactsView(ext: ExtState, ctx: Ctx): Section {
   });
   const it = items[ext.cursor];
   if (it !== undefined) {
-    right.push(c(ANSI.bold, ctx.useColor) + it.root + '/' + it.item + c(ANSI.reset, ctx.useColor));
+    // Имя предмета переносится по ширине панели, а не режется: длинное имя теряет хвост,
+    // если печатать сырым push (тот же класс, что у pkgInfoLines/mcpInfoLines — follow-up-карточка).
+    pushInfoLine(right, ctx, it.root + '/' + it.item, (s) => c(ANSI.bold, ctx.useColor) + s + c(ANSI.reset, ctx.useColor));
     // Кто видит предмет: тот же предел, что у детализации окружения («+N ещё»).
     right.push(t(ctx.lang, 'ext.comp.visible', { n: it.visible.length }));
     for (const env of it.visible.slice(0, MAX_DETAIL_ITEMS)) pushIndentedLine(right, ctx, env);

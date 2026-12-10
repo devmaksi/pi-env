@@ -16,7 +16,7 @@
 import { join } from 'node:path';
 import type { Environment } from './environments.js';
 import { readArtifactLists } from './create.js';
-import { artifactItems, itemDisabledBy, itemEnabled, type DisableMechanism } from './artifacts.js';
+import { artifactItems, globSupported, itemDisabledBy, itemEnabled, parseEntry, type DisableMechanism } from './artifacts.js';
 import { ARTIFACT_ROOTS, isComposedRoot, type ArtifactRoot } from './store.js';
 
 /** Предмет общего каталога в снимке состава: видимость и снятия по окружениям. */
@@ -30,6 +30,14 @@ export interface ArtifactCompItem {
   disabled: Array<{ env: string; via: DisableMechanism[] }>;
   /** Связанные окружения с object-формой `settings.<root>`: состав туда не пишется. */
   objectForm: string[];
+  /**
+   * Связанные окружения с неразобранной (`!extglob`) записью в списке корня: глобальная отметка
+   * пишет им `+<путь>` вслепую — маска МОГЛА бы задевать предмет, а pi-env её не разбирает и
+   * доказать обратное не может (см. `setItemGlobal`, opaque-ветка). Поэтому запись у них
+   * изменяется, и в on-жертвы они входят: подтверждение обязано перечислить ровно тех, кого
+   * очередь тронет. Object-форма и снятые сюда не попадают (у object-формы записей нет).
+   */
+  opaque: string[];
   /** Управляем ли предмет записями: `agents/` — нет (pi не читает его состав). */
   manageable: boolean;
 }
@@ -48,9 +56,18 @@ export function artifactComposition(envs: Environment[], storeDir: string): Arti
     const manageable = isComposedRoot(root);
     // Одно чтение settings.json на окружение на корень: по одному чтению на предмет не должно
     // заводить items × envs файловых операций (состав читают на каждое нажатие клавиши).
+    // `opaqueMask` — есть ли в списке неразобранная `!`-запись: она могла бы снять ЛЮБОЙ предмет
+    // корня, поэтому признак считается на окружение, а не на предмет.
     const lists = manageable
-      ? linked.map((e) => ({ name: e.name, path: e.path, ...readArtifactLists(e.path)[root] }))
+      ? linked.map((e) => {
+        const l = readArtifactLists(e.path)[root];
+        return {
+          name: e.name, path: e.path, ...l,
+          opaqueMask: l.entries.some((x) => { const p = parseEntry(x); return p.kind === 'exclude' && !globSupported(p.target); }),
+        };
+      })
       : [];
+    const opaqueEnvs = lists.filter((l) => l.opaqueMask).map((l) => l.name);
     for (const item of items) {
       const visible: string[] = [];
       const disabled: Array<{ env: string; via: DisableMechanism[] }> = [];
@@ -68,21 +85,27 @@ export function artifactComposition(envs: Environment[], storeDir: string): Arti
           else disabled.push({ env: name, via: itemDisabledBy(entries, root, item, path) });
         }
       }
-      out.push({ root, item, visible, disabled, objectForm, manageable });
+      out.push({ root, item, visible, disabled, objectForm, opaque: [...opaqueEnvs], manageable });
     }
   }
   return out;
 }
 
 /**
- * Окружения, где глобальная отметка изменит записи (снимок достаточен: `-` всегда перебивает
- * `+` и `!glob`, поэтому «видимый» означает «решающего `-` нет» — добавление `-` изменит
- * записи, а «снятый» — их изменение при включении). Object-форма в жертвы не входит.
+ * Окружения, где глобальная отметка ИЗМЕНИТ записи — точно набор, который тронет очередь
+ * `doComposeArtifacts` (подтверждение обязано обещать его, а не его часть).
+ * `off`: видящие без object-формы — `-` пишется каждому («видимый» означает «решающего `-`
+ * нет», поэтому добавление `-` обязательно изменит записи). `on`: снявшие (снимает `-`,
+ * при маске добавляет `+`) плюс окружения с неразобранной `!`-записью корня — им `setItemGlobal`
+ * дописывает `+<путь>` вслепую (маска могла задевать предмет; доказать обратное pi-env не может),
+ * то есть их записи тоже изменяются. Object-форма в жертвы ни одной стороны не входит: очередь
+ * её пропускает, а у object-формы записей нет — ни снять, ни opaque-запись поставить нечего.
  */
 export function compVictims(item: ArtifactCompItem, on: boolean): string[] {
-  return on
-    ? item.disabled.map((d) => d.env)
-    : item.visible.filter((env) => !item.objectForm.includes(env));
+  if (!on) return item.visible.filter((env) => !item.objectForm.includes(env));
+  const out = item.disabled.map((d) => d.env);
+  for (const env of item.opaque) if (!out.includes(env)) out.push(env);
+  return out;
 }
 
 /**
@@ -90,8 +113,9 @@ export function compVictims(item: ArtifactCompItem, on: boolean): string[] {
  * снимал предмет — скрыть во всех окружениях; снят где-то — включить во всех). Если у цели
  * по умолчанию нет жертв — `null` (Enter молчит: состояние уже достигнуто в каждом
  * окружении, которое вообще может быть изменено). Фолбэк на противоположную цель не нужен:
- * жертвы on — это снявшие (`disabled`), а цель off выбирается ровно когда `disabled` пусто,
- * то есть при пустых off-жертвах on-жертв тоже нет.
+ * `null` возникает только при пустом `disabled` и `visible ⊆ objectForm` — тогда on-цель
+ * и не выбиралась бы (`disabled` пусто → цель off), а on-жертвы при этом всё равно пусты:
+ * opaque-окружение видно и не может быть в object-форме (у object-формы записей нет).
  * `agents/` (`manageable === false`) — тоже `null`: отметки у него нет вовсе, проверка
  * дублирует гвард машины, но делает контракт функции самодостаточным.
  */

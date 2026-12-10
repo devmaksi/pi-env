@@ -730,6 +730,7 @@ export async function run(root: string, term: Term = createTerm(), deps: RunDeps
       const o = b[i];
       return o !== undefined && it.root === o.root && it.item === o.item
         && sameSources(it.visible, o.visible) && sameSources(it.objectForm, o.objectForm)
+        && sameSources(it.opaque, o.opaque)
         && it.manageable === o.manageable && it.disabled.length === o.disabled.length
         && it.disabled.every((d, j) => o.disabled[j] !== undefined && d.env === o.disabled[j].env && sameSources(d.via, o.disabled[j].via));
     });

@@ -197,7 +197,7 @@ const extEnvs = [env('dev-x')];
 const compItem = (over: Partial<ArtifactCompItem> = {}): ArtifactCompItem => ({
   root: 'skills', item: 'e2e',
   visible: ['dev-x'], disabled: [{ env: 'dev-y', via: ['entry'] }],
-  objectForm: [], manageable: true, ...over,
+  objectForm: [], opaque: [], manageable: true, ...over,
 });
 const compItems = (): ArtifactCompItem[] => [
   compItem(),
