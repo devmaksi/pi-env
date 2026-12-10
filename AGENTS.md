@@ -2278,10 +2278,13 @@
   непрерываемый сон), поэтому без статического гейта проверка оставалась бы мутационной:
   исходный дефект (ReferenceError в `rebuildDist`, ревью 8e0645d) дошёл до коммита именно потому,
   что файл был вне гейта. Конфиг — СЛАБЫЙ strict: `allowJs`+`checkJs`+`noEmit`, `strict: true`,
-  но `noImplicitAny: false` (замер карточки: унаследованный strict даёт 12 ошибок, 10 из них
-  implicit-any в `let x = null`, параметрах колбэков и `new Promise` без JSDoc-hinta — шум,
-  топящий ценный класс). `strictNullChecks` сохранён: он и ловит класс TS18048/TS2454
-  («использовано до присваивания») и TS2810 («resolve без аргумента требует JSDoc-hint»).
+  но `noImplicitAny: false` (замер на скрипте до JSDoc-хинтов (b8d66b2), командой
+  `tsc --noEmit --allowJs --checkJs --strict --target ES2022 --module NodeNext --moduleResolution NodeNext`:
+  28 ошибок, 20 из них implicit-any (TS7006×12, TS7005×4, TS7034×3, TS7053×1) — шум,
+  топящий ценный класс; с `--noImplicitAny false` остаются 3 (TS18046, TS18048, TS2810) —
+  их закрывают JSDoc-хинты, текущий скрипт чист). `strictNullChecks` сохранён: он и ловит класс
+  TS18048/TS2454 («использовано до присваивания») и TS2810 («resolve без аргумента требует
+  JSDoc-hint»).
   Невакуумность доказана зондами: снятие JSDoc-хинтов `mutate.mjs` воспроизводит
   TS18048/TS2454/TS2810/TS2304 с кодом tsc 2, а мутации «убрать шаг из tests.yml» и
   «noImplicitAny → true» валят свои тесты `test/ci.test.ts`.
