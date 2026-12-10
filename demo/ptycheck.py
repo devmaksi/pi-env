@@ -132,7 +132,6 @@ from demo.ptycast import (ALT_SCREEN_OFF, ALT_SCREEN_ON, DOWN, ENTER, ESC, TAB, 
 
 REPO = Path(__file__).resolve().parent.parent
 SANDBOX = REPO / "demo" / "out" / "ptycheck"
-CAST = REPO / "demo" / "out" / "ptycheck.cast"
 
 COLS, ROWS = 100, 32
 # Кадр фазы «узкий»: одноколоночная раскладка (порог WIDE_MIN = 62 в `src/layout.ts`),
@@ -2611,6 +2610,23 @@ def lock_path_for(sandbox: Path) -> Path:
     return sandbox.with_name(sandbox.name + ".lock")
 
 
+def cast_pattern_for(sandbox: Path) -> str:
+    """Шаблон пути cast-файла каждого прогона — ТА ЖЕ схема, что у лока: сосед
+    песочницы, имя производно от пути песочницы (`<песочница>-<фаза>.cast`).
+
+    Лок сериализует только прогоны с ОДИНАКОВЫМ `--sandbox`, поэтому общий
+    дефолтный путь cast'ов заставлял бы параллельные прогоны с разными песочницами
+    затирать cast-файлы друг друга (касты — артефакты разбора, не гейт, но затёртый
+    непригоден для разбора). У дефолтной песочницы путь не меняется:
+    `demo/out/ptycheck-<фаза>.cast`.
+
+    Каталог-родитель существует к моменту записи: его создаёт `try_lock_run` (mkdir
+    родителя файла лока — тот же каталог, что и у cast'ов).
+    """
+
+    return str(sandbox.with_name(sandbox.name + "-{phase}.cast"))
+
+
 def try_lock_run(sandbox: Path) -> int | None:
     """Advisory-лок прогона: fd с захваченным `flock`, либо `None` — песочница занята.
 
@@ -2654,8 +2670,10 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--cols", type=int, default=COLS)
     parser.add_argument("--rows", type=int, default=ROWS)
     parser.add_argument("--marker-timeout", type=float, default=40.0, dest="marker_timeout")
-    parser.add_argument("--cast", default=str(CAST.with_name("ptycheck-{phase}.cast")),
-                        dest="cast", help="куда писать cast каждого прогона ({phase})")
+    parser.add_argument("--cast", default=None,
+                        help="куда писать cast каждого прогона ({phase}); по умолчанию — "
+                             "от пути песочницы: <песочница>-<фаза>.cast соседним песочнице "
+                             "(та же схема, что у лока)")
     parser.add_argument("--keep", action="store_true", help="не пересоздавать песочницу")
     parser.add_argument("--only", default=None,
                         help="прогнать только перечисленные фазы через запятую (например "
@@ -2891,6 +2909,11 @@ def main(argv: Sequence[str]) -> int:
     # относительный корень заставляет pi-env ставить симлинки с относительной целью —
     # они висячие (цель резолвится от каталога ссылки, а не от CWD прогона).
     sandbox = Path(args.sandbox).resolve()
+    # Дефолтный путь cast'ов — от пути песочницы (та же схема, что у лока): прогоны
+    # с разными --sandbox не затирают cast-файлы друг друга. Выводится из RESOLVED
+    # песочницы — как лок; явный --cast не трогается.
+    if args.cast is None:
+        args.cast = cast_pattern_for(sandbox)
     (REPO / "demo" / "out").mkdir(parents=True, exist_ok=True)
     # Лок — ДО любых файловых операций прогона (rmtree фикстуры, setup фаз): второй
     # одновременный прогон обязан выйти сразу, а не стереть песочницу первого.

@@ -77,7 +77,8 @@ from demo.ptycheck import (CARET, COPY_BASE, CSI_DELETE, CSI_DELETE_TAIL, CSI_EN
                            PGFORM_TOOLS, ROOT_SENSITIVE_PHASES, UNPARSED_REGISTRY_CONFLICT,
                            UNPARSED_REGISTRY_ENABLE, select_phases,
                            ALL_ROOTS, EXIT_MARK, MAIN_PKG, MIN_CHECKS, apply_phase_setup,
-                           apply_registry_state, break_links, caret_checks, conflict_checks,
+                           apply_registry_state, break_links, caret_checks, cast_pattern_for,
+                           conflict_checks,
                            conflict_setup, conflict_unparsable_checks, conflict_unparsable_setup,
                            conflict_unreadable_checks, conflict_unreadable_setup,
                            csi_checks, debug_log_check, enable_unparsable_checks,
@@ -3615,6 +3616,90 @@ class RunLockTest(unittest.TestCase):
             self.assertIn("не удалось взять лок", err.getvalue())
             self.assertNotIn("занята", err.getvalue())
             self.assertNotIn("Traceback", err.getvalue())
+
+
+class RunCastPathTest(unittest.TestCase):
+    """Дефолтный путь cast'ов производен от песочницы — та же схема, что у лока.
+
+    Лок сериализует только прогоны с ОДИНАКОВЫМ --sandbox: два прогона с разными
+    песочницами идут параллельно и не имеют права писать в одни и те же cast-файлы
+    (касты — артефакты разбора; затёртый непригоден для разбора).
+    """
+
+    def test_default_sandbox_cast_path_is_unchanged(self):
+        # путь дефолтного прогона закреплён: demo/out/ptycheck-<фаза>.cast (его
+        # упоминают AGENTS.md и docs/development*.md — молчаливый сдвиг разойшёлся бы с докой)
+        self.assertEqual(cast_pattern_for(REPO / "demo" / "out" / "ptycheck"),
+                         str(REPO / "demo" / "out" / "ptycheck-{phase}.cast"))
+
+    def test_cast_is_a_sibling_of_the_sandbox(self):
+        # та же схема, что у лока: сосед песочницы, имя от пути песочницы
+        self.assertEqual(cast_pattern_for(Path("/tmp/x/sb")), "/tmp/x/sb-{phase}.cast")
+        self.assertEqual(lock_path_for(Path("/tmp/x/sb")), Path("/tmp/x/sb.lock"))
+
+    def test_different_sandboxes_give_different_cast_paths(self):
+        # равные имена в разных каталогах не делят cast'ы: лок производен от ПОЛНОГО пути
+        self.assertNotEqual(cast_pattern_for(Path("/tmp/a/sb")),
+                            cast_pattern_for(Path("/tmp/b/sb")))
+
+    def _run_main_capturing_cast(self, extra: list[str]) -> tuple[list[str], str]:
+        """main с заглушённым аппаратом проверок; run_phase записывает args.cast.
+
+        Возвращает (список шаблонов cast'ов, который получила бы каждая фаза, RESOLVED
+        путь песочницы прогона).
+        """
+
+        import demo.ptycheck as pc
+
+        captured: list[str] = []
+        stubbed = ("run_phase", "stream_checks", "tab_checks", "csi_checks", "caret_checks",
+                   "page_checks", "sub_page_checks", "form_page_checks",
+                   "store_linked_checks", "store_off_checks",
+                   "registry_frame_checks", "repair_checks", "conflict_checks", "gap_checks",
+                   "narrow_layout_checks", "debug_log_check")
+        saved = {name: getattr(pc, name) for name in stubbed}
+        out, err = io.StringIO(), io.StringIO()
+
+        def fake_run_phase(name, fx, dist, args):
+            captured.append(args.cast)
+            return ""
+
+        try:
+            for name in stubbed:
+                setattr(pc, name, fake_run_phase if name == "run_phase"
+                        else (lambda *a, **k: None))
+            with tempfile.TemporaryDirectory() as d:
+                sandbox = Path(d) / "sandbox"
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = pc.main(["--dist", str(pc.REPO / "package.json"),
+                                    "--sandbox", str(sandbox),
+                                    "--only", "on,repair", *extra])
+                resolved = str(sandbox.resolve())
+        finally:
+            for name, value in saved.items():
+                setattr(pc, name, value)
+        self.assertEqual(code, 0, err.getvalue())
+        return captured, resolved
+
+    def test_main_derives_default_cast_from_sandbox(self):
+        """main без --cast выводит путь из песочницы: фазы получают <песочница>-<фаза>.cast.
+
+        Мутация «убрать вывод дефолта» оставила бы args.cast = None — прогон упал бы
+        на .replace, а этот тест не дошёл бы до ассерта.
+        """
+
+        captured, resolved = self._run_main_capturing_cast([])
+        self.assertEqual(captured, [resolved + "-{phase}.cast"] * 2)
+
+    def test_main_keeps_explicit_cast(self):
+        """Явный --cast переопределяет вывод: мутация «выводить всегда» (игнорировать
+        явный путь) обязана падать здесь — фазы получили бы шаблон песочницы вместо заданного.
+        """
+
+        with tempfile.TemporaryDirectory() as d:
+            explicit = str(Path(d) / "c.cast")
+            captured, _ = self._run_main_capturing_cast(["--cast", explicit])
+        self.assertEqual(captured, [explicit] * 2)
 
 
 if __name__ == "__main__":
