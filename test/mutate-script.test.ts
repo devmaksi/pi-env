@@ -7,7 +7,9 @@
  * замены и неинтерпретация `$` в --new, пересборка dist после восстановления (dist был —
  * `npm run build` вызван; dist не было и --run его не создавал — ноль вызовов npm; dist
  * появился во время --run — пересборка состоялась; провал сборки — предупреждение
- * в stderr, код выхода --run проброшен), сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run (код 130,
+ * в stderr, код выхода --run проброшен; таймаут пересборки — предупреждение называет
+ * таймаут, прогон не ждёт зависшую сборку; absence npm на PATH — предупреждение с ошибкой
+ * запуска (ENOENT), не «код null»), сигналы SIGHUP/SIGINT/SIGTERM во время долгого --run (код 130,
  * restore вне finally, ребёнок снят; без exec — снимается ГРУППА: внук не переживает сигнал)
  * и ошибка запуска — заведомо несуществующая команда.
  * Ядра хелперов pidAlive/fileHasContent (разбор /proc-строки, непустота pid-файла) вынесены
@@ -349,7 +351,7 @@ test('mutate: замена ровно один раз, $ в --new не инте�
 
 function projectFixture(
   t: { after: (fn: () => void) => void },
-  opts: { withDist: boolean; buildExit?: number },
+  opts: { withDist: boolean; buildExit?: number; npmSleepMs?: number },
 ): { dir: string; file: string; original: string; logFile: string; distMarker: string; env: NodeJS.ProcessEnv } {
   const dir = mkdtempSync(join(tmpdir(), 'pi-env-mutate-proj-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -365,12 +367,20 @@ function projectFixture(
   const distMarker = join(dir, 'dist', 'marker');
   const buildExit = opts.buildExit ?? 0;
   writeFileSync(
+    // Подставной npm — node-скрипт (shebang = process.execPath): при shell:true прямым
+    // ребёнком мутационного spawnSync является sh, а sh откладывает SIGTERM во время
+    // ожидания фонового потомка — таймаут пересборки не убивал бы зависшую сборку
+    // (проверено эмпирически: sh с `sleep` переживал kill). Node-скрипт SIGTERM снимает
+    // сразу, поэтому ветка таймаута тестируется честно.
     join(binDir, 'npm'),
-    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\n` +
-      `if [ "$1" = "run" ] && [ "$2" = "build" ]; then\n` +
-      `  mkdir -p "$(dirname "${distMarker}")"\n` +
-      `  printf 'clean\\n' > "${distMarker}"\n` +
-      `fi\nexit ${buildExit}\n`,
+    `#!${process.execPath}\n` +
+      `const fs = require('fs');\n` +
+      `fs.appendFileSync(${JSON.stringify(logFile)}, process.argv.slice(2).join(' ') + '\\n');\n` +
+      (opts.npmSleepMs !== undefined
+        ? // Зависающий вариант: таймер держит event loop, process.exit НЕ вызываем —
+          // иначе node вышел бы сразу, и таймаут было бы нечего ловить.
+          `if (process.argv[2] === 'run' && process.argv[3] === 'build') {\n  setTimeout(() => {}, ${opts.npmSleepMs});\n}\n`
+        : `if (process.argv[2] === 'run' && process.argv[3] === 'build') {\n  fs.mkdirSync(${JSON.stringify(join(dir, 'dist'))}, { recursive: true });\n  fs.writeFileSync(${JSON.stringify(distMarker)}, 'clean\\n');\n}\nprocess.exit(${buildExit});\n`),
     { mode: 0o755 },
   );
   const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` } as NodeJS.ProcessEnv;
@@ -416,6 +426,41 @@ test('mutate: dist появился во время --run (чистое дере
   assert.match(r.stdout, /пересборка dist/);
   assert.equal(read(fx.logFile).trim(), 'run build', 'пересборка вызвана, несмотря на отсутствие dist до прогона');
   assert.equal(read(fx.distMarker), 'clean\n');
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: таймаут пересборки — предупреждение называет таймаут, прогон не ждёт зависшую сборку', (t) => {
+  const fx = projectFixture(t, { withDist: true, npmSleepMs: 5000 });
+  const env = { ...fx.env, PI_ENV_MUTATE_REBUILD_TIMEOUT_MS: '300' };
+  const t0 = Date.now();
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'true'],
+    { cwd: fx.dir, env },
+  );
+  const elapsed = Date.now() - t0;
+  assert.equal(r.code, 0, 'код --run проброшен, таймаут пересборки его не подменяет');
+  assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
+  assert.match(r.stderr, /превышен таймаут 300 мс/);
+  assert.ok(elapsed < 4000, `прогон дождался бы зависшую сборку (${elapsed} мс) — таймаут не сработал`);
+  assert.equal(read(fx.file), fx.original);
+});
+
+test('mutate: npm отсутствует на PATH — предупреждение называет код, а не «код null»', (t) => {
+  const fx = projectFixture(t, { withDist: true });
+  const emptyBin = join(fx.dir, 'empty-bin');
+  mkdirSync(emptyBin, { recursive: true });
+  // PATH без npm: rebuild запускает npm напрямую (без shell:true), поэтому spawnSync
+  // возвращает r.error (ENOENT), а не код 127 от shell; предупреждение обязано назвать
+  // ошибку запуска; «код null» не остаётся ни одной ветке.
+  const env = { ...process.env, PATH: emptyBin } as NodeJS.ProcessEnv;
+  const r = runMutate(
+    ['--file', fx.file, '--old', 'const X = 1;', '--new', 'const X = 2;', '--run', 'exit 0'],
+    { cwd: fx.dir, env },
+  );
+  assert.equal(r.code, 0);
+  assert.match(r.stderr, /ВНИМАНИЕ: пересборка dist не удалась/);
+  assert.match(r.stderr, /ENOENT/);
+  assert.doesNotMatch(r.stderr, /код null/);
   assert.equal(read(fx.file), fx.original);
 });
 

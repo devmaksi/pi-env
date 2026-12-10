@@ -25,7 +25,11 @@
  * имеет dist на конец прогона — существовавший до мутации ИЛИ появившийся во время
  * --run (сборка в --run создаёт dist именно из мутированного src, в том числе на чистом
  * дереве); фикстуры во временных каталогах её не получают. Провал пересборки код выхода
- * не меняет — предупреждение в stderr.
+ * не меняет — предупреждение в stderr. У пересборки есть таймаут
+ * (`PI_ENV_MUTATE_REBUILD_TIMEOUT_MS`, по умолчанию 30 с): finally и сигнальный handler
+ * блокируют цикл на время пересборки, и после Ctrl+C процесс обязан выйти быстро —
+ * таймаут ограничивает это ожидание, а текст предупреждения называет причину (таймаут,
+ * сбой запуска, код/сигнал сборки).
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -116,6 +120,10 @@ function findProjectRoot(startDir) {
 
 const projectRoot = findProjectRoot(dirname(filePath));
 
+// Таймаут пересборки: переопределение нужно медленным машинам и закреплению ветки в тестах.
+const rebuildTimeoutRaw = Number(process.env.PI_ENV_MUTATE_REBUILD_TIMEOUT_MS);
+const REBUILD_TIMEOUT_MS = rebuildTimeoutRaw > 0 ? rebuildTimeoutRaw : 30000;
+
 function rebuildDist() {
   if (projectRoot === null) return;
   const distPath = join(projectRoot, 'dist');
@@ -125,9 +133,25 @@ function rebuildDist() {
   // пересобирать нечего.
   if (!existsSync(distPath)) return;
   console.log('mutate: пересборка dist из восстановленного src...');
-  const r = spawnSync('npm run build', { shell: true, stdio: 'inherit', cwd: projectRoot });
+  // npm запускается БЕЗ shell:true: при shell:true прямым ребёнком является sh, а sh
+  // во время ожидания фонового потомка SIGTERM откладывает — таймаут не убивал бы
+  // зависшую сборку (проверено эмпирически: sh-скрипт с `sleep` переживал kill и висел
+  // часами, spawnSync не возвращался). Прямой запуск: прямой ребёнок — сам npm,
+  // SIGTERM снимает его сразу; при отсутствии npm spawnSync возвращает r.error (ENOENT)
+  // вместо кода 127 от shell.
+  const r = spawnSync('npm', ['run', 'build'], {
+    stdio: 'inherit',
+    cwd: projectRoot,
+    timeout: REBUILD_TIMEOUT_MS,
+  });
   if (r.status !== 0) {
-    console.error(`mutate: ВНИМАНИЕ: пересборка dist не удалась (код ${r.status ?? r.signal}) — dist может содержать мутированную сборку`);
+    // Причина честная: таймаут — таймаут (иначе «код SIGTERM» вводил бы в заблуждение),
+    // сбой запуска (r.error: отсутствие npm — ENOENT) — текст ошибки,
+    // остальное — код/сигнал сборки. «код null» не остаётся ни одной из веток.
+    const reason = r.error
+      ? (r.error.code === 'ETIMEDOUT' ? `превышен таймаут ${REBUILD_TIMEOUT_MS} мс` : r.error.message)
+      : `код ${r.status ?? r.signal ?? '?'}`;
+    console.error(`mutate: ВНИМАНИЕ: пересборка dist не удалась (${reason}) — dist может содержать мутированную сборку`);
   }
 }
 
