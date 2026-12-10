@@ -107,7 +107,15 @@ npm run build && python3 -m demo.ptycheck       # ~1 мин; код 1 — ест
   длиннее кадра, привязку держит `listViewReducer`), CJK в поле имени копии (`cjk`: 环×17 +
   символ вне BMP 😀 в поле имени копии на общем корне — путь parseKeys → isPrintable → поле →
   кадр на настоящем бинаре; обрезка режет имя на 48 клетках (эмодзи и каретка не влезают),
-  Enter объясняет отказ, границы кадра в обеих моделях клеток — `cjk_checks`) и узкий кадр 40×10 (короткий таб-бар
+  Enter объясняет отказ, границы кадра в обеих моделях клеток — `cjk_checks`), общий состав
+  артефактов (`compose`: свой корень песочницы `compose/` — окружения `c0` (сняла предмет
+  `-`-записью) и `c1` (object-форма `settings.skills`) со связанными корнями `skills/` и
+  `agents/` на общий каталог — предметы `skills/e2e` и `agents/doc.md`; путь: строка
+  «Общий состав артефактов (2)» → Enter → суб-экран → Enter по предмету → подтверждение
+  (жертвы до применения) → второй Enter — запись состава: `-`-запись c0 снята, object-форма
+  c1 не перезаписана, симлинки корней целы (состав — запись, а не переезд корней), pi-команд
+  нет; на `agents/` Enter молчит — негативное окно от заметки agents/ до возврата на вкладку
+  без подсказок Enter и подтверждения — `compose_checks`) и узкий кадр 40×10 (короткий таб-бар
   и футер, правой колонки нет). Отдельно от бинаря — два пути доставки сигнала
   терминала fg-группе (`scripts/mutate.mjs` гоняется под PTY с detached-деревом `--run`
   (sh + внук)): закрытие терминала (`hangup`) — master-сторона закрывается, SIGHUP
@@ -137,7 +145,7 @@ npm run build && python3 -m demo.ptycheck       # ~1 мин; код 1 — ест
 - Прогон рассчитан на широкий кадр (по умолчанию 100×32): в узком кадре правая колонка
   с подсказками не рисуется, поэтому её маркеры не находятся и регрессия падает — это
   ожидание раскладки, а не дефект; для узких терминалов нужен отдельный набор маркеров.
-- Касты прогонов: `demo/out/ptycheck-<прогон>.cast` (прогоны: `on`, `repair`, `conflict`, `gap`, `conflict-unreadable`, `conflict-unparsable`, `registry-*`, `store-unreadable`, `store-unreadable-ext`, `enable-unreadable`, `enable-unparsable`, `off`, `page`, `narrow`, `pgsub`, `pgform`, `cjk`, `hangup`, `sigint`),
+- Касты прогонов: `demo/out/ptycheck-<прогон>.cast` (прогоны: `on`, `repair`, `conflict`, `gap`, `conflict-unreadable`, `conflict-unparsable`, `registry-*`, `store-unreadable`, `store-unreadable-ext`, `enable-unreadable`, `enable-unparsable`, `off`, `page`, `narrow`, `pgsub`, `pgform`, `cjk`, `compose`, `hangup`, `sigint`),
   сорванный — `ptycheck-<прогон>-failed.cast`. Флаги: `--dist`, `--sandbox` (свой каталог
   песочницы: лок прогона производен от него, поэтому параллельные прогоны с разными
   `--sandbox` не конфликтуют), `--cols/--rows`,
