@@ -486,6 +486,14 @@ const ROOT_SNAPSHOT_KEEP = 5;
  * в этом снимке — единственная, и удалить её означало бы молча уничтожить артефакт
  * окружения вместе с `⚠` о нём. Граница роста: на каждое неразрешённое имя остаётся ровно
  * одна (самая свежая) копия, поэтому рост ограничен числом конфликтных имён.
+ *
+ * Неразрешённое имя — занято ЧУЖИМ содержимым: то же сравнение, что у конфликта в
+ * `storeRootConflicts` (имя занято И копия ОТЛИЧАЕТСЯ от занявшего предмета; идентичность
+ * обязана быть доказана — сбой сравнения считает предмет отличающимся, fail-safe: снимок
+ * остаётся, а не удаляется). Доказанно идентичная копия — разрешённое имя: содержимое живёт
+ * в общем каталоге, снимок ничего своего не хранит (иначе клоны одного набора артефактов
+ * плодили бы избыточную историю — `⚠` им уже снят). Снимок, целиком состоящий из таких копий,
+ * убирается сразу: окно его не держит, и охрана «последней копии» на него не распространяется.
  */
 export function pruneRootSnapshots(storeDir: string, root: StoreRoot, agentKey: string, keep = ROOT_SNAPSHOT_KEEP): void {
   const target = storePackagesRoot(storeDir, root);
@@ -498,7 +506,21 @@ export function pruneRootSnapshots(storeDir: string, root: StoreRoot, agentKey: 
     } catch {
       continue;                        // снимок не читается — удалять нельзя
     }
-    const unresolved = items.filter((item) => existsSync(join(target, item)));
+    const unresolved: string[] = [];
+    let allIdentical = items.length > 0;
+    for (const item of items) {
+      const occupant = join(target, item);
+      if (!existsSync(occupant)) { allIdentical = false; continue; }   // свободное имя: копия — единственное место предмета
+      if (contentsEqual(join(storeDir, snap.name, item), occupant)) continue;   // идентична — избыточная копия
+      unresolved.push(item);
+      allIdentical = false;
+    }
+    if (allIdentical) {
+      try {
+        rmSync(join(storeDir, snap.name), { recursive: true, force: true });
+      } catch { /* снимок остался — не критично */ }
+      continue;
+    }
     const lastCopy = unresolved.some((item) => !covered.has(item));
     const inWindow = window > 0;
     if (inWindow) window--;

@@ -1116,6 +1116,64 @@ test('pruneRootSnapshots: копия неразрешённого конфлик
     'разрешённую копию за окном уборка забирает');
 });
 
+// Вторая половина семантики идентичных копий (follow-up b975de9f): `⚠` идентичной копии снят,
+// содержимое живёт в общем каталоге — снимок ничего своего не хранит. Пунинг не должен охранять
+// такую копию как «последнюю неразрешённую» и держать избыточную историю в окне.
+test('pruneRootSnapshots: идентичные снимки пунятся — окно избыточную копию не держит', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup', 'inner'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'общий');
+  writeFileSync(join(store, 'skills', 'dup', 'inner', 'x.md'), 'x');
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    const snap = join(store, storeRootSnapshotName('skills', K('e1'), at));
+    mkdirSync(join(snap, 'dup', 'inner'), { recursive: true });
+    writeFileSync(join(snap, 'dup', 'SKILL.md'), 'общий');
+    writeFileSync(join(snap, 'dup', 'inner', 'x.md'), 'x');
+  }
+  pruneRootSnapshots(store, 'skills', K('e1'));
+  const left = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e1')}-`));
+  assert.deepEqual(left, [],
+    'копии идентичны занявшим предметам (сравнение рекурсивное): содержимое в общем каталоге, снимки избыточны');
+});
+
+test('pruneRootSnapshots: идентичная копия не охраняет «последнюю копию» старого снимка', () => {
+  const store = tmpDir();
+  mkdirSync(join(store, 'skills', 'dup-a'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup-a', 'SKILL.md'), 'общий A');
+  mkdirSync(join(store, 'skills', 'dup-b'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'dup-b', 'SKILL.md'), 'общий B');
+  const mk = (at: number, a: string | null, b: string | null) => {
+    const snap = join(store, storeRootSnapshotName('skills', K('e1'), at));
+    if (a !== null) { mkdirSync(join(snap, 'dup-a'), { recursive: true }); writeFileSync(join(snap, 'dup-a', 'SKILL.md'), a); }
+    if (b !== null) { mkdirSync(join(snap, 'dup-b'), { recursive: true }); writeFileSync(join(snap, 'dup-b', 'SKILL.md'), b); }
+  };
+  mk(3, null, 'копия B');           // свежий: отличающийся dup-b — единственная копия, охраняется
+  mk(2, 'общий A', 'копия B 2');    // старый: идентичный dup-a + отличающийся dup-b (покрыт свежим)
+  mk(1, 'общий A', null);           // самый старый: целиком идентичный
+  pruneRootSnapshots(store, 'skills', K('e1'), 0);
+  const left = readdirSync(store).filter((n) => n.startsWith(`skills.from-${K('e1')}-`)).sort();
+  assert.deepEqual(left, [storeRootSnapshotName('skills', K('e1'), 3)],
+    'dup-a в общем каталоге, dup-b — в свежем снимке: охрана на идентичную копию не распространяется');
+});
+
+test('pruneRootSnapshots: идентичность не доказана (occupant не читается) — снимок охраняется', (t2) => {
+  if (process.geteuid && process.geteuid() === 0) { t2.skip('root не слушает права'); return; }
+  const store = tmpDir();
+  mkdirSync(join(store, 'themes'), { recursive: true });
+  writeFileSync(join(store, 'themes', 'dup.json'), '{"name":"x"}');
+  const snap = join(store, storeRootSnapshotName('themes', K('e1'), 1000));
+  mkdirSync(snap, { recursive: true });
+  writeFileSync(join(snap, 'dup.json'), '{"name":"x"}');   // копия идентична, но occupant не читается
+  chmodSync(join(store, 'themes', 'dup.json'), 0o000);
+  try {
+    pruneRootSnapshots(store, 'themes', K('e1'));
+    assert.ok(existsSync(snap),
+      'идентичность обязана быть доказана: сбой сравнения — fail-safe, снимок остаётся');
+  } finally {
+    chmodSync(join(store, 'themes', 'dup.json'), 0o644);
+  }
+});
+
 // Находка 2 ревью `a1425a5`: `<store>/npm.from-…` и `git.from-…` копировались без границы
 // роста — каждое включение при занятом общем корне уносит туда всё своё дерево пакетов
 // (сотни мегабайт). Охраны «последней копии» тут нет намеренно: имена пакетного корня

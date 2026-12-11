@@ -598,7 +598,8 @@ function rootsOwn(
       const movedNames = merged.get(root);
       if (movedNames === undefined) return;
       // Откат слияния: переехавшие предметы возвращаются в каталог окружения,
-      // занявшие имя копии остаются в снимке хранилища (они видны как `⚠`).
+      // занявшие имя копии остаются в снимке хранилища: отличающиеся видны как `⚠`,
+      // доказанно идентичные убраны пунингом сразу (содержимое живёт в общем каталоге).
       try {
         mkdirSync(envRootDir(envDir, root), { recursive: true });
         for (const item of movedNames) {
