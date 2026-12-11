@@ -374,13 +374,20 @@ UNPARSED_REGISTRY_ENABLE = '{"packages": [],}'
 # Фаза `narrow`: маркеры ОДНОКОЛОНОЧНОЙ раскладки. Таб-бар при внутренней ширине 38
 # (40 - 2) не вмещает полных имён и переключается на короткие (`tabBarPlan`, `src/render.ts`):
 # активная вкладка берётся в квадратные скобки, поэтому «[Окр]» и «[Окружения]» — разные
-# строки. Футер при inner < LEGEND_WIDE_MIN печатает короткую легенду. Отрицательная
-# половина: инфо-панель (правая колонка) не рисуется вовсе — её строки обязаны отсутствовать.
+# строки. Футер при inner < LEGEND_WIDE_MIN печатает короткую легенду.
+# Позитивная сторона слияния инфо-панели: при 40×10 в окне кадра видна лишь ПЕРВАЯ строка
+# панели (контентных строк 6, список занимает 5), а она текстово совпадает со строкой списка,
+# поэтому маркер — строка панели режима «Создать» («Выберите окружение», `envs.pick`): её
+# печатает ТОЛЬКО инфо-панель, и без слияния right→left (`renderEnvList`) её в потоке нет.
+# Отрицательная половина: строки, которые при двух колонках были бы в потоке — «Путь:»
+# (правая колонка списка окружений) и «Space — переключить» (правая колонка настроек);
+# при одноколоночности их нет вовсе.
 M_NARROW_ENVS = "[Окр]"  # tab.envs.short в скобках
 M_NARROW_EXT = "[Расш]"  # tab.extensions.short
 M_NARROW_SETTINGS = "[Настр]"  # tab.settings.short
 M_NARROW_ABOUT = "[Справка]"  # tab.about.short
 M_NARROW_FOOT = "↑↓ TAB Enter Space Esc"  # footer.legend1.narrow
+M_NARROW_PICK = "Выберите окружение"  # envs.pick: строка ТОЛЬКО инфо-панели списка окружений
 M_NO_INFO_PATH = "Путь:"  # начало envs.path: строка ТОЛЬКО правой колонки списка окружений
 M_NO_SPACE_HINT = "Space — переключить"  # settings.hint.space: строка ТОЛЬКО правой колонки
 # Кириллица, которую прогон набирает в поле имени копии. Со снятой правкой `isPrintable`
@@ -1570,17 +1577,23 @@ def steps_enable_unparsable() -> list[Step]:
 
 
 def steps_narrow() -> list[Step]:
-    """Фаза `narrow`: TAB по всем вкладкам при 40×10 — одноколоночная раскладка.
+    """Фаза `narrow`: ↓↓ + TAB по всем вкладкам при 40×10 — одноколоночная раскладка.
 
     Гейт шага — кадр ПРЕДЫДУЩЕГО TAB (заголовок левой колонки влезает в ширину 38:
     «Расширения (общее хранилище)», «MCP (основной агент)», «Корневой каталог: …»,
     центрированный «CLI для управления окружениями pi»). Короткий таб-бар и футер
     проверяет `narrow_layout_checks` по всему потоку, а не гейты шагов.
+
+    ↓↓ переводит список на «Создать»: в окне кадра (6 контентных строк, список занимает 5)
+    видна лишь ПЕРВАЯ строка инфо-панели, и для режима «Создать» это «Выберите окружение»
+    (`envs.pick`) — строка, которую печатает ТОЛЬКО панель. Гейт первого TAB читает именно
+    её: без слияния right→left в `renderEnvList` её в потоке нет.
     """
 
     return [
         Step(keys=(), wait_for=M_LIST, per_key=0.0, after=0.5),
-        Step(keys=(TAB,), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(DOWN, DOWN), wait_for=None, per_key=0.0, after=0.4),
+        Step(keys=(TAB,), wait_for=M_NARROW_PICK, per_key=0.0, after=0.4),
         Step(keys=(TAB,), wait_for=M_EXT, per_key=0.0, after=0.4),
         Step(keys=(TAB,), wait_for=M_MCP, per_key=0.0, after=0.4),
         Step(keys=(TAB,), wait_for=M_SETTINGS, per_key=0.0, after=0.4),
@@ -2598,13 +2611,16 @@ def enable_unparsable_checks(checks: list[tuple[bool, str]], text: str,
 
 
 def narrow_layout_checks(checks: list[tuple[bool, str]], text: str) -> None:
-    """Одноколоночная раскладка 40×10: позитив — короткие формы таб-бара и футера,
-    отрицание — инфо-панель (правая колонка) не рисуется вовсе.
+    """Одноколоночная раскладка 40×10: позитив — короткие формы таб-бара и футера и
+    слитая в левую колонку инфо-панель списка окружений («Выберите окружение»),
+    отрицание — строки, которых при двух колонках в потоке не было бы.
 
-    Отрицательная половина не декоративная: маркеры «Путь:» и «Space — переключить» —
-    строки ТОЛЬКО правой колонки (`renderEnvList`/`renderSettings` в `src/sections.ts`);
-    при двух колонках (прогон 100×32) они бы были в потоке. Снятая
-    одноколоночность (`WIDE_MIN` ниже 40) обязана ронять обе.
+    Позитивный маркер панели непустотен: без слияния right→left в `renderEnvList` строки
+    инфо-панели в кадре нет вовсе, и «Выберите окружение» не появляется. Отрицательная
+    половина не декоративная: маркеры «Путь:» и «Space — переключить» — строки ТОЛЬКО
+    правой колонки (`renderEnvList`/`renderSettings` в `src/sections.ts`); при двух
+    колонках (прогон 100×32) они бы были в потоке. Снятая одноколоночность (`WIDE_MIN`
+    ниже 40) обязана ронять оба.
     """
 
     for marker in (M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT):
@@ -2612,6 +2628,8 @@ def narrow_layout_checks(checks: list[tuple[bool, str]], text: str) -> None:
                f"узкий таб-бар: короткое имя активной вкладки «{marker}» в кадре")
     expect(checks, M_NARROW_FOOT in text,
            f"узкий футер: короткая легенда «{M_NARROW_FOOT}» (inner < LEGEND_WIDE_MIN)")
+    expect(checks, M_NARROW_PICK in text,
+           f"одноколоночная раскладка: инфо-панель окружений слита в левую колонку — «{M_NARROW_PICK}» в кадре")
     for marker in (M_NO_INFO_PATH, M_NO_SPACE_HINT):
         expect(checks, marker not in text,
                f"одноколоночная раскладка: правая колонка не рисуется — «{marker}» отсутствует")
@@ -3277,7 +3295,7 @@ PHASES = (
      (M_STORE_OFF, M_STORE_CONFIRM, M_ENABLE_UNPARSED)),
     ("off", "выключение", (M_STORE_LINKED, M_STORE_CONFIRM, M_STORE_OFF)),
     ("page", "пагинация", (M_PAGE_FIRST,)),
-    ("narrow", "узкий кадр 40×10", (M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
+    ("narrow", "узкий кадр 40×10", (M_LIST, M_NARROW_PICK, M_EXT, M_MCP, M_SETTINGS, M_ABOUT)),
     ("pgsub", "pageJump суб-экрана", (M_T01,)),
     ("pgform", "pageJump пикера формы", (M_FT01,)),
     ("cjk", "CJK в поле имени копии", (M_CLONE, M_CJK_TRUNCATED, M_NAME_INVALID)),

@@ -89,6 +89,34 @@ test('суб-экран клонирования: подсказка конфл�
   for (const piece of pieces) assert.ok(s.includes(piece), `кусок «${piece}» не найден в кадре`);
 });
 
+// Карточка «Инфо-панель вкладки «Окружения» в одноколоночной раскладке»: клон-субэкран
+// сливает правую колонку в левую, поэтому подсказка конфликта видна и в узком кадре.
+test('суб-экран клонирования в узкой раскладке (40): подсказка конфликта видна в кадре', () => {
+  const src: Environment = {
+    name: 'conflict', path: '/root/conflict',
+    details: details({
+      artifactConflicts: ['skills/e2e'],
+      storeDir: '/root/.store',
+      rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'linked', prompts: 'off', themes: 'off', agents: 'off' },
+    }),
+  };
+  const st = opened({ srcName: 'conflict', srcPath: '/root/conflict', name: 'conflict-copy', caret: 9 });
+  const width = 40;
+  const height = 30;
+  const lines = frame(st, [src, dev], width, height);
+  const s = lines.join('\n');
+  const hint = t('ru', 'envs.problem.artifact.hint', { v: '/root/.store' });
+  const pieces = wrapVisible(hint, width - 2);
+  assert.ok(pieces.length > 1, 'подсказка длиннее внутренней ширины — обязана переноситься');
+  for (const piece of pieces) assert.ok(s.includes(piece), `кусок «${piece}» не найден в кадре`);
+  assert.equal(lines.length, height);
+  for (const line of lines) {
+    assert.equal(lastCol(line, () => 1, width), width, `1-клеточный: ${JSON.stringify(line)}`);
+    assert.equal(lastCol(line, wide, width), width, `2-клеточный: ${JSON.stringify(line)}`);
+    assert.equal(visibleWidth(line) <= width, true, `видимая ширина: ${JSON.stringify(line)}`);
+  }
+});
+
 test('суб-экран клонирования в момент копирования: подсказка Enter заменена на «Копирование…»', () => {
   const s = frame(opened({ pending: true }), ENVS, 100, 20).join('\n');
   assert.ok(s.includes(t('ru', 'clone.copying')), s);
