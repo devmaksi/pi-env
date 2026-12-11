@@ -941,11 +941,64 @@ test('mergeRootContents: свободные имена переезжают, з�
   assert.equal(r.ok, true, r.ok ? '' : r.error);
   assert.deepEqual(r.merged.moved, ['mine']);
   assert.deepEqual(r.merged.conflicts, ['dup']);
+  assert.deepEqual(r.merged.identical, [], 'отличающийся occupant — не идентичная копия');
   assert.ok(existsSync(join(store, 'skills', 'mine', 'SKILL.md')), 'свободное имя переехало в хранилище');
   assert.equal(readFileSync(join(store, 'skills', 'dup', 'SKILL.md'), 'utf8'), 'копия хранилища', 'занятое имя не перезаписано');
   assert.ok(existsSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'dup', 'SKILL.md')), 'копия конфликта осталась в снимке');
   assert.equal(existsSync(join(env, 'skills')), false, 'каталог окружения освобождён под симлинк');
   assert.deepEqual(storeRootConflicts(store, K('e1')), ['skills/dup']);
+});
+
+// Та же семантика идентичных копий, что у скана `storeRootConflicts` (карточка b975de9f), но на
+// пути СОЗДАНИЯ снимков: клон с тем же набором артефактов при каждом включении плодил бы
+// избыточную историю — `⚠` идентичной копии скан и так не даёт, а снимок копился бы.
+test('mergeRootContents: байт-идентичный occupant — без снимка и без конфликта, каталогный экземпляр цел', () => {
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const env = join(root, 'e1');
+  // идентичный предмет-каталог с вложенностью (сравнение рекурсивное)
+  mkdirSync(join(env, 'skills', 'same', 'inner'), { recursive: true });
+  writeFileSync(join(env, 'skills', 'same', 'SKILL.md'), 'одинаково');
+  writeFileSync(join(env, 'skills', 'same', 'inner', 'extra.md'), 'x');
+  mkdirSync(join(store, 'skills', 'same', 'inner'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'same', 'SKILL.md'), 'одинаково');
+  writeFileSync(join(store, 'skills', 'same', 'inner', 'extra.md'), 'x');
+  // свободное имя — переезжает как обычно
+  mkdirSync(join(env, 'skills', 'mine'), { recursive: true });
+  writeFileSync(join(env, 'skills', 'mine', 'SKILL.md'), 'own');
+  const r = mergeRootContents(env, store, 'skills', K('e1'), 1000);
+  assert.equal(r.ok, true, r.ok ? '' : r.error);
+  assert.deepEqual([...r.merged.moved].sort(), ['mine', 'same'], 'идентичный предмет в moved — как обычный');
+  assert.deepEqual([...r.merged.identical].sort(), ['same']);
+  assert.deepEqual(r.merged.conflicts, [], 'идентичная копия — не конфликт');
+  assert.deepEqual(readdirSync(store).filter((n) => n.includes('from-')), [], 'снимок не создан: избыточной истории нет');
+  assert.equal(readFileSync(join(store, 'skills', 'same', 'SKILL.md'), 'utf8'), 'одинаково', 'каталогный экземпляр не тронут');
+  assert.ok(existsSync(join(store, 'skills', 'same', 'inner', 'extra.md')), 'вложенность цела');
+  assert.ok(existsSync(join(store, 'skills', 'mine', 'SKILL.md')), 'свободное имя переехало');
+  assert.equal(existsSync(join(env, 'skills')), false, 'каталог окружения освобождён под симлинк');
+  assert.deepEqual(storeRootConflicts(store, K('e1')), []);
+});
+
+test('mergeRootContents: occupant не читается — идентичность не доказана, копия уходит в снимок (fail-safe)', (t2) => {
+  if (process.geteuid && process.geteuid() === 0) { t2.skip('root не слушает права'); return; }
+  const root = tmpDir();
+  const store = join(root, STORE_DIR);
+  const env = join(root, 'e1');
+  mkdirSync(join(env, 'skills', 'same'), { recursive: true });
+  writeFileSync(join(env, 'skills', 'same', 'SKILL.md'), 'одинаково');
+  mkdirSync(join(store, 'skills', 'same'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'same', 'SKILL.md'), 'одинаково');
+  chmodSync(join(store, 'skills', 'same', 'SKILL.md'), 0o000);
+  try {
+    const r = mergeRootContents(env, store, 'skills', K('e1'), 1000);
+    assert.equal(r.ok, true, r.ok ? '' : r.error);
+    assert.deepEqual(r.merged.conflicts, ['same'], 'сбой сравнения — не идентичность: прежний путь снимка');
+    assert.deepEqual(r.merged.identical, []);
+    assert.ok(existsSync(join(store, storeRootSnapshotName('skills', K('e1'), 1000), 'same', 'SKILL.md')),
+      'своя копия сохранена в снимке');
+  } finally {
+    chmodSync(join(store, 'skills', 'same', 'SKILL.md'), 0o644);
+  }
 });
 
 test('mergeRootContents: без конфликтов снимок не плодится, чужие окружения не затронуты', () => {

@@ -522,7 +522,10 @@ function storeOperation(loop: Loop, names: string[]): void {
  * копия — снимок внутри хранилища (в файловую корзину каталог класть нельзя, там он не виден).
  * Артефактные корни: содержимое сливается по предметам — свободные имена переезжают в общий
  * каталог, занятые имена НЕ перезаписываются, а уходят в снимок и попадают в `conflicts`
- * (имена вида `skills/foo`) для сообщения и `⚠` в списке окружений.
+ * (имена вида `skills/foo`) для сообщения и `⚠` в списке окружений. Байт-идентичный occupant —
+ * исключение: свой экземпляр удаляется, предмет идёт в `moved` (поле `identical` слияния),
+ * но из него и из отката фильтруется: в каталог ничего нового не принесено, и забрать/снять
+ * по идентичной копии нельзя (см. `rootsOwn`).
  */
 interface RootMover {
   move: (root: StoreRoot) => StoreResult;
@@ -556,8 +559,15 @@ function rootsOwn(
       if (isArtifactRoot(root) && busy) {
         const r = mergeRootContents(envDir, storeDir, root, agentKey, now);
         if (!r.ok) return { ok: false, error: t(lang, 'err.link-root') };
-        merged.set(root, r.merged.moved);
-        moved.set(root, r.merged.moved);
+        // Идентичные occupant'ы — не «принесённое в хранилище»: каталогный экземпляр был там
+        // до этого агента. В откат (`merged`) их не берём — undo не имеет права забрать
+        // чужой экземпляр из каталога (лишила бы общего предмета связанных агентов); в
+        // пометки другим (`moved` → `movedItems`) — снятие предмета по идентичной копии
+        // изменило бы их видимость без причины (её это включение не меняло).
+        const idSet = new Set(r.merged.identical);
+        const real = r.merged.moved.filter((item) => !idSet.has(item));
+        merged.set(root, real);
+        moved.set(root, real);
         if (r.merged.conflicts.length > 0) conflicted.set(root, r.merged.conflicts);
         for (const item of r.merged.conflicts) conflicts.push(`${root}/${item}`);
         return { ok: true };
@@ -600,6 +610,9 @@ function rootsOwn(
       // Откат слияния: переехавшие предметы возвращаются в каталог окружения,
       // занявшие имя копии остаются в снимке хранилища: отличающиеся видны как `⚠`,
       // доказанно идентичные убраны пунингом сразу (содержимое живёт в общем каталоге).
+      // Идентичные occupant'ы в список не входят (`merged` — уже отфильтрован): каталогный
+      // экземпляр был там до этого агента, забирать его нельзя; содержимое идентично и
+      // осталось в общем каталоге — потери нет, как и у проигравших имён.
       try {
         mkdirSync(envRootDir(envDir, root), { recursive: true });
         for (const item of movedNames) {
@@ -648,6 +661,9 @@ function enableAgentRoots(
  * Предметы, которые этот агент действительно принёс в общий каталог: при переезде каталога
  * целиком — все его предметы, при слиянии — только переехавшие поимённо. Занятое имя
  * (`mover.conflicted`) сюда не входит: оно осталось в снимке, а в хранилище под ним чужой файл.
+ * Идентичные occupant'ы тоже не входят (`rootsOwn` фильтрует их из `moved`): содержимое было
+ * в каталоге до этого агента, и снятие предмета у других связанных агентов изменило бы их
+ * видимость без причины.
  */
 function movedItems(
   own: Partial<Record<ArtifactRoot, string[]>>, mover: RootMover,

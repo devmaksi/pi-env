@@ -1607,6 +1607,33 @@ test('сквозной: занятое имя артефакта не перез
   assert.ok(again.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))), again.join('\n').slice(-900));
 });
 
+// Та же семантика идентичных копий, что у скана (карточка b975de9f), но на пути ВКЛЮЧЕНИЯ:
+// клон с тем же набором артефактов не должен плодить избыточную историю — байт-идентичный
+// occupant не даёт ни снимка, ни сообщения о конфликтах, ни снятий для других агентов.
+test('сквозной: включение с байт-идентичными артефактами — без снимка, без сообщения и без снятий другим', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  file(join(rt, 'e1', 'skills', 'own-a', 'SKILL.md'), 'own');   // тот же контент, что у e0 — клон
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  await driveAt(rt, ENABLE, agent);                                                          // включаем e0 (и main)
+  const { painted } = await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent); // и e1
+  const store = join(rt, '.store');
+  assert.equal(readlinkSync(join(rt, 'e1', 'skills')), join(store, 'skills'), 'e1 связан');
+  assert.equal(readFileSync(join(store, 'skills', 'own-a', 'SKILL.md'), 'utf8'), 'own', 'общее содержимое целое');
+  assert.deepEqual(readdirSync(store).filter((n) => n.startsWith(`skills.from-${storeAgentKey(join(rt, 'e1'))}-`)), [],
+    'идентичная копия не породила снимок: избыточной истории нет');
+  const prefix = t('ru', 'status.store-artifacts').split('{v}')[0].trimEnd();
+  assert.ok(!painted.some((f) => f.includes(prefix)), `сообщения о конфликтах артефактов нет: ${painted.join('\n').slice(-900)}`);
+  // снятие для других агентов не срабатывает: видимость от этого включения не менялась
+  const e0s = JSON.parse(readFileSync(join(rt, 'e0', 'settings.json'), 'utf8'));
+  assert.ok(!(e0s.skills ?? []).includes('-skills/own-a'), 'own-a не снят у e0');
+  const e1s = JSON.parse(readFileSync(join(rt, 'e1', 'settings.json'), 'utf8'));
+  assert.ok(!(e1s.skills ?? []).includes('-skills/own-a'), 'свой предмет не снят у владельца');
+  // и после перезапуска цикла `⚠` не появляется (скан идентичные копии фильтрует — инвариант)
+  const { painted: again } = await driveAt(rt, ['down', 'down', 'ctrlc'], agent);
+  assert.ok(!again.some((f) => f.includes(t('ru', 'envs.problem.artifact', { v: 'skills/own-a' }))),
+    `⚠ не должен появляться: ${again.join('\n').slice(-900)}`);
+});
+
 // Половина находки 9 ревью `a1425a5`: `⚠` относится к связи корня с хранилищем, а не к самому
 // снимку. Выключенное хранилище вернуло окружению его собственные копии — занятые имена общего
 // каталога его больше не касаются, и метка осталась бы висеть на окружении, которое общего

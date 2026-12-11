@@ -658,22 +658,35 @@ export function snapshotDirSize(storeDir: string, name: string): number | null {
 
 /** Результат слияния своего содержимого артефактного корня с общим каталогом хранилища. */
 export interface RootMerge {
+  /** Имена предметов, содержимое которых после слияния живёт в общем каталоге: переехавшие
+   * (свободное имя) и идентичные занятому (свой экземпляр удалён, каталогный остался). */
   moved: string[];
   conflicts: string[];
+  /** Подмножество `moved`: байт-идентичные занятым предметам. Свой экземпляр не переезжал и в
+   * снимок не уходил — содержимое уже было общим. Потребителям эти имена «принесённого в
+   * каталог» не значат: каталогный экземпляр был там до этого агента (см. `rootsOwn`). */
+  identical: string[];
 }
 
 /**
  * Переезд своего содержимого артефактного корня в общий каталог по предметам:
  * свободные имена переходят в хранилище и становятся общими, занятые имена НЕ
  * перезаписываются, а уходят в снимок `<store>/<корень>.from-<окружение>-<мс>`.
- * Освободившийся каталог окружения удаляется (он обязан быть пуст — иначе откат).
+ * Исключение — байт-идентичный occupant: содержимое уже живёт в общем каталоге, свой
+ * экземпляр удаляется, предмет идёт в `moved`/`identical` без снимка и без конфликта.
+ * Иначе каждое включение окружения с тем же набором артефактов (клоны одного набора —
+ * штатный сценарий `C`) плодило бы избыточную историю: `⚠` идентичной копии скан
+ * (`storeRootConflicts`) и так не даёт, а снимок копился бы на каждое включение.
+ * Идентичность обязана быть доказана (`contentsEqual`, fail-safe: сбой сравнения —
+ * не идентичность, путь снимка). Освободившийся каталог окружения удаляется (он обязан
+ * быть пуст — иначе откат).
  */
 export function mergeRootContents(
   envDir: string, storeDir: string, root: StoreRoot, agentKey: string, now: number,
 ): { ok: boolean; error: string; merged: RootMerge } {
   const from = envRootDir(envDir, root);
   const target = storePackagesRoot(storeDir, root);
-  const merged: RootMerge = { moved: [], conflicts: [] };
+  const merged: RootMerge = { moved: [], conflicts: [], identical: [] };
   let names: string[];
   try {
     names = readdirSync(from);
@@ -685,6 +698,16 @@ export function mergeRootContents(
     mkdirSync(target, { recursive: true });
     for (const item of names) {
       if (existsSync(join(target, item))) {
+        // Идентичный occupant: свой экземпляр не переезжает (содержимое уже общее) и не
+        // снимается — снимок был бы избыточной историей каждого включения с тем же набором.
+        // Каталогный экземпляр не трогается: занятые имена не перезаписываются, и здесь
+        // нечего перезаписывать — байты совпадают.
+        if (contentsEqual(join(from, item), join(target, item))) {
+          merged.moved.push(item);
+          merged.identical.push(item);
+          rmSync(join(from, item), { recursive: true, force: true });
+          continue;
+        }
         merged.conflicts.push(item);
         mkdirSync(snap, { recursive: true });
         renameSync(join(from, item), join(snap, item));
