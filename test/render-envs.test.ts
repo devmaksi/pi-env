@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { render, frameCtx, visibleWidth, wrapVisible } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
-import { initialState } from '../src/state.js';
+import { initialState, freshClone } from '../src/state.js';
 import { type Environment } from '../src/environments.js';
-import { renderEnvList } from '../src/sections.js';
+import { renderEnvList, renderCloneTab } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
 import { t } from '../src/i18n.js';
 // Симуляция терминала из test/helpers-frame.ts: где на кадре стоит последний символ
@@ -256,15 +256,42 @@ test('конфликт артефактов — подсказка на англ
   }
 });
 
-test('одноколоночная раскладка: подсказка секции переносится по ctx.inner, а не по rightWidth', () => {
+test('одноколоночная раскладка: подсказка секции переносится по ctx.inner и сливается в левую колонку', () => {
   const ctx = sectionCtx(st, 50, 24, [conflictEnv]);
   assert.equal(ctx.twoCol, false, 'w=50 — раскладка не одноколоночная');
   const sec = renderEnvList([conflictEnv], st, ctx, 0);
   const hint = t('ru', 'envs.problem.artifact.hint', { v: '/root/.store' });
   const pieces = wrapVisible(hint, ctx.inner);
   assert.ok(pieces.length > 1, 'подсказка длиннее внутренней ширины — обязана переноситься');
+  // Слияние: все строки правой колонки после слияния живут в левой.
+  assert.ok(sec.right.length > 0, 'в фикстуре есть инфо-панель — правая колонка непуста до слияния');
+  for (const line of sec.right) {
+    assert.ok(sec.left.includes(line), `строка правой колонки «${line}» не перенесена в левую`);
+  }
   for (const piece of pieces) {
-    assert.ok(sec.right.includes(piece), `кусок «${piece}» не найден в правой колонке секции`);
+    assert.ok(sec.left.includes(piece), `кусок «${piece}» не найден в левой колонке секции`);
+  }
+});
+
+// Карточка «Инфо-панель вкладки «Окружения» в одноколоночной раскладке»: без слияния
+// вся инфо-панель проблем была невидима в узком терминале — кадр обязан её показывать.
+test('одноколоночный кадр (40/50): подсказка конфликта видна в кадре, инварианты держатся', () => {
+  const hint = t('ru', 'envs.problem.artifact.hint', { v: '/root/.store' });
+  for (const width of [40, 50]) {
+    const height = 30;
+    const s = render({ state: st, envs: [conflictEnv], width, height, ...base });
+    const pieces = wrapVisible(hint, width - 2);
+    assert.ok(pieces.length > 1, `w=${width}: подсказка длиннее внутренней ширины`);
+    for (const piece of pieces) {
+      assert.ok(s.includes(piece), `w=${width}: кусок «${piece}» не найден в кадре`);
+    }
+    const lines = s.split('\n');
+    assert.equal(lines.length, height, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `видимая ширина w=${width}: ${JSON.stringify(line)}`);
+    }
   }
 });
 
@@ -286,5 +313,108 @@ test('кадр с конфликтом артефактов: ровно height �
       assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
       assert.equal(visibleWidth(line) <= width, true, `видимая ширина w=${width}: ${JSON.stringify(line)}`);
     }
+  }
+});
+
+// ─── Перенос строк проблем вместо усечения (карточка fa7f6fc2, follow-up b96e85d3) ───
+// Строки envProblems печатались сырым right.push: padRight резал их по ширине колонки,
+// и длинный текст ошибки JSON.parse (сниппет содержимого), списки mcpSkipped и
+// missingPackages теряли хвост. Тот же класс, что закрыт для ext/mcp/create: перенос
+// через pushInfoLine по ширине панели (двухколоночная — правая колонка, одноколоночная —
+// ctx.inner с слиянием в левую).
+
+// Реалистичный текст ошибки: V8 включает сниппет содержимого — легко > 40 клеток.
+// Хвост «КОНЕЦСНИППЕТА» — одиночное слово, видимое только при верном переносе.
+const LONG_PARSE_ERR = 'Expected property name or \'}\' in JSON at position 42 (line 1 column 43) ' + '"packages": ["npm:pi-zentui", "npm:pi-env-showcase-extensions"]' + 'x'.repeat(60) + ' КОНЕЦСНИППЕТА';
+const longErrEnv: Environment = { name: 'longerr', path: '/root/longerr', details: details({ settingsError: LONG_PARSE_ERR }) };
+const longMissingEnv: Environment = {
+  name: 'stalelong', path: '/root/stalelong',
+  details: details({ rootLinks: { npm: 'linked', git: 'linked', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: ['pi-zentui', 'pi-env-showcase-extensions', 'pi-obsidian-vault', 'pi-paseo-plugin', 'pi-demo-pack'] }),
+};
+const longSkippedEnv: Environment = {
+  name: 'skipmany', path: '/root/skipmany',
+  details: details({ mcpError: 'не парсится', mcpSkipped: ['alpha-server', 'beta-server', 'gamma-server', 'delta-server', 'epsilon-server'] }),
+};
+
+// Двухколоночная раскладка: все куски перенесённой строки видны в правой колонке,
+// ни одна строка не шире её (усечение потеряло бы хвост — куски не совпали бы).
+function assertProblemsWrapped(width: number, envs: Environment[], texts: string[]): void {
+  const ctx = sectionCtx(st, width, 24, envs);
+  assert.equal(ctx.twoCol, true, `w=${width}: раскладка не двухколоночная`);
+  const sec = renderEnvList(envs, st, ctx, 0);
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, ctx.L.rightWidth)) {
+      assert.ok(sec.right.includes(piece), `w=${width}: кусок «${piece}» строки «${text}» не найден в правой колонке`);
+    }
+  }
+  assert.ok(
+    sec.right.every((l) => visibleWidth(l) <= ctx.L.rightWidth),
+    `w=${width}: строка инфо-панели шире правой колонки (${ctx.L.rightWidth})`,
+  );
+}
+
+// Одноколоночная раскладка: перенос идёт по ctx.inner, строки сливаются в левую колонку.
+function assertProblemsWrappedNarrow(width: number, envs: Environment[], texts: string[]): void {
+  const ctx = sectionCtx(st, width, 24, envs);
+  assert.equal(ctx.twoCol, false, `w=${width}: раскладка не одноколоночная`);
+  const sec = renderEnvList(envs, st, ctx, 0);
+  for (const text of texts) {
+    for (const piece of wrapVisible(text, ctx.inner)) {
+      assert.ok(sec.left.includes(piece), `w=${width}: кусок «${piece}» строки «${text}» не найден в левой колонке`);
+    }
+  }
+}
+
+test('длинная ошибка settings.json переносится в инфо-панели, а не обрезается (90/72)', () => {
+  const text = t('ru', 'envs.problem.settings', { v: LONG_PARSE_ERR });
+  for (const width of [90, 72]) assertProblemsWrapped(width, [longErrEnv], [text]);
+});
+
+test('длинный список missingPackages и mcpSkipped переносится (90/72)', () => {
+  const missing = t('ru', 'envs.problem.missing', { v: longMissingEnv.details.missingPackages.join(', ') });
+  const skipped = t('ru', 'envs.problem.mcp-skipped', { v: longSkippedEnv.details.mcpSkipped.join(', ') });
+  for (const width of [90, 72]) {
+    assertProblemsWrapped(width, [longMissingEnv], [missing]);
+    assertProblemsWrapped(width, [longSkippedEnv], [skipped]);
+  }
+});
+
+test('одноколоночная раскладка: строки проблем переносятся по ctx.inner и сливаются в левую (50/40)', () => {
+  const text = t('ru', 'envs.problem.settings', { v: LONG_PARSE_ERR });
+  const missing = t('ru', 'envs.problem.missing', { v: longMissingEnv.details.missingPackages.join(', ') });
+  for (const width of [50, 40]) {
+    assertProblemsWrappedNarrow(width, [longErrEnv], [text]);
+    assertProblemsWrappedNarrow(width, [longMissingEnv], [missing]);
+  }
+});
+
+test('кадр с длинной проблемой: перенос не ломает рамку, хвост виден (90/72/50/40)', () => {
+  for (const width of [90, 72, 50, 40]) {
+    const height = 30;
+    const s = render({ state: st, envs: [longErrEnv], width, height, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, height, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+    assert.ok(s.includes('КОНЕЦСНИППЕТА'), `w=${width}: хвост строки проблемы обрезан`);
+  }
+});
+
+test('суб-экран «Клонирование»: строки проблемы источника переносятся, а не обрезаются', () => {
+  const text = t('ru', 'envs.problem.settings', { v: LONG_PARSE_ERR });
+  // Двухколоночная: куски в правой колонке.
+  const ctx2 = sectionCtx(st, 90, 24, [longErrEnv]);
+  const sec2 = renderCloneTab(freshClone('longerr', '/root/longerr', 'ru'), longErrEnv, ctx2);
+  for (const piece of wrapVisible(text, ctx2.L.rightWidth)) {
+    assert.ok(sec2.right.includes(piece), `кусок «${piece}» не найден в правой колонке клон-субэкрана`);
+  }
+  // Одноколоночная: перенос по ctx.inner, слияние в левую.
+  const ctx1 = sectionCtx(st, 50, 24, [longErrEnv]);
+  const sec1 = renderCloneTab(freshClone('longerr', '/root/longerr', 'ru'), longErrEnv, ctx1);
+  for (const piece of wrapVisible(text, ctx1.inner)) {
+    assert.ok(sec1.left.includes(piece), `кусок «${piece}» не найден в левой колонке клон-субэкрана`);
   }
 });

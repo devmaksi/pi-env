@@ -1672,7 +1672,10 @@
   детали окружения — строки `envs.pkgs`/`envs.artifacts`/`envs.artifacts.roots` (какие артефактные
   корни общие) и `envs.problem.artifact` + `envs.problem.artifact.hint`
   (`pushArtifactConflictHint`: где копия — снимок в `EnvDetails.storeDir` — и что снимает метку;
-  текст переносится `pushInfoLine`, видна в детализации и клон-субэкране),
+  текст переносится `pushInfoLine`, видна в детализации и клон-субэкране); строки `envProblems`
+  (текст ошибки JSON.parse со сниппетом содержимого, списки `mcpSkipped`/`missingPackages`) —
+  тот же перенос `pushInfoLine` в `renderEnvList` и `renderCloneTab` (сырая печать резала хвост
+  по ширине колонки — карточка «Строки проблем вкладки «Окружения» обрезаются, а не переносятся»),
   «Расширения» (`renderExtTab`; `storeEmptyState` — разбор пустого списка: строка/подсказка/путь/
   `reason`; битое содержимое реестра даёт ту же строку `ext.store.registry-broken` с причиной;
   строки чистки `btn.purge-orphans`/`btn.purge-snapshots` — только при N > 0, индекс строки

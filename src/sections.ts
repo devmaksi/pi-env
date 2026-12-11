@@ -520,7 +520,14 @@ function envRowLabel(e: Environment, ctx: Ctx): string {
   return dirname(e.path) === ctx.root ? `${e.name} · ${t(ctx.lang, 'envs.row-main')}` : t(ctx.lang, 'envs.main');
 }
 
-/** Вкладка «Окружения»: список + инфо-панель выбранного (без слияния в узком режиме). */
+/**
+ * Вкладка «Окружения»: список + инфо-панель выбранного. В одноколоночной раскладке
+ * правая колонка сливается в левую (тот же паттерн, что у `renderExtTab`/`renderMcpTab`):
+ * иначе вся инфо-панель проблем (`envs.problem.*`, подсказка конфликта артефактов) была
+ * невидима в узком терминале — карточка «Инфо-панель вкладки «Окружения» в одноколоночной
+ * раскладке». Ширина детализации — колонки под раскладку: в узкой строки идут в левую,
+ * где `padRight` режет по внутренней ширине кадра.
+ */
 export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, trashCount: number): Section {
   const left: string[] = [];
   const right: string[] = [];
@@ -567,14 +574,18 @@ export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, tr
       right.push(t(ctx.lang, 'envs.pkgs', { v: t(ctx.lang, 'envs.pkgs-store') }));
     }
     pushArtifactRoots(d, right, ctx);
-    for (const problem of envProblems(d, ctx.lang)) {
-      right.push(c(ANSI.dim, ctx.useColor) + problem + c(ANSI.reset, ctx.useColor));
-    }
+    // Строки проблем переносятся по ширине панели, а не режутся padRight: текст ошибки
+    // JSON.parse несёт сниппет содержимого (легко > 40 клеток), списки mcpSkipped и
+    // missingPackages длинные — хвост терялся бы в двухколоночной раскладке (тот же класс,
+    // что закрыт для ext/mcp/create: перенос через pushInfoLine по ширине панели).
+    const dim = (s: string): string => c(ANSI.dim, ctx.useColor) + s + c(ANSI.reset, ctx.useColor);
+    for (const problem of envProblems(d, ctx.lang)) pushInfoLine(right, ctx, problem, dim);
     pushArtifactConflictHint(right, ctx, d);
-    detailSection(t(ctx.lang, 'envs.tools'), d.tools, right, ctx.L.rightWidth, ctx.lang);
-    detailSection(t(ctx.lang, 'envs.skills'), d.skills, right, ctx.L.rightWidth, ctx.lang);
-    detailSection(t(ctx.lang, 'envs.extensions'), d.packages.map((s) => s.replace(/^npm:/, '')), right, ctx.L.rightWidth, ctx.lang);
-    detailSection(t(ctx.lang, 'envs.mcp'), d.mcp, right, ctx.L.rightWidth, ctx.lang);
+    const detailW = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    detailSection(t(ctx.lang, 'envs.tools'), d.tools, right, detailW, ctx.lang);
+    detailSection(t(ctx.lang, 'envs.skills'), d.skills, right, detailW, ctx.lang);
+    detailSection(t(ctx.lang, 'envs.extensions'), d.packages.map((s) => s.replace(/^npm:/, '')), right, detailW, ctx.lang);
+    detailSection(t(ctx.lang, 'envs.mcp'), d.mcp, right, detailW, ctx.lang);
     right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'envs.hint.edit') + c(ANSI.reset, ctx.useColor));
     right.push(c(ANSI.dim, ctx.useColor)
       + t(ctx.lang, e.main === true ? 'envs.hint.clone-main' : 'envs.hint.clone') + c(ANSI.reset, ctx.useColor));
@@ -583,13 +594,17 @@ export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, tr
   }
   // Курсор за нарисованным списком (редьюсер клампит, но секция обязана держать границу сама) —
   // страховка: последняя нарисованная строка.
-  const cursorRow = Math.min(
+  // Слияние в одноколоночной раскладке — ДО страховки курсора: за списком она обязана
+  // держать последнюю НАРИСОВАННУЮ строку, а после слияния это последняя строка панели.
+  const r = { left, right, cursorRow: 0 };
+  if (!ctx.twoCol) r.left.push(...r.right);
+  r.cursorRow = Math.min(
     state.selected < envs.length
       ? state.selected
       : envs.length === 0 ? state.selected          // сепаратора нет: 0 → «Создать», 1 → «Корзина»
       : state.selected + 1,                         // сепаратор сдвигает «Создать» и «Корзина»
-    left.length - 1);
-  return { left, right, cursorRow };
+    r.left.length - 1);
+  return r;
 }
 
 /**
@@ -630,7 +645,8 @@ export function renderTrashTab(tr: TrashState, entries: TrashEntry[], ctx: Ctx):
 }
 
 /**
- * Суб-экран «Клонирование окружения»: имя копии слева, инфо-панель источника справа.
+ * Суб-экран «Клонирование окружения»: имя копии слева, инфо-панель источника справа
+ * (в одноколоночной раскладке сливается в левую — как `renderEnvList`).
  * Содержимое источника показывается как есть (оно и копируется как есть), списки
  * обрезаны по 4 позиции — как в детализации окружения.
  */
@@ -663,17 +679,21 @@ export function renderCloneTab(cl: CloneState, source: Environment | undefined, 
       right.push(t(ctx.lang, 'envs.pkgs', { v: t(ctx.lang, 'envs.pkgs-store') }));
     }
     pushArtifactRoots(d, right, ctx);
-    for (const problem of envProblems(d, ctx.lang)) right.push(dim(problem));
+    // Тот же перенос, что в renderEnvList: строки проблем — не сырой push.
+    for (const problem of envProblems(d, ctx.lang)) pushInfoLine(right, ctx, problem, dim);
     pushArtifactConflictHint(right, ctx, d);
-    detailSection(t(ctx.lang, 'envs.tools'), d.tools, right, ctx.L.rightWidth, ctx.lang);
-    detailSection(t(ctx.lang, 'envs.skills'), d.skills, right, ctx.L.rightWidth, ctx.lang);
-    detailSection(t(ctx.lang, 'envs.extensions'), d.packages.map((s) => s.replace(/^npm:/, '')), right, ctx.L.rightWidth, ctx.lang);
-    detailSection(t(ctx.lang, 'envs.mcp'), d.mcp, right, ctx.L.rightWidth, ctx.lang);
+    const detailW = ctx.twoCol ? ctx.L.rightWidth : ctx.inner;
+    detailSection(t(ctx.lang, 'envs.tools'), d.tools, right, detailW, ctx.lang);
+    detailSection(t(ctx.lang, 'envs.skills'), d.skills, right, detailW, ctx.lang);
+    detailSection(t(ctx.lang, 'envs.extensions'), d.packages.map((s) => s.replace(/^npm:/, '')), right, detailW, ctx.lang);
+    detailSection(t(ctx.lang, 'envs.mcp'), d.mcp, right, detailW, ctx.lang);
   }
   right.push(dim(t(ctx.lang, 'clone.info')));
   right.push(dim(t(ctx.lang, cl.pending ? 'clone.copying' : 'clone.hint.enter')));
   right.push(dim(t(ctx.lang, 'hint.cancel')));
-  return { left, right, cursorRow: 3 };
+  const r = { left, right, cursorRow: 3 };
+  if (!ctx.twoCol) r.left.push(...r.right);
+  return r;
 }
 
 /** Вкладка «Расширения»: диспетчер по состоянию ext. */
@@ -1100,7 +1120,8 @@ function extCatalogView(ext: ExtState, ctx: Ctx): Section {
  * (`ext.gap.apply`, git:-источники в «В хранилище сейчас / Уйдёт из хранилища»). Перенос
  * — по видимым клеткам (`wrapVisible`) и ДО стилей: ANSI в тексте переноса нет, а каждый
  * кусок строки получает тот же стиль, что и целая. В одноколоночной раскладке правая
- * колонка не рисуется (`rightWidth` = 0), и `renderExtTab` дописывает эти строки в левую,
+ * колонка не рисуется (`rightWidth` = 0), и диспетчеры секций (`renderExtTab`, `renderEnvList`,
+ * `renderCloneTab`, `renderCreate`, `renderMcpTab`) дописывают эти строки в левую,
  * где `padRight` режет их по внутренней ширине кадра — перенос идёт по `ctx.inner`:
  * иначе длинная подсказка теряла бы хвост и в узком терминале (та же причина, что и
  * у переноса по правой колонке).
