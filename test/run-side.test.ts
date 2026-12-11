@@ -801,6 +801,31 @@ test('включение хранилища: провал второго кор�
   assert.equal(h.state.create!.storeRoots, false, 'при провале флаг не переключается');
 });
 
+// Фильтр отката `merged` в `rootsOwn` (идентичные occupant'ы не возвращаются): провал на
+// prompts (файл вместо каталога — паттерн предыдущего теста) при успешном слиянии skills.
+// Без фильтра undo переименовал бы идентичный экземпляр ИЗ общего каталога в окружение
+// (своя копия уже удалена слиянием) — единственная копия предмета исчезла бы из каталога,
+// и другие связанные агенты молча потеряли бы артефакт.
+test('включение хранилища: откат слияния не забирает идентичный экземпляр из общего каталога', async () => {
+  const { root, agent, env } = rootWithOwnRoots(['npm']);
+  const store = join(root, '.store');
+  // занятый общий корень skills с экземпляром, идентичным своему (слияние → identical)
+  mkdirSync(join(store, 'skills', 'same'), { recursive: true });
+  writeFileSync(join(store, 'skills', 'same', 'SKILL.md'), 'одинаково');
+  mkdirSync(join(env, 'skills', 'same'), { recursive: true });
+  writeFileSync(join(env, 'skills', 'same', 'SKILL.md'), 'одинаково');
+  writeFileSync(join(env, 'prompts'), 'не каталог'); // own.move для `prompts` обязан провалиться (после skills)
+  const h = await storeRun(storeCr({ view: 'store-op' }), root, agent);
+  assert.equal(lstatSync(join(env, 'npm')).isDirectory(), true, 'npm вернулся как обычный каталог');
+  assert.equal(lstatSync(join(env, 'prompts')).isFile(), true);
+  assert.ok(existsSync(join(store, 'skills', 'same', 'SKILL.md')),
+    'откат не забрал идентичный экземпляр из общего каталога');
+  assert.equal(existsSync(join(env, 'skills', 'same', 'SKILL.md')), false,
+    'своя копия не восстановлена: содержимое идентично и живёт в общем каталоге — потери нет');
+  assert.equal(lstatSync(join(env, 'skills')).isDirectory(), true, 'каталог окружения восстановлен под симлинк');
+  assert.equal(h.state.create!.storeRoots, false, 'при провале флаг не переключается');
+});
+
 test('включение хранилища: лишняя своя копия уходит в снимок хранилища', async () => {
   const { root, agent, env } = rootWithOwnRoots();
   const store = join(root, '.store');
