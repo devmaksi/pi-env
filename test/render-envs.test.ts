@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { render, frameCtx, visibleWidth, wrapVisible } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
-import { initialState, freshClone } from '../src/state.js';
+import { initialState, freshClone, freshTrash } from '../src/state.js';
 import { type Environment } from '../src/environments.js';
-import { renderEnvList, renderCloneTab } from '../src/sections.js';
+import { type TrashEntry } from '../src/trash.js';
+import { renderEnvList, renderCloneTab, renderTrashTab } from '../src/sections.js';
 import { sectionCtx } from './helpers-ctx.js';
 import { t } from '../src/i18n.js';
 // Симуляция терминала из test/helpers-frame.ts: где на кадре стоит последний символ
@@ -417,4 +418,72 @@ test('суб-экран «Клонирование»: строки пробле�
   for (const piece of wrapVisible(text, ctx1.inner)) {
     assert.ok(sec1.left.includes(piece), `кусок «${piece}» не найден в левой колонке клон-субэкрана`);
   }
+});
+
+// ─── Перенос строки envs.path вместо усечения (карточка ef677205, follow-up fa7f6fc2) ───
+// Путь печатался сырым right.push в трёх местах (renderEnvList, renderCloneTab,
+// renderTrashTab): padRight резал его по ширине колонки, и хвост глубокого каталога
+// (PI_ENV_ROOT вне корня) терялся. Тот же класс, что закрыт для строк проблем выше:
+// перенос через pushInfoLine по ширине панели.
+
+// Хвост «КОНЕЦПУТИ» — отдельное слово (пробел перед ним, как у КОНЕЦСНИППЕТА): перенос
+// не рвёт слово пополам, и оно видно в кадре только при верном переносе.
+const LONG_PATH = '/root/' + 'deep-dir/'.repeat(12) + 'x'.repeat(20) + ' КОНЕЦПУТИ';
+const longPathEnv: Environment = { name: 'deeppath', path: LONG_PATH, details: details() };
+
+test('длинный путь переносится в инфо-панели вкладки, а не обрезается (90/72)', () => {
+  const text = t('ru', 'envs.path', { v: LONG_PATH });
+  for (const width of [90, 72]) assertProblemsWrapped(width, [longPathEnv], [text]);
+});
+
+test('одноколоночная раскладка: путь переносится по ctx.inner и сливается в левую (50/40)', () => {
+  const text = t('ru', 'envs.path', { v: LONG_PATH });
+  for (const width of [50, 40]) assertProblemsWrappedNarrow(width, [longPathEnv], [text]);
+});
+
+test('кадр с длинным путём: перенос не ломает рамку, хвост виден (90/72/50/40)', () => {
+  for (const width of [90, 72, 50, 40]) {
+    const height = 30;
+    const s = render({ state: st, envs: [longPathEnv], width, height, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, height, `w=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+    assert.ok(s.includes('КОНЕЦПУТИ'), `w=${width}: хвост пути обрезан`);
+  }
+});
+
+test('суб-экран «Клонирование»: путь источника переносится, а не обрезается', () => {
+  const text = t('ru', 'envs.path', { v: LONG_PATH });
+  // Двухколоночная: куски в правой колонке.
+  const ctx2 = sectionCtx(st, 90, 24, [longPathEnv]);
+  const sec2 = renderCloneTab(freshClone('deeppath', LONG_PATH, 'ru'), longPathEnv, ctx2);
+  for (const piece of wrapVisible(text, ctx2.L.rightWidth)) {
+    assert.ok(sec2.right.includes(piece), `кусок «${piece}» не найден в правой колонке клон-субэкрана`);
+  }
+  // Одноколоночная: перенос по ctx.inner, слияние в левую.
+  const ctx1 = sectionCtx(st, 50, 24, [longPathEnv]);
+  const sec1 = renderCloneTab(freshClone('deeppath', LONG_PATH, 'ru'), longPathEnv, ctx1);
+  for (const piece of wrapVisible(text, ctx1.inner)) {
+    assert.ok(sec1.left.includes(piece), `кусок «${piece}» не найден в левой колонке клон-субэкрана`);
+  }
+});
+
+test('суб-экран «Корзина»: путь записи переносится, а не обрезается', () => {
+  const text = t('ru', 'envs.path', { v: LONG_PATH });
+  const entry: TrashEntry = { dirName: 'deeppath@1700000000000', name: 'deeppath', ts: 1700000000000, path: LONG_PATH, kind: 'dir' };
+  // Двухколоночная: куски в правой колонке, строки не шире её.
+  const ctx = sectionCtx(st, 90, 24, [longPathEnv]);
+  assert.equal(ctx.twoCol, true);
+  const sec = renderTrashTab(freshTrash(), [entry], ctx);
+  for (const piece of wrapVisible(text, ctx.L.rightWidth)) {
+    assert.ok(sec.right.includes(piece), `кусок «${piece}» не найден в правой колонке корзины`);
+  }
+  assert.ok(
+    sec.right.every((l) => visibleWidth(l) <= ctx.L.rightWidth),
+    `строка инфо-панели корзины шире правой колонки (${ctx.L.rightWidth})`,
+  );
 });

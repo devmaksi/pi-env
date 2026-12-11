@@ -563,7 +563,9 @@ export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, tr
     const e = envs[state.selected];
     const d = e.details;
     right.push(c(ANSI.bold, ctx.useColor) + envRowLabel(e, ctx) + c(ANSI.reset, ctx.useColor));
-    right.push(t(ctx.lang, 'envs.path', { v: e.path }));
+    // Путь переносится по ширине панели, а не режется padRight: глубокий каталог
+    // (PI_ENV_ROOT вне корня) легко длиннее колонки — тот же класс, что у строк проблем.
+    pushInfoLine(right, ctx, t(ctx.lang, 'envs.path', { v: e.path }));
     if (e.main === true) right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'envs.main-note') + c(ANSI.reset, ctx.useColor));
     right.push('settings.json ' + (d.settingsError ? '⚠' : d.hasSettings ? '✓' : '—'));
     right.push(t(ctx.lang, 'form.model') + (d.model ?? '—'));
@@ -634,7 +636,7 @@ export function renderTrashTab(tr: TrashState, entries: TrashEntry[], ctx: Ctx):
     right.push(bold(cur.kind === 'file' && cur.fileName ? `${cur.name} · ${cur.fileName}` : cur.name));
     if (cur.kind === 'file' && cur.fileName) right.push(t(ctx.lang, 'trash.file', { v: cur.fileName }));
     right.push(t(ctx.lang, 'trash.deleted-at', { v: cur.ts === null ? '—' : formatTs(cur.ts) }));
-    right.push(t(ctx.lang, 'envs.path', { v: cur.path }));
+    pushInfoLine(right, ctx, t(ctx.lang, 'envs.path', { v: cur.path }));
     right.push(dim(t(ctx.lang, 'hint.trash-restore')));
     right.push(dim(t(ctx.lang, 'hint.trash-delete')));
   } else {
@@ -669,7 +671,8 @@ export function renderCloneTab(cl: CloneState, source: Environment | undefined, 
   if (source !== undefined) {
     const d = source.details;
     right.push(bold(source.name));
-    right.push(t(ctx.lang, 'envs.path', { v: source.path }));
+    // Тот же перенос, что в renderEnvList: путь источника — не сырой push.
+    pushInfoLine(right, ctx, t(ctx.lang, 'envs.path', { v: source.path }));
     right.push('settings.json ' + (d.settingsError ? '⚠' : d.hasSettings ? '✓' : '—'));
     right.push(t(ctx.lang, 'form.model') + (d.model ?? '—'));
     if (d.modelsLink === 'linked') {

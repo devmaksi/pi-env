@@ -107,7 +107,10 @@ test('корзина файлов: метка «<окружение> · <фай�
   const s = frame(opened(), ENVS, entries);
   assert.ok(s.some((l) => l.includes('old · models.json · ' + formatTs(4000))), JSON.stringify(s));
   assert.ok(s.some((l) => l.includes('Файл: models.json')), JSON.stringify(s));
-  assert.ok(s.some((l) => l.includes('Путь: /root/.trash/files/old--models.j')), JSON.stringify(s));
+  // Путь переносится по ширине панели (карточка ef677205): «Путь:» — своя строка,
+  // начало пути — в первом куске переноса (раньше здесь была одна обрезанная строка).
+  assert.ok(s.some((l) => l.includes('Путь:')), JSON.stringify(s));
+  assert.ok(s.some((l) => l.includes('/root/.trash/files/old--models.j')), JSON.stringify(s));
 });
 
 test('кадр корзины с файловыми записями — ровно height строк фиксированной ширины', () => {
