@@ -3,7 +3,9 @@ import assert from 'node:assert';
 import { render } from '../src/render.js';
 import { initialState, emptyCatalog, freshTrash, type AppState } from '../src/state.js';
 import { formatTs, type TrashEntry } from '../src/trash.js';
-import { visibleWidth } from '../src/render.js';
+import { visibleWidth, wrapVisible } from '../src/render.js';
+import { computeLayout } from '../src/layout.js';
+import { t } from '../src/i18n.js';
 import type { Environment } from '../src/environments.js';
 
 const env = (name: string): Environment =>
@@ -108,9 +110,18 @@ test('корзина файлов: метка «<окружение> · <фай�
   assert.ok(s.some((l) => l.includes('old · models.json · ' + formatTs(4000))), JSON.stringify(s));
   assert.ok(s.some((l) => l.includes('Файл: models.json')), JSON.stringify(s));
   // Путь переносится по ширине панели (карточка ef677205): «Путь:» — своя строка,
-  // начало пути — в первом куске переноса (раньше здесь была одна обрезанная строка).
+  // а сам путь разложен на куски переноса. Префикс-ассерт сам по себе не пинит перенос
+  // (сырая обрезанная строка содержит тот же префикс), поэтому проверяются КУСКИ:
+  // последний виден в кадре, и ни одна строка не содержит путь целиком.
+  const pathText = t('ru', 'envs.path', { v: '/root/.trash/files/old--models.json@4000' });
+  const rightW = computeLayout({ width: 80, height: 12 }).rightWidth;
   assert.ok(s.some((l) => l.includes('Путь:')), JSON.stringify(s));
-  assert.ok(s.some((l) => l.includes('/root/.trash/files/old--models.j')), JSON.stringify(s));
+  const pieces = wrapVisible(pathText, rightW);
+  assert.ok(pieces.length > 1, 'путь короче панели — перенос нечем проверить');
+  for (const piece of pieces) {
+    assert.ok(s.some((l) => l.includes(piece)), `кусок «${piece}» не виден в кадре`);
+  }
+  assert.ok(!s.some((l) => l.includes(pathText)), 'путь на одной строке — перенос не сработал');
 });
 
 test('кадр корзины с файловыми записями — ровно height строк фиксированной ширины', () => {
