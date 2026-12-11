@@ -99,13 +99,15 @@ test('суб-экран корзины: метка записи — «<имя> �
   assert.ok(s.some((l) => l.includes('old · ' + formatTs(3000))), JSON.stringify(s[3]));
 });
 
-const fileEntry = (envName: string, fileName: string, ts: number): TrashEntry => {
+const fileEntry = (envName: string, fileName: string, ts: number, tail = ''): TrashEntry => {
   const dirName = `${envName}--${fileName}@${ts}`;
-  return { dirName, name: envName, ts, path: '/root/.trash/files/' + dirName, kind: 'file', fileName };
+  return { dirName, name: envName, ts, path: '/root/.trash/files/' + dirName + tail, kind: 'file', fileName };
 };
 
 test('корзина файлов: метка «<окружение> · <файл> · <дата>» и строка «Файл:» в инфо-панели', () => {
-  const entries = [fileEntry('old', 'models.json', 4000), entry('old', 3000)];
+  // Хвост пути — отдельное слово (пробел перед ним): перенос не рвёт его пополам, и
+  // последний кусок не совпадает с таймстемпом «04:00» в том же кадре.
+  const entries = [fileEntry('old', 'models.json', 4000, ' КОНЕЦПУТИ'), entry('old', 3000)];
   const s = frame(opened(), ENVS, entries);
   assert.ok(s.some((l) => l.includes('old · models.json · ' + formatTs(4000))), JSON.stringify(s));
   assert.ok(s.some((l) => l.includes('Файл: models.json')), JSON.stringify(s));
@@ -113,11 +115,12 @@ test('корзина файлов: метка «<окружение> · <фай�
   // а сам путь разложен на куски переноса. Префикс-ассерт сам по себе не пинит перенос
   // (сырая обрезанная строка содержит тот же префикс), поэтому проверяются КУСКИ:
   // последний виден в кадре, и ни одна строка не содержит путь целиком.
-  const pathText = t('ru', 'envs.path', { v: '/root/.trash/files/old--models.json@4000' });
+  const pathText = t('ru', 'envs.path', { v: '/root/.trash/files/old--models.json@4000 КОНЕЦПУТИ' });
   const rightW = computeLayout({ width: 80, height: 12 }).rightWidth;
   assert.ok(s.some((l) => l.includes('Путь:')), JSON.stringify(s));
   const pieces = wrapVisible(pathText, rightW);
   assert.ok(pieces.length > 1, 'путь короче панели — перенос нечем проверить');
+  assert.ok(pieces[pieces.length - 1]!.includes('КОНЕЦПУТИ'), 'хвост не в последнем куске — фикстура не та');
   for (const piece of pieces) {
     assert.ok(s.some((l) => l.includes(piece)), `кусок «${piece}» не виден в кадре`);
   }
