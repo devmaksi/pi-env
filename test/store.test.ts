@@ -1020,6 +1020,17 @@ test('storeRootConflicts: идентичная копия в снимке не �
   assert.deepEqual(storeRootConflicts(store, key), ['skills/dup'], 'род предмета не совпал — конфликт');
 });
 
+// Граница рекурсии: два ПУСТЫХ каталога — тоже идентичны (ревью b975de9f, находка 2: кейс
+// проверялся вручную, но тестом не был закреплён; заявление AGENTS.md опиралось на него).
+test('storeRootConflicts: два пустых каталога — идентичны, конфликта нет', () => {
+  const store = tmpDir();
+  const key = K('e1');
+  mkdirSync(join(store, 'skills', 'empty'), { recursive: true });
+  const snap = join(store, storeRootSnapshotName('skills', key, 1000));
+  mkdirSync(join(snap, 'empty'), { recursive: true });
+  assert.deepEqual(storeRootConflicts(store, key), [], 'оба каталога пустые — идентичны');
+});
+
 test('storeRootConflicts: сбой чтения occupant не снимает метку (идентичность обязана быть доказана)', (t2) => {
   if (process.geteuid && process.geteuid() === 0) { t2.skip('root не слушает права'); return; }
   const store = tmpDir();
