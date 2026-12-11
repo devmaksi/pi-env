@@ -32,6 +32,13 @@ export interface EnvDetails {
    * Непустой список — это `⚠`: содержимое общего предмета отличается от того, что было у окружения.
    */
   artifactConflicts: string[];
+  /**
+   * Каталог хранилища окружения (`null` — хранилище недоступно). Нужен подсказке конфликта
+   * артефактов в инфо-панели: снимок с копией лежит именно здесь, а имя снимка в кадре
+   * не восстановить (в нём ключ агента и метка времени). Непустой `artifactConflicts`
+   * достижим только при непустом `storeDir` — снимки берутся из него при скане.
+   */
+  storeDir: string | null;
   mcpSkipped: string[];
 }
 
@@ -124,6 +131,7 @@ export function readDetails(dir: string, storeDir: string | null = null): EnvDet
     missingPackages: readMissingPackages(dir, storeDir, packages),
     artifactConflicts: storeDir === null ? []
       : storeRootConflicts(storeDir, storeAgentKey(dir), liveStoreRoots(rootLinks)),
+    storeDir,
   };
 }
 

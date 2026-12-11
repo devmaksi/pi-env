@@ -500,6 +500,18 @@ function envProblems(d: Environment['details'], lang: string): string[] {
 }
 
 /**
+ * Подсказка к строке «артефакты не переехали»: где копия (снимок в <store>) и что снимает
+ * метку. Сама строка перечисляет только имена — без подсказки пользователь не знает, что
+ * делать с `⚠` (карточка b96e85d3, follow-up b975de9f): `R` чинит только связи.
+ * Текст длинный — переносится по ширине панели (`pushInfoLine`), сырая печать резала бы хвост.
+ */
+function pushArtifactConflictHint(right: string[], ctx: Ctx, d: Environment['details']): void {
+  if (d.artifactConflicts.length === 0 || d.storeDir === null) return;
+  const dim = (s: string): string => c(ANSI.dim, ctx.useColor) + s + c(ANSI.reset, ctx.useColor);
+  pushInfoLine(right, ctx, t(ctx.lang, 'envs.problem.artifact.hint', { v: d.storeDir }), dim);
+}
+
+/**
  * Подпись строки окружения: обычно — имя каталога; основной агент вне `<root>` —
  * ярлык; основной агент, который и так лежит в `<root>`, — своё имя и пометка.
  */
@@ -558,6 +570,7 @@ export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, tr
     for (const problem of envProblems(d, ctx.lang)) {
       right.push(c(ANSI.dim, ctx.useColor) + problem + c(ANSI.reset, ctx.useColor));
     }
+    pushArtifactConflictHint(right, ctx, d);
     detailSection(t(ctx.lang, 'envs.tools'), d.tools, right, ctx.L.rightWidth, ctx.lang);
     detailSection(t(ctx.lang, 'envs.skills'), d.skills, right, ctx.L.rightWidth, ctx.lang);
     detailSection(t(ctx.lang, 'envs.extensions'), d.packages.map((s) => s.replace(/^npm:/, '')), right, ctx.L.rightWidth, ctx.lang);
@@ -651,6 +664,7 @@ export function renderCloneTab(cl: CloneState, source: Environment | undefined, 
     }
     pushArtifactRoots(d, right, ctx);
     for (const problem of envProblems(d, ctx.lang)) right.push(dim(problem));
+    pushArtifactConflictHint(right, ctx, d);
     detailSection(t(ctx.lang, 'envs.tools'), d.tools, right, ctx.L.rightWidth, ctx.lang);
     detailSection(t(ctx.lang, 'envs.skills'), d.skills, right, ctx.L.rightWidth, ctx.lang);
     detailSection(t(ctx.lang, 'envs.extensions'), d.packages.map((s) => s.replace(/^npm:/, '')), right, ctx.L.rightWidth, ctx.lang);

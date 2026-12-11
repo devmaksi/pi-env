@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { render, frameCtx, visibleWidth } from '../src/render.js';
+import { render, frameCtx, visibleWidth, wrapVisible } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
 import { initialState } from '../src/state.js';
 import { type Environment } from '../src/environments.js';
+import { renderEnvList } from '../src/sections.js';
+import { sectionCtx } from './helpers-ctx.js';
 import { t } from '../src/i18n.js';
 // Симуляция терминала из test/helpers-frame.ts: где на кадре стоит последний символ
 // и все box-drawing «│», с учётом CUP (\x1b[<row>;<col>H).
@@ -23,6 +25,7 @@ const details = (over: Partial<Environment['details']> = {}): Environment['detai
   rootLinks: { npm: 'off' as const, git: 'off' as const, extensions: 'off' as const, skills: 'off' as const, prompts: 'off' as const, themes: 'off' as const, agents: 'off' as const },
   missingPackages: [] as string[],
   artifactConflicts: [] as string[],
+  storeDir: null as string | null,
   ...over,
 });
 
@@ -213,4 +216,75 @@ test('инфо-панель: каталог пакетов из хранилищ
 test('инфо-панель: свои пакетные корни строки не показывают', () => {
   const s = render({ state: st, envs: [plain], width: 100, height: 20, ...base });
   assert.equal(s.includes(t('ru', 'envs.pkgs', { v: t('ru', 'envs.pkgs-store') })), false, s);
+});
+
+// ─── Подсказка конфликта артефактов (карточка b96e85d3, follow-up b975de9f) ───
+// Строка «артефакты не переехали» перечисляет только имена: без подсказки пользователь не
+// знает, где копия и что снимает метку (`R` чинит только связи). Вкладка «Окружения» в
+// одноколоночной раскладке инфо-панель не рисует (закреплено PTY-фазой narrow), поэтому
+// видимость подсказки проверяется в двухколоночной раскладке, а одноколоночная — на уровне
+// секции (перенос по ctx.inner) и инвариантом кадра на обеих раскладках.
+
+const conflictEnv: Environment = {
+  name: 'conflict', path: '/root/conflict',
+  details: details({
+    artifactConflicts: ['skills/e2e'],
+    storeDir: '/root/.store',
+    rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'linked', prompts: 'off', themes: 'off', agents: 'off' },
+  }),
+};
+
+function hintPieces(width: number, height: number, lang = 'ru'): string[] {
+  const hint = t(lang, 'envs.problem.artifact.hint', { v: '/root/.store' });
+  return wrapVisible(hint, computeLayout({ width, height }).rightWidth);
+}
+
+test('конфликт артефактов — подсказка видна: где копия и что снимает метку (ru)', () => {
+  const s = render({ state: st, envs: [conflictEnv], width: 100, height: 24, ...base });
+  assert.ok(s.includes('conflict ⚠'), s);
+  assert.ok(s.includes(t('ru', 'envs.problem.artifact', { v: 'skills/e2e' })), s);
+  const pieces = hintPieces(100, 24);
+  assert.ok(pieces.length > 1, 'подсказка длиннее колонки — обязана переноситься');
+  for (const piece of pieces) assert.ok(s.includes(piece), `кусок «${piece}» не найден в кадре`);
+});
+
+test('конфликт артефактов — подсказка на английском (en)', () => {
+  const s = render({ state: { ...st, language: 'en' }, envs: [conflictEnv], width: 100, height: 24, ...base });
+  const hint = t('en', 'envs.problem.artifact.hint', { v: '/root/.store' });
+  for (const piece of wrapVisible(hint, computeLayout({ width: 100, height: 24 }).rightWidth)) {
+    assert.ok(s.includes(piece), `кусок «${piece}» не найден в кадре`);
+  }
+});
+
+test('одноколоночная раскладка: подсказка секции переносится по ctx.inner, а не по rightWidth', () => {
+  const ctx = sectionCtx(st, 50, 24, [conflictEnv]);
+  assert.equal(ctx.twoCol, false, 'w=50 — раскладка не одноколоночная');
+  const sec = renderEnvList([conflictEnv], st, ctx, 0);
+  const hint = t('ru', 'envs.problem.artifact.hint', { v: '/root/.store' });
+  const pieces = wrapVisible(hint, ctx.inner);
+  assert.ok(pieces.length > 1, 'подсказка длиннее внутренней ширины — обязана переноситься');
+  for (const piece of pieces) {
+    assert.ok(sec.right.includes(piece), `кусок «${piece}» не найден в правой колонке секции`);
+  }
+});
+
+test('конфликта нет — подсказки нет', () => {
+  const s = render({ state: st, envs: [plain], width: 100, height: 24, ...base });
+  for (const piece of hintPieces(100, 24)) {
+    assert.equal(s.includes(piece), false, `кусок «${piece}» не должен появляться без конфликта`);
+  }
+});
+
+test('кадр с конфликтом артефактов: ровно height строк и не шире width (40/62/80, обе раскладки)', () => {
+  for (const width of [40, 62, 80]) {
+    const height = 16;
+    const s = render({ state: st, envs: [conflictEnv], width, height, ...base });
+    const lines = s.split('\n');
+    assert.equal(lines.length, height, `width=${width}`);
+    for (const line of lines) {
+      assert.equal(lastCol(line, () => 1, width), width, `1-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(lastCol(line, wide, width), width, `2-клеточный w=${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleWidth(line) <= width, true, `видимая ширина w=${width}: ${JSON.stringify(line)}`);
+    }
+  }
 });

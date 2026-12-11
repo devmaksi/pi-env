@@ -42,7 +42,7 @@ function linkedEnv(dir: string, name: string, linked: ArtifactRoot[], settings: 
     details: {
       hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [],
       settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off',
-      rootLinks, missingPackages: [], artifactConflicts: [],
+      rootLinks, missingPackages: [], artifactConflicts: [], storeDir: null,
     },
   };
 }

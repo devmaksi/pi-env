@@ -138,7 +138,7 @@ const det = (over: Partial<Environment['details']> = {}): Environment['details']
   settingsError: null, mcpError: null, mcpSkipped: [],
   modelsLink: 'off',
   rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' },
-  missingPackages: [], artifactConflicts: [],
+  missingPackages: [], artifactConflicts: [], storeDir: null,
   ...over,
 });
 const env = (name: string, over: { main?: boolean; path?: string; details?: Partial<Environment['details']> } = {}): Environment => ({

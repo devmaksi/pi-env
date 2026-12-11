@@ -22,7 +22,7 @@ const details = (over: Partial<Environment['details']> = {}): Environment['detai
   modelsLink: 'off',
   rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' },
   missingPackages: [],
-  artifactConflicts: [],
+  artifactConflicts: [], storeDir: null,
   ...over,
 });
 

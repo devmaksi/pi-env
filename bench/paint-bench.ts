@@ -71,7 +71,7 @@ const envs: Environment[] = Array.from({ length: 8 }, (_, i) => ({
     settingsError: null, mcpError: null, mcpSkipped: [],
     modelsLink: 'off',
     rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' },
-    missingPackages: [], artifactConflicts: [],
+    missingPackages: [], artifactConflicts: [], storeDir: null,
   },
 }));
 

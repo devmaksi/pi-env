@@ -34,8 +34,8 @@ test('scan: только каталоги, сортировка, пустая д
     writeFileSync(join(dir, 'a', 'settings.json'), '{}');
     writeFileSync(join(dir, 'file.txt'), 'x');
     assert.deepEqual(scan(dir), [
-      { name: 'a', path: join(dir, 'a'), details: { hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } },
-      { name: 'b', path: join(dir, 'b'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } },
+      { name: 'a', path: join(dir, 'a'), details: { hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], storeDir: null } },
+      { name: 'b', path: join(dir, 'b'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], storeDir: null } },
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -55,7 +55,7 @@ test('scan: детализация — модель, инструменты, с�
       {
         name: 'dev',
         path: join(dir, 'dev'),
-        details: { hasSettings: true, model: 'p1/m1', tools: ['tool1.ts'], skills: ['sk-a', 'sk-b'], packages: ['npm:pkg-a'], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] },
+        details: { hasSettings: true, model: 'p1/m1', tools: ['tool1.ts'], skills: ['sk-a', 'sk-b'], packages: ['npm:pkg-a'], mcp: [], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], storeDir: null },
       },
     ]);
   } finally {
@@ -85,7 +85,7 @@ test('scan: mcp.json окружения — имена в details.mcp', () => {
     writeFileSync(join(dir, 'dev', 'mcp.json'),
       JSON.stringify({ mcpServers: { browsermcp: { command: 'npx' } } }));
     assert.deepEqual(scan(dir), [
-      { name: 'dev', path: join(dir, 'dev'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: ['browsermcp'], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [] } },
+      { name: 'dev', path: join(dir, 'dev'), details: { hasSettings: false, model: null, tools: [], skills: [], packages: [], mcp: ['browsermcp'], settingsError: null, mcpError: null, mcpSkipped: [], modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], storeDir: null } },
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -596,7 +596,7 @@ test('разрешение конфликта: переписка объявле
 const detG = (over: Partial<Environment['details']> = {}): Environment['details'] => ({
   hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [],
   settingsError: null, mcpError: null, mcpSkipped: [],
-  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], ...over,
+  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], storeDir: null, ...over,
 });
 // Пакетные корни окружения смотрят в хранилище — его объявления обязан содержать реестр.
 const shared = (name: string, packages: string[]): Environment =>
@@ -655,6 +655,21 @@ test('scan: конфликт артефакта помечен, пока имя 
     assert.deepEqual(of(), ['skills/dup'], 'копия в снимке, имя занято чужим файлом');
     rmSync(join(store, 'skills', 'dup'), { recursive: true, force: true });   // конфликт разрешили
     assert.deepEqual(of(), [], 'снимок остался, но метки нет: имя свободно');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Подсказка конфликта артефактов показывает путь хранилища (где снимок с копией): его нет
+// в кадре иначе, как из details — скан обязан донести свой storeDir до детализации.
+test('scan: details.storeDir — каталог хранилища, null когда хранилище не передано', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pienv-'));
+  try {
+    const store = join(dir, '.store');
+    mkdirSync(join(dir, 'e1'), { recursive: true });
+    mkdirSync(store, { recursive: true });
+    assert.equal(scan(dir)?.find((e) => e.name === 'e1')?.details.storeDir, null);
+    assert.equal(scan(dir, store)?.find((e) => e.name === 'e1')?.details.storeDir, store);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

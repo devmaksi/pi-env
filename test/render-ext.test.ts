@@ -14,7 +14,7 @@ import { lastCol, wide } from './helpers-frame.js';
 const det = (over: Partial<Environment['details']> = {}): Environment['details'] => ({
   hasSettings: true, model: null, tools: [], skills: [], packages: [], mcp: [],
   settingsError: null, mcpError: null, mcpSkipped: [],
-  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], ...over,
+  modelsLink: 'off', rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' }, missingPackages: [], artifactConflicts: [], storeDir: null, ...over,
 });
 const env = (name: string, packages: string[]): Environment => ({
   name, path: '/root/' + name, details: det({ packages, rootLinks: { npm: 'linked', git: 'linked', extensions: 'off', skills: 'off', prompts: 'off', themes: 'off', agents: 'off' } }),
