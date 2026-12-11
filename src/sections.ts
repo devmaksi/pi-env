@@ -612,6 +612,7 @@ export function renderEnvList(envs: Environment[], state: AppState, ctx: Ctx, tr
 /**
  * Суб-экран «Корзина»: список перенесённых окружений. Правки содержимого нет —
  * только восстановить (Enter) и удалить совсем (X + подтверждение в инфо-панели).
+ * В одноколоночной раскладке инфо-панель сливается в левую — как `renderEnvList`.
  */
 export function renderTrashTab(tr: TrashState, entries: TrashEntry[], ctx: Ctx): Section {
   const left: string[] = [];
@@ -642,8 +643,11 @@ export function renderTrashTab(tr: TrashState, entries: TrashEntry[], ctx: Ctx):
   } else {
     right.push(dim(t(ctx.lang, 'hint.back')));
   }
-  const cursorRow = entries.length === 0 ? -1 : 1 + Math.min(tr.cursor, entries.length - 1);
-  return { left, right, cursorRow };
+  // Слияние в одноколоночной раскладке — ДО страховки курсора: за списком она обязана
+  // держать последнюю НАРИСОВАННУЮ строку, а после слияния это строка панели (паттерн renderEnvList).
+  const r = { left, right, cursorRow: entries.length === 0 ? -1 : 1 + Math.min(tr.cursor, entries.length - 1) };
+  if (!ctx.twoCol) r.left.push(...r.right);
+  return r;
 }
 
 /**
@@ -1461,7 +1465,12 @@ export function renderSettings(state: AppState, ctx: Ctx): Section {
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.recheck') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.recheck-mcp') + c(ANSI.reset, ctx.useColor));
   right.push(c(ANSI.dim, ctx.useColor) + t(ctx.lang, 'settings.hint.language') + c(ANSI.reset, ctx.useColor));
+  // Слияние в одноколоночной раскладке — ДО страховки курсора: за списком она обязана
+  // держать последнюю НАРИСОВАННУЮ строку, а после слияния это строка панели (паттерн renderEnvList).
+  const r = { left, right, cursorRow: 0 };
+  if (!ctx.twoCol) r.left.push(...r.right);
   // Курсор за нарисованными строками (редьюсер клампит по `SETTINGS_COUNT`, но секция обязана
   // держать границу сама) — страховка: последняя нарисованная строка.
-  return { left, right, cursorRow: Math.min(state.selected, left.length - 1) };
+  r.cursorRow = Math.min(state.selected, r.left.length - 1);
+  return r;
 }

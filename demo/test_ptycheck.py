@@ -74,8 +74,9 @@ from demo.ptycheck import (APP_GLYPHS, CARET, COPY_BASE, CJK_CHAR, CJK_EMOJI, CJ
                            M_GAP_CONFIRM, M_GAP_DECLARED, M_GAP_DONE, M_GAP_TITLE,
                            M_GAP_WILL_INSTALL, M_GAP_WILL_REMOVE, M_HOME_SPLIT, M_INSTALL_BTN,
                            M_INSTALL_HINT, M_LEFT_MID, M_LIST, M_MANUAL_HINT, M_MCP, M_MODELS_UNREADABLE, M_NAME_INVALID, M_NARROW_ABOUT, M_NARROW_ENVS,
-                           M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_PICK, M_NARROW_SETTINGS, M_NO_ACCESS_STORE, M_NO_INFO_PATH,
-                           M_NO_SPACE_HINT, M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2, M_PKG_ROW,
+                           M_NARROW_EXT, M_NARROW_FOOT, M_NARROW_PICK, M_NARROW_SETTINGS, M_NARROW_SPACE_HINT,
+                           M_NO_ACCESS_STORE, M_NO_INFO_PATH,
+                           M_PAGE_FIRST, M_PGD1, M_PGD2, M_PGUP2, M_PKG_ROW,
                            M_REGISTRY_BROKEN, M_REGISTRY_EMPTY, M_REGISTRY_PATH, M_REGISTRY_RESTORED, M_REPAIR_HINT, M_SETTINGS,
                            M_SP1, M_SP2, M_SP3, M_SPUP, M_STORE_CONFIRM, M_STORE_LINKED,
                            M_STORE_NOT_CONNECTED, M_STORE_OFF, M_STORE_ON, M_STORE_REPAIRED,
@@ -150,7 +151,7 @@ ENABLE_UNREADABLE_CHECKS = 6   # enable_unreadable_checks: 2 пары кадра
 CONFLICT_UNPARSED_CHECKS = 6  # conflict_unparsable_checks: 2 пары кадра + объявления env/агента + реестр + pi-команды (cleanup-режима нет: setup прав не снимал)
 ENABLE_UNPARSED_CHECKS = 5    # enable_unparsable_checks: 2 пары кадра + связь включения + pi-команды + реестр (cleanup-режима нет: setup прав не снимал)
 COMP_CHECKS = 22              # compose_checks: 13 проверок кадра (строка/суб-экран/подтверждение/статус) + 2 окна (якорь+возврат) + 2 негатива окна + c0 + c1 + 2 симлинка + pi-команды
-NARROW_CHECKS = 8   # narrow_layout_checks: 4 коротких имени + футер + панель окружений + 2 отрицания правой колонки
+NARROW_CHECKS = 8   # narrow_layout_checks: 4 коротких имени + футер + панели окружений и настроек + отрицание «Путь:»
 SUB_PAGE_CHECKS = 5  # sub_page_checks: суб-экран открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
 FORM_PAGE_CHECKS = 5  # form_page_checks: пикер открыт, страница PgDn, PgDn×2, зажим+прокрутка, PgUp
 HANGUP_CHECKS = 9    # hangup_checks: маркер, выход 130, pgid-разделение, живость до сигнала,
@@ -2385,13 +2386,13 @@ class EnableUnparsableChecksTest(unittest.TestCase):
 class NarrowLayoutTest(unittest.TestCase):
     """Узкий кадр: каждый маркер одноколоночной раскладки ловит свою мутацию.
 
-    `M_NARROW_PICK` — позитивная сторона слияния инфо-панели в левую колонку
-    (`renderEnvList`): без слияния её в потоке нет вовсе.
+    `M_NARROW_PICK` и `M_NARROW_SPACE_HINT` — позитивная сторона слияния инфо-панели
+    в левую колонку (`renderEnvList`/`renderSettings`): без слияния их строк в потоке нет вовсе.
     """
 
     POSITIVES = (M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT, M_NARROW_FOOT,
-                 M_NARROW_PICK)
-    NEGATIVES = (M_NO_INFO_PATH, M_NO_SPACE_HINT)
+                 M_NARROW_PICK, M_NARROW_SPACE_HINT)
+    NEGATIVES = (M_NO_INFO_PATH,)
 
     @staticmethod
     def stream(*markers: str) -> str:
@@ -3640,6 +3641,7 @@ class RegistryChecksTest(unittest.TestCase):
         for marker in (M_STORE_OFF, M_STORE_CONFIRM, M_ENABLE_UNREADABLE):
             self.assertIn(marker, needles["enable-unreadable"])
         self.assertIn(M_LIST, needles["narrow"])
+        self.assertIn(M_NARROW_SPACE_HINT, needles["narrow"])
         self.assertIn(M_UNREADABLE_HINT, needles["registry-unreadable"])
         # фаза «цели нет»: игла — подсказка про R (работающее средство кадра, а не только
         # строка состояния): её исчезновение из PHASES роняет и гейт шага (REGISTRY_MARKERS)
@@ -3842,7 +3844,7 @@ class MarkerLocaleTest(unittest.TestCase):
         self.assertEqual(M_NARROW_FOOT, ru["footer.legend1.narrow"])
         self.assertEqual(M_NARROW_PICK, ru["envs.pick"])
         self.assertEqual(M_NO_INFO_PATH, ru["envs.path"].split(" {")[0])
-        self.assertEqual(M_NO_SPACE_HINT, ru["settings.hint.space"])
+        self.assertEqual(M_NARROW_SPACE_HINT, ru["settings.hint.space"])
 
     def test_caret_markers_use_locale_default_name(self):
         # маркеры позитивной стороны привязки живут на том же имени из словаря:
@@ -3894,7 +3896,7 @@ class MarkerLocaleTest(unittest.TestCase):
                    M_GAP_TITLE, M_GAP_DECLARED, M_GAP_CONFIRM,
                    M_GAP_WILL_REMOVE, M_GAP_WILL_INSTALL, M_GAP_BUSY, M_GAP_DONE,
                    M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS, M_NARROW_ABOUT,
-                   M_NARROW_FOOT, M_NARROW_PICK, M_NO_INFO_PATH, M_NO_SPACE_HINT,
+                   M_NARROW_FOOT, M_NARROW_PICK, M_NARROW_SPACE_HINT, M_NO_INFO_PATH,
                    M_T01, M_SP1, M_SP2, M_SP3, M_SPUP, M_CJK_TRUNCATED, M_CJK_OVERFLOW_EMOJI,
                    M_CJK_OVERFLOW_CARET, HANGUP_MARKER,
                    M_COMP_ROW, M_COMP_INFO, M_COMP_SKILL_ROW, M_COMP_DISABLED_SUFFIX,
@@ -4116,7 +4118,8 @@ class ThresholdTest(unittest.TestCase):
             # фаза «узкий кадр»: свои размеры (40×10), свои маркеры одноколоночной раскладки
             narrow_text = fake_stream(markers=(M_LIST, M_EXT, M_MCP, M_SETTINGS, M_ABOUT,
                                                M_NARROW_ENVS, M_NARROW_EXT, M_NARROW_SETTINGS,
-                                               M_NARROW_ABOUT, M_NARROW_FOOT, M_NARROW_PICK))
+                                               M_NARROW_ABOUT, M_NARROW_FOOT, M_NARROW_PICK,
+                                               M_NARROW_SPACE_HINT))
             stream_checks(checks, narrow_text, NARROW_COLS, NARROW_ROWS, needles["narrow"],
                           min_cups=NARROW_MIN_CUPS)
             narrow_layout_checks(checks, narrow_text)

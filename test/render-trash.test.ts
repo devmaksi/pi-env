@@ -124,6 +124,27 @@ test('корзина файлов: метка «<окружение> · <фай�
   assert.ok(!s.some((l) => l.includes(pathText)), 'путь на одной строке — перенос не сработал');
 });
 
+test('суб-экран корзины в одноколоночной раскладке: инфо-панель слита в левую колонку', () => {
+  // Узкий кадр (40 < WIDE_MIN 62): дата/путь и подсказки — строки ТОЛЬКО правой колонки,
+  // без слияния right→left в renderTrashTab они в кадре нет вовсе. Высота 16 — чтобы
+  // смёрженная панель (10 строк) целиком попадала в окно кадра (contentRows = h - 4).
+  const s = frame(opened(), ENVS, ENTRIES, 40, 16);
+  assert.equal(s.length, 16);
+  for (const l of s) assert.equal(frameWidth(l), 40, `клеток на строке: ${JSON.stringify(l)}`);
+  assert.ok(s.some((l) => l.includes('Путь: /root/.trash/old@3000')), 'путь записи виден в узком кадре');
+  assert.ok(s.some((l) => l.includes(formatTs(3000))), 'дата удаления видна в узком кадре');
+  assert.ok(s.some((l) => l.includes('Enter — восстановить')));
+  assert.ok(s.some((l) => l.includes('X — удалить совсем')));
+});
+
+test('суб-экран корзины в одноколоночной раскладке: confirm — панель слита', () => {
+  const s = frame(opened({ confirm: 'old@3000' }), ENVS, ENTRIES, 40, 12);
+  assert.equal(s.length, 12);
+  for (const l of s) assert.equal(frameWidth(l), 40, `клеток на строке: ${JSON.stringify(l)}`);
+  assert.ok(s.some((l) => l.includes('Удалить «old» совсем?')));
+  assert.ok(s.some((l) => l.includes('Esc — отмена')));
+});
+
 test('кадр корзины с файловыми записями — ровно height строк фиксированной ширины', () => {
   const entries = [fileEntry('e1', 'models.json', 5000), entry('old', 3000)];
   for (const [w, h] of [[62, 10], [80, 12], [100, 16]] as const) {
