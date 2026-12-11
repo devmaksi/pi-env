@@ -1634,6 +1634,29 @@ test('сквозной: включение с байт-идентичными а
     `⚠ не должен появляться: ${again.join('\n').slice(-900)}`);
 });
 
+// Откат включения (follow-up a3b94f78): байт-идентичный предмет возвращается окружению КОПИЕЙ
+// из общего каталога — каталогный экземпляр не забирается (он был там до агента и нужен
+// связанным). Без копии окружение осталось бы без своего предмета, и повторное включение
+// поставило бы ему '-' — видимость пропала бы навсегда. Принудительный откат: `prompts` файл
+// вместо каталога (own.move падает после успешного слияния skills).
+test('сквозной: откат включения возвращает идентичный предмет окружению копией', async () => {
+  const { rt, agent } = rootWithArtifacts();
+  await driveAt(rt, ENABLE, agent);                                                       // включаем e0 (и main) — в каталоге own-a
+  // e1: тот же скилл (идентичен каталожному) + prompts файл — own.move падает после слияния
+  file(join(rt, 'e1', 'skills', 'own-a', 'SKILL.md'), 'own');
+  writeFileSync(join(rt, 'e1', 'settings.json'), JSON.stringify({ skills: ['skills/own-a'] }));
+  writeFileSync(join(rt, 'e1', 'prompts'), 'не каталог');
+  await driveAt(rt, ['down', 'down', 'e', 'down', 'down', 'down', 'enter', 'enter', 'ctrlc'], agent); // включаем e1 → откат
+  const store = join(rt, '.store');
+  const env = join(rt, 'e1');
+  assert.equal(lstatSync(join(env, 'skills')).isDirectory(), true, 'каталог окружения восстановлен под симлинк');
+  assert.equal(readFileSync(join(env, 'skills', 'own-a', 'SKILL.md'), 'utf8'), 'own',
+    'своя копия восстановлена копией из каталога — состояние до включения полное');
+  assert.equal(readFileSync(join(store, 'skills', 'own-a', 'SKILL.md'), 'utf8'), 'own',
+    'каталогный экземпляр цел: откат его не забрал');
+  assert.equal(lstatSync(join(env, 'prompts')).isFile(), true, 'упавший корень остался файлом');
+});
+
 // Половина находки 9 ревью `a1425a5`: `⚠` относится к связи корня с хранилищем, а не к самому
 // снимку. Выключенное хранилище вернуло окружению его собственные копии — занятые имена общего
 // каталога его больше не касаются, и метка осталась бы висеть на окружении, которое общего

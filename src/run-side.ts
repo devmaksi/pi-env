@@ -15,6 +15,7 @@ import {
   storeRegistrySources, storeRegistryUnparsable, storeRegistryUnreadable, storeRootHasContent, storeRootSnapshotName, type ArtifactRoot, type StoreResult, type StoreRoot,
 } from './store.js';
 import { artifactItems, compositionOf, disableEntry, itemEnabled, itemTopLevel, outsideEntries } from './artifacts.js';
+import { copyRecursive } from './fscopy.js';
 import { t } from './i18n.js';
 import { reducer, makeCtx, storeEnableIntent, storeSummaryOf } from './state.js';
 import { buildCreateRequest } from './pi-actions.js';
@@ -523,9 +524,11 @@ function storeOperation(loop: Loop, names: string[]): void {
  * Артефактные корни: содержимое сливается по предметам — свободные имена переезжают в общий
  * каталог, занятые имена НЕ перезаписываются, а уходят в снимок и попадают в `conflicts`
  * (имена вида `skills/foo`) для сообщения и `⚠` в списке окружений. Байт-идентичный occupant —
- * исключение: свой экземпляр удаляется, предмет идёт в `moved` (поле `identical` слияния),
- * но из него и из отката фильтруется: в каталог ничего нового не принесено, и забрать/снять
- * по идентичной копии нельзя (см. `rootsOwn`).
+ * исключение: свой экземпляр удаляется, предмет идёт в `moved` (поле `identical` слияния), но
+ * из `moved` фильтруется (в каталог ничего нового не принесено, и снятие по идентичной копии
+ * другим агентам не значало бы ничего). В откате идентичные предметы ВОЗВРАЩАЮТСЯ окружению
+ * копией из каталога (каталогный экземпляр остаётся на месте): иначе повторное включение
+ * ставило бы предмету '-' и скрывало его навсегда (см. `rootsOwn`).
  */
 interface RootMover {
   move: (root: StoreRoot) => StoreResult;
@@ -541,6 +544,7 @@ function rootsOwn(
 ): RootMover {
   const snapshots = new Map<StoreRoot, string>();
   const merged = new Map<StoreRoot, string[]>();
+  const identical = new Map<StoreRoot, string[]>();
   const moved = new Map<StoreRoot, string[] | 'whole'>();
   const conflicted = new Map<StoreRoot, string[]>();
   return {
@@ -560,13 +564,15 @@ function rootsOwn(
         const r = mergeRootContents(envDir, storeDir, root, agentKey, now);
         if (!r.ok) return { ok: false, error: t(lang, 'err.link-root') };
         // Идентичные occupant'ы — не «принесённое в хранилище»: каталогный экземпляр был там
-        // до этого агента. В откат (`merged`) их не берём — undo не имеет права забрать
-        // чужой экземпляр из каталога (лишила бы общего предмета связанных агентов); в
-        // пометки другим (`moved` → `movedItems`) — снятие предмета по идентичной копии
-        // изменило бы их видимость без причины (её это включение не меняло).
+        // до этого агента. В пометки другим (`moved` → `movedItems`) их не берём — снятие
+        // предмета по идентичной копии изменило бы их видимость без причины. В откат они
+        // возвращаются отдельным списком `identical`: undo копирует их обратно в каталог
+        // окружения, каталогный экземпляр НЕ забирает (он был там до агента и нужен
+        // связанным агентам).
         const idSet = new Set(r.merged.identical);
         const real = r.merged.moved.filter((item) => !idSet.has(item));
         merged.set(root, real);
+        identical.set(root, r.merged.identical);
         moved.set(root, real);
         if (r.merged.conflicts.length > 0) conflicted.set(root, r.merged.conflicts);
         for (const item of r.merged.conflicts) conflicts.push(`${root}/${item}`);
@@ -610,16 +616,23 @@ function rootsOwn(
       // Откат слияния: переехавшие предметы возвращаются в каталог окружения,
       // занявшие имя копии остаются в снимке хранилища: отличающиеся видны как `⚠`,
       // доказанно идентичные убраны пунингом сразу (содержимое живёт в общем каталоге).
-      // Идентичные occupant'ы в список не входят (`merged` — уже отфильтрован): каталогный
-      // экземпляр был там до этого агента, забирать его нельзя; содержимое идентично и
-      // осталось в общем каталоге — потери нет, как и у проигравших имён.
+      // Идентичные occupant'ы в список переехавших не входят (`merged` — отфильтрован):
+      // их свой экземпляр удалён слиянием, а каталогный остался на месте. Возвращаются
+      // они КОПИЕЙ из каталога (каталогный экземпляр не забираем — он был там до агента):
+      // без копии окружение осталось бы без своего предмета, и повторное включение
+      // поставило бы ему '-' — видимость пропала бы навсегда.
       try {
         mkdirSync(envRootDir(envDir, root), { recursive: true });
         for (const item of movedNames) {
           const into = join(storePackagesRoot(storeDir, root), item);
           if (existsSync(into)) renameSync(into, join(envRootDir(envDir, root), item));
         }
+        for (const item of identical.get(root) ?? []) {
+          const into = join(storePackagesRoot(storeDir, root), item);
+          if (existsSync(into)) copyRecursive(into, join(envRootDir(envDir, root), item));
+        }
         merged.delete(root);
+        identical.delete(root);
       } catch {
         /* предмет остался в хранилище — симлинк снят, потеря невозможна */
       }
