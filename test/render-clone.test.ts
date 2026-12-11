@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { render, frameCtx, visibleWidth } from '../src/render.js';
+import { render, frameCtx, visibleWidth, wrapVisible } from '../src/render.js';
 import { computeLayout } from '../src/layout.js';
 import { initialState, freshClone, type AppState } from '../src/state.js';
 import { type Environment } from '../src/environments.js';
@@ -66,6 +66,27 @@ test('суб-экран клонирования: подсказки Enter/Esc �
   assert.ok(s.includes(t('ru', 'clone.info')), s);
   const bad = frame(opened(), [{ ...dev, details: details({ settingsError: 'битый JSON' }) }], 100, 20).join('\n');
   assert.ok(bad.includes(t('ru', 'envs.problem.settings', { v: 'битый JSON' })), bad);
+});
+
+// Клон-субэкран: подсказка конфликта артефактов (sections.ts renderCloneTab). Хелпер общий
+// с детализацией вкладок, но сам вызов обязан быть закреплён: без этого теста мутация
+// «убрать вызов в renderCloneTab» не ловится ничего (находка 2 ревью коммита 6ba8578).
+test('суб-экран клонирования: подсказка конфликта артефактов видна (источник с конфликтом)', () => {
+  const src: Environment = {
+    name: 'conflict', path: '/root/conflict',
+    details: details({
+      artifactConflicts: ['skills/e2e'],
+      storeDir: '/root/.store',
+      rootLinks: { npm: 'off', git: 'off', extensions: 'off', skills: 'linked', prompts: 'off', themes: 'off', agents: 'off' },
+    }),
+  };
+  const st = opened({ srcName: 'conflict', srcPath: '/root/conflict', name: 'conflict-copy', caret: 9 });
+  const s = frame(st, [src, dev], 100, 20).join('\n');
+  assert.ok(s.includes(t('ru', 'envs.problem.artifact', { v: 'skills/e2e' })), s);
+  const hint = t('ru', 'envs.problem.artifact.hint', { v: '/root/.store' });
+  const pieces = wrapVisible(hint, computeLayout({ width: 100, height: 20 }).rightWidth);
+  assert.ok(pieces.length > 1, 'подсказка длиннее колонки — обязана переноситься');
+  for (const piece of pieces) assert.ok(s.includes(piece), `кусок «${piece}» не найден в кадре`);
 });
 
 test('суб-экран клонирования в момент копирования: подсказка Enter заменена на «Копирование…»', () => {

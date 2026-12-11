@@ -154,7 +154,7 @@
   "envs.problem.store-unreadable": "no access to the store: {v}",
   "envs.problem.missing": "Not in the package registry: {v}",
   "envs.problem.artifact": "artifacts not shared: {v}",
-  "envs.problem.artifact.hint": "the shared catalog holds different files under these names — your copies were not overwritten, they are kept in the store snapshots at {v}. If the shared version is acceptable, the snapshot can be removed — the mark will clear",
+  "envs.problem.artifact.hint": "the shared catalog holds different files under these names — your copies were not overwritten, they are kept in the store snapshots at {v}. If the shared version is acceptable, the snapshots with these copies can be removed: the mark will clear once no differing copies remain",
   "envs.trash": "Trash ({n})",
   "envs.trash.pick": "Enter — open trash",
   "trash.title": "Trash",
